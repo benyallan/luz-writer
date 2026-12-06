@@ -162,8 +162,13 @@ func checkInvariants(t *testing.T, src string, toks []preflight.Token) {
 		prevLine, prevCol = tok.Line, tok.Column
 		b.WriteString(tok.Value)
 	}
-	if b.String() != src {
+	// A Command written with ^^ notation holds its decoded name (LW-114),
+	// so only sources without "^^" must be reproduced byte for byte.
+	if !strings.Contains(src, "^^") && b.String() != src {
 		t.Fatalf("tokens of %q do not reproduce the source: %q", src, b.String())
+	}
+	if b.Len() > len(src) {
+		t.Fatalf("tokens of %q are longer than the source: %q", src, b.String())
 	}
 }
 
@@ -182,6 +187,8 @@ func FuzzLex(f *testing.F) {
 	for _, seed := range []string{
 		"", `\`, `\verb`, `\verb|`, `\verb*`, "\\verb\r\n", `\begin`, `\begin{`, `\begin{verbatim}`,
 		"\\begin{lstlisting}x\\end{lstlisting}", "50\\% % c\r\n{}", "é\xff\r\r\n\\€", `{\verb€x€}`,
+		`\^^77rite18`, `^^5c^^5e^77rite`, "^^^^007b^^", `\verb * |x|`, "\\begin\r\n {minted}{x}\\end{minted}",
+		`\lstinline[a]{b{c}}`, `\mintinline{tex}|x|`, `\Verb*!x!`, `\makeatletter\@x\makeatother`, "😀\\x𝄞",
 	} {
 		f.Add(seed)
 	}
@@ -310,4 +317,210 @@ func TestRule_Interface(t *testing.T) {
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("Check\n got: %+v\nwant: %+v", got, want)
 	}
+}
+
+// runLexCases runs a Lex table test with the shared invariants.
+func runLexCases(t *testing.T, tests []struct {
+	name string
+	src  string
+	want []tk
+}) {
+	t.Helper()
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			got := preflight.Lex(tt.src)
+			if !reflect.DeepEqual(got, tt.want) {
+				t.Fatalf("Lex(%q)\n got: %v\nwant: %v", tt.src, got, tt.want)
+			}
+			checkInvariants(t, tt.src, got)
+		})
+	}
+}
+
+// TestLex_VerbAndBeginSpacing covers LW-114 items 2 and 3.
+func TestLex_VerbAndBeginSpacing(t *testing.T) {
+	t.Parallel()
+	runLexCases(t, []struct {
+		name string
+		src  string
+		want []tk
+	}{
+		{"verb with leading space", `\verb |a{|b`, []tk{
+			{txt, `\verb |a{|`, 1, 1}, {txt, "b", 1, 11},
+		}},
+		{"verb with leading tab", "\\verb\t+%+", []tk{{txt, "\\verb\t+%+", 1, 1}}},
+		{"verb star with spaces around the star", `\verb * |%|}`, []tk{
+			{txt, `\verb * |%|`, 1, 1}, {eg, "}", 1, 12},
+		}},
+		{"verb with only spaces before newline", "\\verb  \n{", []tk{
+			{cmd, `\verb`, 1, 1}, {txt, "  \n", 1, 6}, {bg, "{", 2, 1},
+		}},
+		{"verb star without delimiter before newline", "\\verb*\n{", []tk{
+			{cmd, `\verb`, 1, 1}, {txt, "*\n", 1, 6}, {bg, "{", 2, 1},
+		}},
+		{"begin across one newline", "\\begin\n  {verbatim}{\\end{verbatim}", []tk{
+			{cmd, `\begin`, 1, 1}, {txt, "\n  ", 1, 7}, {bg, "{", 2, 3}, {txt, "verbatim", 2, 4}, {eg, "}", 2, 12},
+			{txt, "{", 2, 13},
+			{cmd, `\end`, 2, 14}, {bg, "{", 2, 18}, {txt, "verbatim", 2, 19}, {eg, "}", 2, 27},
+		}},
+		{"begin across spaces and one CRLF", "\\begin \r\n{comment}%\\end{comment}", []tk{
+			{cmd, `\begin`, 1, 1}, {txt, " \r\n", 1, 7}, {bg, "{", 2, 1}, {txt, "comment", 2, 2}, {eg, "}", 2, 9},
+			{txt, "%", 2, 10},
+			{cmd, `\end`, 2, 11}, {bg, "{", 2, 15}, {txt, "comment", 2, 16}, {eg, "}", 2, 23},
+		}},
+		{"begin across two newlines is not verbatim", "\\begin\n\n{verbatim}{", []tk{
+			{cmd, `\begin`, 1, 1}, {txt, "\n\n", 1, 7}, {bg, "{", 3, 1}, {txt, "verbatim", 3, 2}, {eg, "}", 3, 10},
+			{bg, "{", 3, 11},
+		}},
+		{"env name broken by a newline is not verbatim", "\\begin{verb\natim}%", []tk{
+			{cmd, `\begin`, 1, 1}, {bg, "{", 1, 7}, {txt, "verb\natim", 1, 8}, {eg, "}", 2, 5}, {com, "%", 2, 6},
+		}},
+		{"env name over 64 characters is not looked up", `\begin{` + strings.Repeat("a", 65) + `}%`, []tk{
+			{cmd, `\begin`, 1, 1}, {bg, "{", 1, 7}, {txt, strings.Repeat("a", 65), 1, 8}, {eg, "}", 1, 73}, {com, "%", 1, 74},
+		}},
+	})
+}
+
+// TestLex_VerbatimEnvironments covers the environment half of LW-114 item 4.
+func TestLex_VerbatimEnvironments(t *testing.T) {
+	t.Parallel()
+	for _, env := range []string{"verbatim", "verbatim*", "Verbatim", "Verbatim*", "lstlisting", "minted", "comment"} {
+		t.Run(env, func(t *testing.T) {
+			t.Parallel()
+			body := "{tex}%\\x{"
+			src := `\begin{` + env + `}` + body + `\end{` + env + `}`
+			n := len(env)
+			end := 9 + n + len(body)
+			want := []tk{
+				{cmd, `\begin`, 1, 1}, {bg, "{", 1, 7}, {txt, env, 1, 8}, {eg, "}", 1, 8 + n},
+				{txt, body, 1, 9 + n},
+				{cmd, `\end`, 1, end}, {bg, "{", 1, end + 4}, {txt, env, 1, end + 5}, {eg, "}", 1, end + 5 + n},
+			}
+			got := preflight.Lex(src)
+			if !reflect.DeepEqual(got, want) {
+				t.Fatalf("Lex(%q)\n got: %v\nwant: %v", src, got, want)
+			}
+			checkInvariants(t, src, got)
+		})
+	}
+}
+
+// TestLex_InlineVerbatim covers the inline half of LW-114 item 4.
+func TestLex_InlineVerbatim(t *testing.T) {
+	t.Parallel()
+	runLexCases(t, []struct {
+		name string
+		src  string
+		want []tk
+	}{
+		{"lstinline with delimiter", `\lstinline|%{|x`, []tk{
+			{txt, `\lstinline|%{|`, 1, 1}, {txt, "x", 1, 15},
+		}},
+		{"lstinline with options and braces", `\lstinline[language=TeX]{a{b}%}c`, []tk{
+			{txt, `\lstinline[language=TeX]{a{b}%}`, 1, 1}, {txt, "c", 1, 32},
+		}},
+		{"lstinline with unterminated options", "\\lstinline[abc\n}", []tk{
+			{txt, `\lstinline[abc`, 1, 1}, {txt, "\n", 1, 15}, {eg, "}", 2, 1},
+		}},
+		{"lstinline with unterminated braces", "\\lstinline{a{}\n}", []tk{
+			{txt, `\lstinline{a{}`, 1, 1}, {txt, "\n", 1, 15}, {eg, "}", 2, 1},
+		}},
+		{"lstinline without body", "\\lstinline\n{", []tk{
+			{cmd, `\lstinline`, 1, 1}, {txt, "\n", 1, 11}, {bg, "{", 2, 1},
+		}},
+		{"Verb star with delimiter", `\Verb*!}!`, []tk{{txt, `\Verb*!}!`, 1, 1}}},
+		{"Verb with braces", `\Verb{%}}`, []tk{{txt, `\Verb{%}`, 1, 1}, {eg, "}", 1, 9}}},
+		{"Verb with options", `\Verb[commandchars=\\\{\}]+%+`, []tk{{txt, `\Verb[commandchars=\\\{\}]+%+`, 1, 1}}},
+		{"mintinline with delimiter", `\mintinline{tex}|\x{|`, []tk{{txt, `\mintinline{tex}|\x{|`, 1, 1}}},
+		{"mintinline with options and braces", `\mintinline[opts]{tex}{a}b}`, []tk{
+			{txt, `\mintinline[opts]{tex}{a}`, 1, 1}, {txt, "b", 1, 26}, {eg, "}", 1, 27},
+		}},
+		{"mintinline with language then newline", "\\mintinline{tex}\n", []tk{
+			{txt, `\mintinline{tex}`, 1, 1}, {txt, "\n", 1, 17},
+		}},
+		{"mintinline with unterminated language", "\\mintinline{tex\n}", []tk{
+			{txt, `\mintinline{tex`, 1, 1}, {txt, "\n", 1, 16}, {eg, "}", 2, 1},
+		}},
+		{"longer names are ordinary commands", `\lstinlinex{`, []tk{{cmd, `\lstinlinex`, 1, 1}, {bg, "{", 1, 12}}},
+	})
+}
+
+// TestLex_CaretNotation covers LW-114 item 5.
+func TestLex_CaretNotation(t *testing.T) {
+	t.Parallel()
+	runLexCases(t, []struct {
+		name string
+		src  string
+		want []tk
+	}{
+		{"hex pair inside a control word", `\^^77rite18`, []tk{{cmd, `\write`, 1, 1}, {txt, "18", 1, 10}}},
+		{"encoded backslash", `^^5cwrite18`, []tk{{cmd, `\write`, 1, 1}, {txt, "18", 1, 10}}},
+		{"letter in the middle of a name", `\wr^^69te`, []tk{{cmd, `\write`, 1, 1}}},
+		{"four hex digits", `\^^^^0077rite`, []tk{{cmd, `\write`, 1, 1}}},
+		{"single character form", `\^^7rite`, []tk{{cmd, `\write`, 1, 1}}},
+		{"decoded caret starts another sequence", `\^^5e^77rite`, []tk{{cmd, `\write`, 1, 1}}},
+		{"encoded braces", `^^7ba^^7d`, []tk{{bg, "^^7b", 1, 1}, {txt, "a", 1, 5}, {eg, "^^7d", 1, 6}}},
+		{"encoded comment", "^^25{\n}", []tk{{com, "^^25{", 1, 1}, {txt, "\n", 1, 6}, {eg, "}", 2, 1}}},
+		{"encoded escaped percent", `\^^25 x`, []tk{{cmd, `\%`, 1, 1}, {txt, " x", 1, 6}}},
+		{"encoded lone backslash", `^^5c`, []tk{{cmd, `\`, 1, 1}}},
+		{"encoded verb", `\^^76erb|}|`, []tk{{txt, `\^^76erb|}|`, 1, 1}}},
+		{"encoded begin of a verbatim env", `\begin^^7bverbatim^^7d}\end{verbatim}`, []tk{
+			{cmd, `\begin`, 1, 1}, {bg, "^^7b", 1, 7}, {txt, "verbatim", 1, 11}, {eg, "^^7d", 1, 19},
+			{txt, "}", 1, 23},
+			{cmd, `\end`, 1, 24}, {bg, "{", 1, 28}, {txt, "verbatim", 1, 29}, {eg, "}", 1, 37},
+		}},
+		{"uppercase hex is the single character form", `^^7B`, []tk{{txt, "^^7B", 1, 1}}},
+		{"control character in text", `a^^Ab`, []tk{{txt, "a^^Ab", 1, 1}}},
+		{"carets before a line break are not decoded", "^^\n}", []tk{{txt, "^^\n", 1, 1}, {eg, "}", 2, 1}}},
+		{"lone carets", `^^`, []tk{{txt, "^^", 1, 1}}},
+		{"verb body is not decoded", `\verb|^^7d|`, []tk{{txt, `\verb|^^7d|`, 1, 1}}},
+		{"verbatim body is not decoded", `\begin{verbatim}^^7d\end{verbatim}`, []tk{
+			{cmd, `\begin`, 1, 1}, {bg, "{", 1, 7}, {txt, "verbatim", 1, 8}, {eg, "}", 1, 16},
+			{txt, "^^7d", 1, 17},
+			{cmd, `\end`, 1, 21}, {bg, "{", 1, 25}, {txt, "verbatim", 1, 26}, {eg, "}", 1, 34},
+		}},
+	})
+}
+
+// TestLex_MakeAtLetter covers LW-114 item 6.
+func TestLex_MakeAtLetter(t *testing.T) {
+	t.Parallel()
+	runLexCases(t, []struct {
+		name string
+		src  string
+		want []tk
+	}{
+		{"at is a letter only between the switches", `\makeatletter\@foo\makeatother\@foo`, []tk{
+			{cmd, `\makeatletter`, 1, 1}, {cmd, `\@foo`, 1, 14}, {cmd, `\makeatother`, 1, 19},
+			{cmd, `\@`, 1, 31}, {txt, "foo", 1, 33},
+		}},
+		{"at in the middle of a name", "\\makeatletter\n\\in@false", []tk{
+			{cmd, `\makeatletter`, 1, 1}, {txt, "\n", 1, 14}, {cmd, `\in@false`, 2, 1},
+		}},
+		{"verb followed by at is another command", `\makeatletter\verb@x@`, []tk{
+			{cmd, `\makeatletter`, 1, 1}, {cmd, `\verb@x@`, 1, 14},
+		}},
+		{"switch inside a comment does nothing", "%\\makeatletter\n\\@x", []tk{
+			{com, `%\makeatletter`, 1, 1}, {txt, "\n", 1, 15}, {cmd, `\@`, 2, 1}, {txt, "x", 2, 3},
+		}},
+	})
+}
+
+// TestLex_ColumnsAreUTF16 covers LW-114 item 7 (D-19).
+func TestLex_ColumnsAreUTF16(t *testing.T) {
+	t.Parallel()
+	runLexCases(t, []struct {
+		name string
+		src  string
+		want []tk
+	}{
+		{"emoji counts two", "😀{", []tk{{txt, "😀", 1, 1}, {bg, "{", 1, 3}}},
+		{"non-BMP symbol between letters", "a𝄞b\\x", []tk{{txt, "a𝄞b", 1, 1}, {cmd, `\x`, 1, 5}}},
+		{"emoji before a comment and on the next line", "😀% c\n😀\\y", []tk{
+			{txt, "😀", 1, 1}, {com, "% c", 1, 3}, {txt, "\n😀", 1, 6}, {cmd, `\y`, 2, 3},
+		}},
+		{"emoji inside verb", "\\verb|😀|{", []tk{{txt, "\\verb|😀|", 1, 1}, {bg, "{", 1, 10}}},
+		{"BMP characters count one", "é€{", []tk{{txt, "é€", 1, 1}, {bg, "{", 1, 3}}},
+	})
 }
