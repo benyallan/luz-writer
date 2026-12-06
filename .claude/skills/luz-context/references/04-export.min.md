@@ -21,6 +21,7 @@ PF-DOC-006 error CustomTeX:no \begin{document}/\end{document} in injectable prea
 PF-LNK-007 error AST:externalLink.url scheme must be https|http|mailto(case-insens,after trim);run:(PDF /Launch),file:,javascript:,data:,other schemes,scheme-less/relative(/GoToR)=>error naming node+block;URL with >1 "#"=>warning(tail lost)(D-17)
 ```go
 type DiagnosticSeverity string // "error"|"warning"|"hint"
+// Line 1-based; Column 1-based in UTF-16 code units (D-19)
 type PreFlightDiagnostic struct{RuleCode string `json:"ruleCode"`;Severity DiagnosticSeverity `json:"severity"`;FilePath string `json:"filePath"`;Line int `json:"line,omitempty"`;Column int `json:"column,omitempty"`;Message string `json:"message"`;Suggestion string `json:"suggestion,omitempty"`}
 ```
 BLOCK_POLICY:any error=>stop THAT profile before TeX;other profiles in batch continue
