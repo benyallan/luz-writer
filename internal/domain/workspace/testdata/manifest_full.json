@@ -1,0 +1,197 @@
+{
+  "schemaVersion": "1.0.0",
+  "projectId": "01JD2Z8Q4M7K9P3R5T6V8W0XYZ",
+  "title": "O Caminho da Luz",
+  "subtitle": "Uma jornada editorial",
+  "authors": [
+    {
+      "name": "Maria Silva",
+      "role": "author"
+    },
+    {
+      "name": "João Souza",
+      "role": "editor"
+    }
+  ],
+  "defaultLanguage": "pt-BR",
+  "engineConfig": {
+    "defaultEngine": "lualatex",
+    "preambleOptions": {
+      "fontSize": "11pt",
+      "lineSpacing": 1.15,
+      "useMicrotype": true
+    },
+    "customPreambleFile": null
+  },
+  "tree": [
+    {
+      "id": "01JD2Z8Q4M7K9P3R5T6V8W0X01",
+      "title": "Parte I",
+      "slug": "parte-i",
+      "role": "part",
+      "hasContent": false,
+      "excludeFromDefaultBuild": false,
+      "pluginData": {
+        "com.example.unknown": {
+          "deep": {
+            "level2": {
+              "level3": [
+                1,
+                "two",
+                {
+                  "three": null
+                },
+                [
+                  true,
+                  false
+                ]
+              ]
+            }
+          },
+          "emptyArray": [],
+          "emptyObject": {}
+        }
+      },
+      "children": [
+        {
+          "id": "01JD2Z8Q4M7K9P3R5T6V8W0X02",
+          "title": "Capítulo 1",
+          "slug": "capitulo-1",
+          "role": "chapter",
+          "hasContent": true,
+          "excludeFromDefaultBuild": false,
+          "pluginData": {
+            "org.luzwriter.novel": {
+              "pov": "Maria",
+              "wordGoal": 3000
+            }
+          },
+          "children": [
+            {
+              "id": "01JD2Z8Q4M7K9P3R5T6V8W0X03",
+              "title": "Cena 1.1",
+              "slug": "cena-1-1",
+              "hasContent": true,
+              "excludeFromDefaultBuild": false,
+              "children": []
+            }
+          ]
+        },
+        {
+          "id": "01JD2Z8Q4M7K9P3R5T6V8W0X04",
+          "title": "Notas de pesquisa",
+          "slug": "notas-de-pesquisa",
+          "hasContent": true,
+          "excludeFromDefaultBuild": true,
+          "children": []
+        }
+      ]
+    }
+  ],
+  "compositions": [
+    {
+      "id": "01JD2Z8Q4M7K9P3R5T6V8W0X10",
+      "name": "Livro completo",
+      "mode": "merged",
+      "selection": {
+        "strategy": "all",
+        "nodeIds": [],
+        "respectExcludeFlag": true
+      }
+    },
+    {
+      "id": "01JD2Z8Q4M7K9P3R5T6V8W0X11",
+      "name": "Capítulos avulsos",
+      "mode": "split_per_node",
+      "selection": {
+        "strategy": "explicit",
+        "nodeIds": [
+          "01JD2Z8Q4M7K9P3R5T6V8W0X02",
+          "01JD2Z8Q4M7K9P3R5T6V8W0X04"
+        ],
+        "respectExcludeFlag": false
+      }
+    }
+  ],
+  "exportProfiles": [
+    {
+      "id": "01JD2Z8Q4M7K9P3R5T6V8W0X20",
+      "name": "PDF 6x9",
+      "slug": "pdf-6x9",
+      "enabledInBatch": true,
+      "compositionId": "01JD2Z8Q4M7K9P3R5T6V8W0X10",
+      "targetFormat": "pdf",
+      "outputPattern": "exports/{projectSlug}-{profileSlug}.pdf",
+      "engineId": "lualatex",
+      "preambleSource": "plugin_preset",
+      "sourcePresetId": "com.example.presets/trade-6x9",
+      "pageGeometry": {
+        "trimWidthMm": 152.4,
+        "trimHeightMm": 228.6,
+        "bleedMm": 3.175,
+        "marginTopMm": 20,
+        "marginBottomMm": 22.5,
+        "marginInnerMm": 22,
+        "marginOuterMm": 16,
+        "mirrorMargins": true
+      },
+      "preambleValues": {
+        "chapterStyle": "classic",
+        "dropCaps": true
+      },
+      "annotationLayers": {
+        "editorial": "omit",
+        "sources": "endnote"
+      },
+      "pluginData": {
+        "com.example.printer": {
+          "bigId": 9007199254740993,
+          "paper": "cream-60",
+          "ratio": 0.1
+        }
+      }
+    },
+    {
+      "id": "01JD2Z8Q4M7K9P3R5T6V8W0X21",
+      "name": "EPUB",
+      "slug": "epub",
+      "enabledInBatch": false,
+      "compositionId": "01JD2Z8Q4M7K9P3R5T6V8W0X11",
+      "targetFormat": "epub",
+      "outputPattern": "exports/{projectSlug}-{nodeSlug}.epub",
+      "engineId": "",
+      "preambleSource": "custom_file",
+      "customPreamblePath": "preambles/custom.tex",
+      "pageGeometry": {
+        "trimWidthMm": 0,
+        "trimHeightMm": 0,
+        "bleedMm": 0,
+        "marginTopMm": 0,
+        "marginBottomMm": 0,
+        "marginInnerMm": 0,
+        "marginOuterMm": 0,
+        "mirrorMargins": false
+      }
+    }
+  ],
+  "pluginData": {
+    "com.example.unknown": {
+      "nested": {
+        "list": [
+          {
+            "a": 1
+          },
+          {
+            "b": [
+              2,
+              3
+            ]
+          }
+        ]
+      }
+    },
+    "org.luzwriter.stats": {
+      "sessions": 42
+    }
+  }
+}
