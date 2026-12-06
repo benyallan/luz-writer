@@ -1,0 +1,399 @@
+package bridge_test
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/benyallan/luz-writer/internal/bridge"
+)
+
+// asBridgeError asserts that err is a *BridgeError and returns it.
+func asBridgeError(t *testing.T, err error) *bridge.BridgeError {
+	t.Helper()
+	be, ok := err.(*bridge.BridgeError)
+	if !ok {
+		t.Fatalf("MapError returned %T (%v), want *bridge.BridgeError", err, err)
+	}
+	return be
+}
+
+func TestErrorCode_ConstantsMatchContract(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		got  bridge.ErrorCode
+		want string
+	}{
+		{bridge.ErrProjectNotOpen, "ERR_PROJECT_NOT_OPEN"},
+		{bridge.ErrLastNodeProtected, "ERR_LAST_NODE_PROTECTED"},
+		{bridge.ErrPathTraversal, "ERR_PATH_TRAVERSAL"},
+		{bridge.ErrCyclicDependency, "ERR_CYCLIC_DEPENDENCY"},
+		{bridge.ErrPreFlightFailed, "ERR_PREFLIGHT_FAILED"},
+		{bridge.ErrEngineNotFound, "ERR_ENGINE_NOT_FOUND"},
+		{bridge.ErrPluginSignature, "ERR_PLUGIN_SIGNATURE"},
+		{bridge.ErrLicenseRequired, "ERR_LICENSE_REQUIRED"},
+		{bridge.ErrPermissionDenied, "ERR_PERMISSION_DENIED"},
+		{bridge.ErrValidationFailed, "ERR_VALIDATION_FAILED"},
+		{bridge.ErrInternal, "ERR_INTERNAL"},
+	}
+	if len(cases) != 11 {
+		t.Fatalf("contract has 11 codes, table has %d", len(cases))
+	}
+	for _, c := range cases {
+		if string(c.got) != c.want {
+			t.Errorf("code = %q, want %q", c.got, c.want)
+		}
+	}
+}
+
+func TestBridgeError_JSONGolden(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name string
+		in   bridge.BridgeError
+		want string
+	}{
+		{
+			name: "without details omits field",
+			in:   bridge.BridgeError{Code: bridge.ErrPathTraversal, Message: "path escapes project"},
+			want: `{"code":"ERR_PATH_TRAVERSAL","message":"path escapes project"}`,
+		},
+		{
+			name: "with details",
+			in: bridge.BridgeError{
+				Code:    bridge.ErrValidationFailed,
+				Message: "invalid title",
+				Details: map[string]any{"field": "title", "max": 200},
+			},
+			want: `{"code":"ERR_VALIDATION_FAILED","message":"invalid title","details":{"field":"title","max":200}}`,
+		},
+		{
+			name: "empty message is kept",
+			in:   bridge.BridgeError{Code: bridge.ErrInternal},
+			want: `{"code":"ERR_INTERNAL","message":""}`,
+		},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			got, err := json.Marshal(c.in)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if string(got) != c.want {
+				t.Errorf("json =\n%s\nwant\n%s", got, c.want)
+			}
+			var back bridge.BridgeError
+			if err := json.Unmarshal(got, &back); err != nil {
+				t.Fatal(err)
+			}
+			if back.Code != c.in.Code || back.Message != c.in.Message {
+				t.Errorf("round trip = %+v, want %+v", back, c.in)
+			}
+		})
+	}
+}
+
+func TestBridgeError_ErrorFormat(t *testing.T) {
+	t.Parallel()
+	e := &bridge.BridgeError{Code: bridge.ErrEngineNotFound, Message: "lualatex not found"}
+	if got, want := e.Error(), "ERR_ENGINE_NOT_FOUND: lualatex not found"; got != want {
+		t.Errorf("Error() = %q, want %q", got, want)
+	}
+}
+
+func TestMapError_Nil(t *testing.T) {
+	t.Parallel()
+	if err := bridge.MapError(nil); err != nil {
+		t.Fatalf("MapError(nil) = %#v, want untyped nil", err)
+	}
+}
+
+func TestMapError_RegisteredSentinelsWrappedWithW(t *testing.T) {
+	t.Parallel()
+	codes := []bridge.ErrorCode{
+		bridge.ErrProjectNotOpen, bridge.ErrLastNodeProtected, bridge.ErrPathTraversal,
+		bridge.ErrCyclicDependency, bridge.ErrPreFlightFailed, bridge.ErrEngineNotFound,
+		bridge.ErrPluginSignature, bridge.ErrLicenseRequired, bridge.ErrPermissionDenied,
+		bridge.ErrValidationFailed,
+	}
+	for _, code := range codes {
+		t.Run(string(code), func(t *testing.T) {
+			t.Parallel()
+			sentinel := errors.New("sentinel for " + string(code))
+			bridge.Register(sentinel, code)
+
+			for name, err := range map[string]error{
+				"bare":         sentinel,
+				"wrapped once": fmt.Errorf("op: %w", sentinel),
+				"wrapped twice": fmt.Errorf("outer: %w",
+					fmt.Errorf("inner: %w", sentinel)),
+				"joined": errors.Join(errors.New("other"), sentinel),
+			} {
+				be := asBridgeError(t, bridge.MapError(err))
+				if be.Code != code {
+					t.Errorf("%s: code = %q, want %q", name, be.Code, code)
+				}
+				if !strings.Contains(be.Message, "sentinel for") {
+					t.Errorf("%s: message %q lost the domain text", name, be.Message)
+				}
+				if be.Details != nil {
+					t.Errorf("%s: details = %v, want nil", name, be.Details)
+				}
+			}
+		})
+	}
+}
+
+type customErr struct{ field string }
+
+func (e customErr) Error() string { return "custom " + e.field }
+
+func TestMapError_CustomTypeSentinel(t *testing.T) {
+	t.Parallel()
+	sentinel := customErr{field: "x-lw060"}
+	bridge.Register(sentinel, bridge.ErrValidationFailed)
+	be := asBridgeError(t, bridge.MapError(fmt.Errorf("save: %w", customErr{field: "x-lw060"})))
+	if be.Code != bridge.ErrValidationFailed {
+		t.Errorf("code = %q, want %q", be.Code, bridge.ErrValidationFailed)
+	}
+}
+
+type sliceErr []string
+
+func (e sliceErr) Error() string { return strings.Join(e, ",") }
+
+func TestRegister_NonComparableSentinelDoesNotPanic(t *testing.T) {
+	t.Parallel()
+	s := sliceErr{"a"}
+	bridge.Register(s, bridge.ErrValidationFailed)
+	bridge.Register(sliceErr{"b"}, bridge.ErrValidationFailed)
+	// A non-comparable error is matched only by an Is method; this one has none, so it is unmapped.
+	be := asBridgeError(t, bridge.MapError(s))
+	if be.Code != bridge.ErrInternal {
+		t.Errorf("code = %q, want %q", be.Code, bridge.ErrInternal)
+	}
+}
+
+func TestRegister_ReRegisterReplacesCode(t *testing.T) {
+	t.Parallel()
+	sentinel := errors.New("re-registered")
+	bridge.Register(sentinel, bridge.ErrPermissionDenied)
+	bridge.Register(sentinel, bridge.ErrLicenseRequired)
+	be := asBridgeError(t, bridge.MapError(sentinel))
+	if be.Code != bridge.ErrLicenseRequired {
+		t.Errorf("code = %q, want %q", be.Code, bridge.ErrLicenseRequired)
+	}
+}
+
+func TestRegister_IgnoresNilAndUnknownCodes(t *testing.T) {
+	t.Parallel()
+	bridge.Register(nil, bridge.ErrValidationFailed) // must not panic
+	sentinel := errors.New("unknown code")
+	bridge.Register(sentinel, bridge.ErrorCode("ERR_NOT_IN_CONTRACT"))
+	be := asBridgeError(t, bridge.MapError(sentinel))
+	if be.Code != bridge.ErrInternal {
+		t.Errorf("code = %q, want %q", be.Code, bridge.ErrInternal)
+	}
+}
+
+func TestMapError_BridgeErrorPassthrough(t *testing.T) {
+	t.Parallel()
+	orig := &bridge.BridgeError{
+		Code:    bridge.ErrPreFlightFailed,
+		Message: "2 blocking diagnostics",
+		Details: []string{"PF-LNK-007"},
+	}
+	if got := bridge.MapError(orig); got != orig {
+		t.Errorf("direct: MapError returned %v, want the same pointer", got)
+	}
+	if got := bridge.MapError(fmt.Errorf("export: %w", orig)); got != orig {
+		t.Errorf("wrapped: MapError returned %v, want the inner *BridgeError", got)
+	}
+	if orig.Message != "2 blocking diagnostics" || orig.Code != bridge.ErrPreFlightFailed {
+		t.Errorf("passthrough mutated the error: %+v", orig)
+	}
+}
+
+func TestMapError_UnmappedIsInternalAndGeneric(t *testing.T) {
+	t.Parallel()
+	cause := errors.New("open /home/someone/secret/project.luz.json: disk on fire")
+	for name, err := range map[string]error{
+		"bare":    cause,
+		"wrapped": fmt.Errorf("load: %w", cause),
+	} {
+		be := asBridgeError(t, bridge.MapError(err))
+		if be.Code != bridge.ErrInternal {
+			t.Errorf("%s: code = %q, want ERR_INTERNAL", name, be.Code)
+		}
+		if strings.Contains(be.Message, "disk on fire") || strings.Contains(be.Message, "/") {
+			t.Errorf("%s: ERR_INTERNAL message leaks the cause: %q", name, be.Message)
+		}
+		if be.Message == "" {
+			t.Errorf("%s: ERR_INTERNAL message is empty", name)
+		}
+	}
+}
+
+func TestMapError_RegisteredAsInternalIsGeneric(t *testing.T) {
+	t.Parallel()
+	sentinel := errors.New("explicitly internal: /var/lib/x")
+	bridge.Register(sentinel, bridge.ErrInternal)
+	be := asBridgeError(t, bridge.MapError(sentinel))
+	if be.Code != bridge.ErrInternal || strings.Contains(be.Message, "explicitly") {
+		t.Errorf("got %+v, want generic ERR_INTERNAL", be)
+	}
+}
+
+// The following tests mutate process-wide state (HOME, project root, slog default), so they
+// do not run in parallel; Go runs them before resuming parallel tests.
+
+func TestMapError_InternalCauseLoggedGoSide(t *testing.T) {
+	var buf bytes.Buffer
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, nil)))
+	t.Cleanup(func() { slog.SetDefault(prev) })
+
+	be := asBridgeError(t, bridge.MapError(errors.New("unique-cause-lw060")))
+	if be.Code != bridge.ErrInternal {
+		t.Fatalf("code = %q, want ERR_INTERNAL", be.Code)
+	}
+	if !strings.Contains(buf.String(), "unique-cause-lw060") {
+		t.Errorf("cause not logged Go-side; log = %q", buf.String())
+	}
+}
+
+func TestMapError_RedactsHomeAndProjectRoot(t *testing.T) {
+	home := filepath.Join(t.TempDir(), "home", "writer")
+	root := filepath.Join(home, "Books", "My Novel")
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home) // os.UserHomeDir on Windows
+	bridge.SetProjectRoot(root)
+	t.Cleanup(func() { bridge.SetProjectRoot("") })
+
+	sentinel := errors.New("path rejected")
+	bridge.Register(sentinel, bridge.ErrPathTraversal)
+
+	cases := []struct {
+		name    string
+		msg     string
+		want    string
+		leaking []string
+	}{
+		{
+			name:    "project root",
+			msg:     "read " + filepath.Join(root, "nodes", "A.ast.json"),
+			want:    "read <project>" + string(filepath.Separator) + filepath.Join("nodes", "A.ast.json") + ": path rejected",
+			leaking: []string{root, home},
+		},
+		{
+			name:    "project root itself",
+			msg:     "open " + root,
+			want:    "open <project>: path rejected",
+			leaking: []string{root},
+		},
+		{
+			name:    "home dir outside project",
+			msg:     "read " + filepath.Join(home, ".config", "luz"),
+			want:    "read ~" + string(filepath.Separator) + filepath.Join(".config", "luz") + ": path rejected",
+			leaking: []string{home},
+		},
+		{
+			name:    "home prefix of a sibling dir is not a match but still absolute",
+			msg:     "read " + home + "-other/file",
+			want:    "read <path>: path rejected",
+			leaking: []string{home},
+		},
+		{
+			name:    "other absolute unix path",
+			msg:     `stat "/etc/passwd"`,
+			want:    `stat "<path>": path rejected`,
+			leaking: []string{"/etc/passwd"},
+		},
+		{
+			name:    "windows absolute path",
+			msg:     `open C:\Users\writer\book.tex`,
+			want:    `open <path>: path rejected`,
+			leaking: []string{`C:\Users`},
+		},
+		{
+			name:    "stack trace lines dropped",
+			msg:     "boom\ngoroutine 1 [running]:\nmain.main()\n\t/src/luz/main.go:12 +0x1d\npanic: x",
+			want:    "boom",
+			leaking: []string{"goroutine", "main.go"},
+		},
+		{
+			name: "joined errors keep every line",
+			msg:  "first\nsecond",
+			want: "first; second: path rejected",
+		},
+		{
+			name: "relative paths and ratios kept",
+			msg:  "nodes/A.ast.json at 1/2",
+			want: "nodes/A.ast.json at 1/2: path rejected",
+		},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			be := asBridgeError(t, bridge.MapError(fmt.Errorf("%s: %w", c.msg, sentinel)))
+			if be.Code != bridge.ErrPathTraversal {
+				t.Fatalf("code = %q, want ERR_PATH_TRAVERSAL", be.Code)
+			}
+			if be.Message != c.want {
+				t.Errorf("message = %q, want %q", be.Message, c.want)
+			}
+			for _, l := range c.leaking {
+				if strings.Contains(be.Message, l) || strings.Contains(be.Error(), l) {
+					t.Errorf("message %q leaks %q", be.Message, l)
+				}
+			}
+		})
+	}
+
+	bridge.SetProjectRoot("")
+	be := asBridgeError(t, bridge.MapError(fmt.Errorf("read %s: %w", root, sentinel)))
+	if strings.Contains(be.Message, home) {
+		t.Errorf("after clearing project root, home still leaks: %q", be.Message)
+	}
+}
+
+func TestRegisterAndMapError_Concurrent(t *testing.T) {
+	const workers = 50
+	codes := []bridge.ErrorCode{bridge.ErrPermissionDenied, bridge.ErrValidationFailed, bridge.ErrEngineNotFound}
+	sentinels := make([]error, workers)
+	for i := range sentinels {
+		sentinels[i] = fmt.Errorf("concurrent sentinel %d", i)
+	}
+
+	var wg sync.WaitGroup
+	for i := 0; i < workers; i++ {
+		wg.Add(3)
+		go func(i int) { // writer
+			defer wg.Done()
+			bridge.Register(sentinels[i], codes[i%len(codes)])
+		}(i)
+		go func(i int) { // reader
+			defer wg.Done()
+			_ = bridge.MapError(fmt.Errorf("op: %w", sentinels[(i+1)%workers]))
+		}(i)
+		go func(i int) { // redaction root churn
+			defer wg.Done()
+			bridge.SetProjectRoot(fmt.Sprintf("/tmp/lw060/%d", i))
+		}(i)
+	}
+	wg.Wait()
+	bridge.SetProjectRoot("")
+
+	for i, s := range sentinels {
+		be := asBridgeError(t, bridge.MapError(fmt.Errorf("op: %w", s)))
+		if want := codes[i%len(codes)]; be.Code != want {
+			t.Errorf("sentinel %d: code = %q, want %q", i, be.Code, want)
+		}
+	}
+}
