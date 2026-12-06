@@ -79,7 +79,7 @@ If the architect keeps `go 1.23`, these pins are used instead:
 |---|---|---|
 | `aidanwoods.dev/go-paseto` | `v1.5.4` (go 1.18) | Older `x/crypto` floor, otherwise equal |
 | `golang.org/x/mod` | `v0.27.0` (go 1.23.0) | None for `semver` |
-| `github.com/dop251/goja` | last commit before 2026-06-03 (go 1.20 directive), from August 2024 | About 18 months of ECMAScript and regexp fixes lost. **Not recommended.** |
+| `github.com/dop251/goja` | `v0.0.0-20260603125802-cfe4039cb6d7` (last commit with the go 1.20 directive; the next commit, `ee53f31eb161`, raised it to 1.25) | About 6 months of ECMAScript, regexp and Unicode fixes lost (June to December 2026), and every later goja upgrade blocked. **Not recommended.** |
 
 ### 1. ULID: `github.com/oklog/ulid/v2` v2.1.2
 
@@ -125,7 +125,9 @@ If the architect keeps `go 1.23`, these pins are used instead:
 
 Why the recommendation: the license token is shared with a server we do not control yet
 (G-06). A standard format with published test vectors is the safer interop contract, and
-two small MIT modules are a small price. **Swap condition:** if the architect prefers zero
+two small MIT modules are a small price. **Accepted choice:** recorded here on acceptance (default if the review says nothing: PASETO).
+
+**Swap condition:** if the architect prefers zero
 dependencies, use stdlib Ed25519 over a canonical JSON payload (`{"v":1,...}`, sorted keys,
 base64url, `payload.signature`). Its implementation card must then ship golden test vectors.
 
@@ -151,10 +153,12 @@ base64url, `payload.signature`). Its implementation card must then ship golden t
 
 **Open trade-off (architect decides): own parser vs `github.com/pdfcpu/pdfcpu` v0.16.4.**
 pdfcpu (Apache-2.0, pure Go, active, released 2026-10) is the fallback if the parser card
-grows past its estimate or hits an engine output it cannot read. It is not the default
-because it is large and pulls `spf13/cobra`, `go.yaml.in/yaml/v3`, `golang.org/x/image`,
-`golang.org/x/text`, `golang.org/x/crypto`, `hhrutter/tiff` and `google/jsonschema-go` into
-the binary, to read one integer. It also declares `go 1.26.0` (see G-01).
+grows past its estimate or hits an engine output it cannot read.
+**Accepted choice:** recorded here on acceptance (default if the review says nothing: own parser). It is not the default
+because it is large: it adds `go.yaml.in/yaml/v3`, `golang.org/x/image`, `golang.org/x/text`,
+`golang.org/x/crypto`, `hhrutter/tiff` and `google/jsonschema-go` to the module graph
+(`spf13/cobra` too, though it is only imported by pdfcpu's `cmd/` and would not be linked),
+to read one integer. It also declares `go 1.26.0` (see G-01).
 
 ### 5. Plugin JS runtime: `github.com/dop251/goja` (spec-named)
 
