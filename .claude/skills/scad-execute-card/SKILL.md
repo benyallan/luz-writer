@@ -35,4 +35,5 @@ This skill replaces a standalone `compile-module` prompt. A card is a self-conta
 - Commit (Conventional Commits, card id in subject), push, open PR to `main` titled `[MODULE] LW-NNN <card title>`.
 - PR body: summary, verification commands + results, containment reports (if any), derived decisions taken.
 - Move card to `Review`; comment the PR link on the card.
-- Never merge your own PR; review is done by the architect or a reviewer agent.
+- Never merge your own PR. Review and merge are done by the `scad-reviewer` agent (or the architect on ESCALATE);
+  on REQUEST CHANGES, fix in the same branch and ask for a new review.

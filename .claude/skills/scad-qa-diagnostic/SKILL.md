@@ -18,6 +18,9 @@ Check, in order, and report PASS/FAIL per item:
 4. Tests: positive/negative/edge, `-race`, determinism and security tests where applicable; no weakened tests.
 5. Gates from `luz-git-ci` pass.
 
+The PR review-and-merge flow (verdicts APPROVE / REQUEST CHANGES / ESCALATE, merge rules) is defined by the
+`scad-reviewer` agent in `.claude/agents/scad-reviewer.md`; merging is the only write it performs besides comments and card moves.
+
 ## Deterministic QA of a build (Phase IV 2.1)
 - App launches (`wails dev` / built binary) with no console or Go errors.
 - Flows: create project -> add/move/rename/delete nodes (last-node protection) -> edit text with marks/footnote/crossRef ->

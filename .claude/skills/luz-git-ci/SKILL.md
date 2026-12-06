@@ -29,6 +29,8 @@ A card is done only when its gates pass AND its Trello checklist is fully ticked
 ## Pull requests
 - Title `[MODULE] LW-NNN <card title>`; body: summary, verification output (compressed), derived decisions, containment reports.
 - One card per PR. Do not merge your own PR. Never force-push `main`.
+- Merge authority: the `scad-reviewer` agent (`.claude/agents/scad-reviewer.md`) squash-merges a card PR only after
+  posting `Verdict: APPROVE`; governance, ADR acceptance and contract changes are escalated to the architect.
 
 ## ADR rule
 Any new Go module, npm package, framework, binary or protocol not already accepted requires

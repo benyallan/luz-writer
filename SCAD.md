@@ -37,6 +37,7 @@ isolation boundary, dependencies and acceptance criteria.
 - Implement a card: skill `.claude/skills/scad-execute-card`.
 - Author or split cards: skill `.claude/skills/scad-task-card`.
 - Review and QA (diagnosis only): skill `.claude/skills/scad-qa-diagnostic`.
+- Review and merge a card PR: agent `.claude/agents/scad-reviewer` (merges only on `Verdict: APPROVE`).
 - Always apply: `scad-containment-protocol`, `scad-token-efficiency`, `scad-lifecycle-state`, `luz-git-ci`, `luz-testing`.
 
 See `CLAUDE.md` for the agent entrypoint.
