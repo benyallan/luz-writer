@@ -18,6 +18,7 @@ PF-SYN-003 error CustomTeX:{} balance,\begin/\end pairs;ignore % comments+verbat
 PF-AST-004 error Project/CustomTeX:files in bookImage,\includegraphics,\input,\include,\addbibresource exist AND inside project dir
 PF-REF-005 error|warning Composition+TeX:anchorId/\label unique in composition;every crossRef/\ref/\pageref target exists in compiled scope
 PF-DOC-006 error CustomTeX:no \begin{document}/\end{document} in injectable preamble;no \write18
+PF-LNK-007 error AST:externalLink.url scheme must be https|http|mailto(case-insens,after trim);run:(PDF /Launch),file:,javascript:,data:,other schemes,scheme-less/relative(/GoToR)=>error naming node+block;URL with >1 "#"=>warning(tail lost)(D-17)
 ```go
 type DiagnosticSeverity string // "error"|"warning"|"hint"
 type PreFlightDiagnostic struct{RuleCode string `json:"ruleCode"`;Severity DiagnosticSeverity `json:"severity"`;FilePath string `json:"filePath"`;Line int `json:"line,omitempty"`;Column int `json:"column,omitempty"`;Message string `json:"message"`;Suggestion string `json:"suggestion,omitempty"`}
