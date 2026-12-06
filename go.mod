@@ -2,7 +2,10 @@ module github.com/benyallan/luz-writer
 
 go 1.26
 
-require github.com/wailsapp/wails/v2 v2.11.0
+require (
+	github.com/oklog/ulid/v2 v2.1.2
+	github.com/wailsapp/wails/v2 v2.11.0
+)
 
 require (
 	github.com/bep/debounce v1.2.1 // indirect
