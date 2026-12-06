@@ -1,0 +1,313 @@
+package preflight_test
+
+import (
+	"encoding/json"
+	"reflect"
+	"strings"
+	"testing"
+
+	"github.com/benyallan/luz-writer/internal/preflight"
+)
+
+type tk = preflight.Token
+
+const (
+	cmd = preflight.Command
+	bg  = preflight.BeginGroup
+	eg  = preflight.EndGroup
+	txt = preflight.Text
+	com = preflight.Comment
+)
+
+func TestLex(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name string
+		src  string
+		want []tk
+	}{
+		{"empty", "", nil},
+		{"command and group", `\section{Intro}`, []tk{
+			{cmd, `\section`, 1, 1}, {bg, "{", 1, 9}, {txt, "Intro", 1, 10}, {eg, "}", 1, 15},
+		}},
+		{"escaped percent versus comment", "50\\% off % note\nx", []tk{
+			{txt, "50", 1, 1}, {cmd, `\%`, 1, 3}, {txt, " off ", 1, 5}, {com, "% note", 1, 10}, {txt, "\nx", 1, 16},
+		}},
+		{"line break command then comment", `a\\% c`, []tk{
+			{txt, "a", 1, 1}, {cmd, `\\`, 1, 2}, {com, "% c", 1, 4},
+		}},
+		{"comment hides braces", "%{\n}", []tk{
+			{com, "%{", 1, 1}, {txt, "\n", 1, 3}, {eg, "}", 2, 1},
+		}},
+		{"verb pipe", `\verb|{%}| x`, []tk{
+			{txt, `\verb|{%}|`, 1, 1}, {txt, " x", 1, 11},
+		}},
+		{"verb other delimiters", `\verb+a}b+\verb!%!`, []tk{
+			{txt, `\verb+a}b+`, 1, 1}, {txt, `\verb!%!`, 1, 11},
+		}},
+		{"verb star", `\verb*/a b/{`, []tk{
+			{txt, `\verb*/a b/`, 1, 1}, {bg, "{", 1, 12},
+		}},
+		{"verb multibyte delimiter", "\\verb€{€}", []tk{
+			{txt, "\\verb€{€", 1, 1}, {eg, "}", 1, 9},
+		}},
+		{"verb unterminated runs to end of line", "\\verb|abc\n}", []tk{
+			{txt, `\verb|abc`, 1, 1}, {txt, "\n", 1, 10}, {eg, "}", 2, 1},
+		}},
+		{"verb unterminated at EOF", `\verb|{`, []tk{
+			{txt, `\verb|{`, 1, 1},
+		}},
+		{"verb without delimiter at EOF", `\verb`, []tk{{cmd, `\verb`, 1, 1}}},
+		{"verb without delimiter before newline", "\\verb\n{", []tk{
+			{cmd, `\verb`, 1, 1}, {txt, "\n", 1, 6}, {bg, "{", 2, 1},
+		}},
+		{"verbatim is not verb", `\verbatimfont{x}`, []tk{
+			{cmd, `\verbatimfont`, 1, 1}, {bg, "{", 1, 14}, {txt, "x", 1, 15}, {eg, "}", 1, 16},
+		}},
+		{"verbatim environment", "\\begin{verbatim}\n% {not}\n\\end{verbatim}", []tk{
+			{cmd, `\begin`, 1, 1}, {bg, "{", 1, 7}, {txt, "verbatim", 1, 8}, {eg, "}", 1, 16},
+			{txt, "\n% {not}\n", 1, 17},
+			{cmd, `\end`, 3, 1}, {bg, "{", 3, 5}, {txt, "verbatim", 3, 6}, {eg, "}", 3, 14},
+		}},
+		{"lstlisting with options", `\begin{lstlisting}[language=TeX]\x}\end{lstlisting}`, []tk{
+			{cmd, `\begin`, 1, 1}, {bg, "{", 1, 7}, {txt, "lstlisting", 1, 8}, {eg, "}", 1, 18},
+			{txt, `[language=TeX]\x}`, 1, 19},
+			{cmd, `\end`, 1, 36}, {bg, "{", 1, 40}, {txt, "lstlisting", 1, 41}, {eg, "}", 1, 51},
+		}},
+		{"verbatim star ignores end of other env", `\begin{verbatim*}\end{verbatim}\end{verbatim*}`, []tk{
+			{cmd, `\begin`, 1, 1}, {bg, "{", 1, 7}, {txt, "verbatim*", 1, 8}, {eg, "}", 1, 17},
+			{txt, `\end{verbatim}`, 1, 18},
+			{cmd, `\end`, 1, 32}, {bg, "{", 1, 36}, {txt, "verbatim*", 1, 37}, {eg, "}", 1, 46},
+		}},
+		{"space between begin and env name", `\begin {Verbatim}%\end{Verbatim}`, []tk{
+			{cmd, `\begin`, 1, 1}, {txt, " ", 1, 7}, {bg, "{", 1, 8}, {txt, "Verbatim", 1, 9}, {eg, "}", 1, 17},
+			{txt, "%", 1, 18},
+			{cmd, `\end`, 1, 19}, {bg, "{", 1, 23}, {txt, "Verbatim", 1, 24}, {eg, "}", 1, 32},
+		}},
+		{"empty verbatim body", `\begin{verbatim}\end{verbatim}`, []tk{
+			{cmd, `\begin`, 1, 1}, {bg, "{", 1, 7}, {txt, "verbatim", 1, 8}, {eg, "}", 1, 16},
+			{cmd, `\end`, 1, 17}, {bg, "{", 1, 21}, {txt, "verbatim", 1, 22}, {eg, "}", 1, 30},
+		}},
+		{"unterminated verbatim environment runs to EOF", "\\begin{verbatim}a}%\n{", []tk{
+			{cmd, `\begin`, 1, 1}, {bg, "{", 1, 7}, {txt, "verbatim", 1, 8}, {eg, "}", 1, 16},
+			{txt, "a}%\n{", 1, 17},
+		}},
+		{"unterminated begin group", `\begin{verbatim`, []tk{
+			{cmd, `\begin`, 1, 1}, {bg, "{", 1, 7}, {txt, "verbatim", 1, 8},
+		}},
+		{"ordinary environment", `\begin{itemize}%x`, []tk{
+			{cmd, `\begin`, 1, 1}, {bg, "{", 1, 7}, {txt, "itemize", 1, 8}, {eg, "}", 1, 15}, {com, "%x", 1, 16},
+		}},
+		{"nested groups", `{a{b}}`, []tk{
+			{bg, "{", 1, 1}, {txt, "a", 1, 2}, {bg, "{", 1, 3}, {txt, "b", 1, 4}, {eg, "}", 1, 5}, {eg, "}", 1, 6},
+		}},
+		{"unbalanced groups are tokenized as-is", `}}{`, []tk{
+			{eg, "}", 1, 1}, {eg, "}", 1, 2}, {bg, "{", 1, 3},
+		}},
+		{"CRLF is one line break", "a\r\n\\b\r\nc", []tk{
+			{txt, "a\r\n", 1, 1}, {cmd, `\b`, 2, 1}, {txt, "\r\nc", 2, 3},
+		}},
+		{"comment stops before CRLF", "%a\r\nb", []tk{
+			{com, "%a", 1, 1}, {txt, "\r\nb", 1, 3},
+		}},
+		{"lone CR is a line break", "a\r\\b", []tk{
+			{txt, "a\r", 1, 1}, {cmd, `\b`, 2, 1},
+		}},
+		{"control symbol before CRLF", "\\\r\n{", []tk{
+			{cmd, "\\\r", 1, 1}, {txt, "\n", 2, 1}, {bg, "{", 2, 1},
+		}},
+		{"multibyte columns count code points", "é€{\\ç}", []tk{
+			{txt, "é€", 1, 1}, {bg, "{", 1, 3}, {cmd, `\ç`, 1, 4}, {eg, "}", 1, 6},
+		}},
+		{"multibyte comment", "ação % comentário\n\\x", []tk{
+			{txt, "ação ", 1, 1}, {com, "% comentário", 1, 6}, {txt, "\n", 1, 18}, {cmd, `\x`, 2, 1},
+		}},
+		{"at sign is not a letter", `\@ifpackageloaded`, []tk{
+			{cmd, `\@`, 1, 1}, {txt, "ifpackageloaded", 1, 3},
+		}},
+		{"trailing backslash", `a\`, []tk{{txt, "a", 1, 1}, {cmd, `\`, 1, 2}}},
+		{"invalid UTF-8 byte is one column", "\xff{", []tk{{txt, "\xff", 1, 1}, {bg, "{", 1, 2}}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			got := preflight.Lex(tt.src)
+			if !reflect.DeepEqual(got, tt.want) {
+				t.Fatalf("Lex(%q)\n got: %v\nwant: %v", tt.src, got, tt.want)
+			}
+			checkInvariants(t, tt.src, got)
+			if again := preflight.Lex(tt.src); !reflect.DeepEqual(again, got) {
+				t.Fatalf("Lex(%q) is not deterministic", tt.src)
+			}
+		})
+	}
+}
+
+// checkInvariants asserts properties every Lex result must hold: tokens are
+// non-empty, cover src exactly in order, and positions never go backwards.
+func checkInvariants(t *testing.T, src string, toks []preflight.Token) {
+	t.Helper()
+	var b strings.Builder
+	prevLine, prevCol := 1, 0
+	for i, tok := range toks {
+		if tok.Value == "" {
+			t.Fatalf("token %d of %q is empty: %+v", i, src, tok)
+		}
+		if tok.Kind < preflight.Command || tok.Kind > preflight.Comment {
+			t.Fatalf("token %d of %q has unknown kind %v", i, src, tok.Kind)
+		}
+		if tok.Line < prevLine || (tok.Line == prevLine && tok.Column < prevCol) || tok.Column < 1 {
+			t.Fatalf("token %d of %q goes backwards: %d:%d after %d:%d", i, src, tok.Line, tok.Column, prevLine, prevCol)
+		}
+		prevLine, prevCol = tok.Line, tok.Column
+		b.WriteString(tok.Value)
+	}
+	if b.String() != src {
+		t.Fatalf("tokens of %q do not reproduce the source: %q", src, b.String())
+	}
+}
+
+func TestTokenKind_String(t *testing.T) {
+	t.Parallel()
+	for kind, want := range map[preflight.TokenKind]string{
+		cmd: "Command", bg: "BeginGroup", eg: "EndGroup", txt: "Text", com: "Comment", 99: "TokenKind(99)",
+	} {
+		if got := kind.String(); got != want {
+			t.Errorf("TokenKind(%d).String() = %q, want %q", int(kind), got, want)
+		}
+	}
+}
+
+func FuzzLex(f *testing.F) {
+	for _, seed := range []string{
+		"", `\`, `\verb`, `\verb|`, `\verb*`, "\\verb\r\n", `\begin`, `\begin{`, `\begin{verbatim}`,
+		"\\begin{lstlisting}x\\end{lstlisting}", "50\\% % c\r\n{}", "é\xff\r\r\n\\€", `{\verb€x€}`,
+	} {
+		f.Add(seed)
+	}
+	f.Fuzz(func(t *testing.T, src string) {
+		checkInvariants(t, src, preflight.Lex(src))
+	})
+}
+
+func TestSortDiagnostics(t *testing.T) {
+	t.Parallel()
+	d := func(file string, line, col int, code, msg string) preflight.PreFlightDiagnostic {
+		return preflight.PreFlightDiagnostic{RuleCode: code, Severity: preflight.SeverityError, FilePath: file, Line: line, Column: col, Message: msg}
+	}
+	in := []preflight.PreFlightDiagnostic{
+		d("b.tex", 1, 1, "PF-ENG-001", "b"),
+		d("a.tex", 2, 1, "PF-SYN-003", "first tie"),
+		d("a.tex", 10, 1, "PF-ENG-001", "line 10 sorts after line 2"),
+		d("a.tex", 2, 1, "PF-DOC-006", "code"),
+		d("a.tex", 2, 1, "PF-SYN-003", "second tie"),
+		d("a.tex", 0, 0, "PF-AST-004", "file-level"),
+		d("a.tex", 2, 3, "PF-ENG-001", "column"),
+	}
+	want := []string{"file-level", "code", "first tie", "second tie", "column", "line 10 sorts after line 2", "b"}
+
+	got := append([]preflight.PreFlightDiagnostic(nil), in...)
+	preflight.SortDiagnostics(got)
+	if msgs := messages(got); !reflect.DeepEqual(msgs, want) {
+		t.Fatalf("SortDiagnostics order\n got: %q\nwant: %q", msgs, want)
+	}
+
+	// Deterministic for every rotation of the input, except that equal keys
+	// keep their input order (stability).
+	for r := range in {
+		rot := append(append([]preflight.PreFlightDiagnostic(nil), in[r:]...), in[:r]...)
+		preflight.SortDiagnostics(rot)
+		msgs := messages(rot)
+		first := indexOf(in[r:], "first tie") >= 0 == (indexOf(in[r:], "second tie") >= 0)
+		w := want
+		if !first {
+			// The rotation moved "second tie" ahead of "first tie".
+			w = []string{"file-level", "code", "second tie", "first tie", "column", "line 10 sorts after line 2", "b"}
+		}
+		if !reflect.DeepEqual(msgs, w) {
+			t.Fatalf("rotation %d\n got: %q\nwant: %q", r, msgs, w)
+		}
+	}
+
+	preflight.SortDiagnostics(nil) // must not panic
+}
+
+func messages(ds []preflight.PreFlightDiagnostic) []string {
+	out := make([]string, len(ds))
+	for i, d := range ds {
+		out[i] = d.Message
+	}
+	return out
+}
+
+func indexOf(ds []preflight.PreFlightDiagnostic, msg string) int {
+	for i, d := range ds {
+		if d.Message == msg {
+			return i
+		}
+	}
+	return -1
+}
+
+func TestPreFlightDiagnostic_JSON(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name string
+		in   preflight.PreFlightDiagnostic
+		want string
+	}{
+		{"all fields", preflight.PreFlightDiagnostic{
+			RuleCode: "PF-SYN-003", Severity: preflight.SeverityError, FilePath: "preambles/custom.tex",
+			Line: 3, Column: 7, Message: "unbalanced {", Suggestion: "add }",
+		}, `{"ruleCode":"PF-SYN-003","severity":"error","filePath":"preambles/custom.tex","line":3,"column":7,"message":"unbalanced {","suggestion":"add }"}`},
+		{"optional fields omitted", preflight.PreFlightDiagnostic{
+			RuleCode: "PF-ORD-002", Severity: preflight.SeverityWarning, FilePath: "p.tex", Message: "m",
+		}, `{"ruleCode":"PF-ORD-002","severity":"warning","filePath":"p.tex","message":"m"}`},
+		{"hint with empty required fields", preflight.PreFlightDiagnostic{Severity: preflight.SeverityHint},
+			`{"ruleCode":"","severity":"hint","filePath":"","message":""}`},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			b, err := json.Marshal(tt.in)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if string(b) != tt.want {
+				t.Fatalf("json\n got: %s\nwant: %s", b, tt.want)
+			}
+			var back preflight.PreFlightDiagnostic
+			if err := json.Unmarshal(b, &back); err != nil || back != tt.in {
+				t.Fatalf("round trip = %+v, %v; want %+v", back, err, tt.in)
+			}
+		})
+	}
+}
+
+// fakeRule proves the Rule interface is implementable with the Input shape.
+type fakeRule struct{}
+
+func (fakeRule) Code() string { return "PF-TST-000" }
+
+func (fakeRule) Check(in preflight.Input) []preflight.PreFlightDiagnostic {
+	var out []preflight.PreFlightDiagnostic
+	for _, tok := range preflight.Lex(in.Source) {
+		if tok.Kind == preflight.Command && tok.Value == `\write` {
+			out = append(out, preflight.PreFlightDiagnostic{
+				RuleCode: "PF-TST-000", Severity: preflight.SeverityError, FilePath: in.FilePath,
+				Line: tok.Line, Column: tok.Column, Message: in.EngineID + " " + in.ProjectRoot,
+			})
+		}
+	}
+	return out
+}
+
+func TestRule_Interface(t *testing.T) {
+	t.Parallel()
+	var r preflight.Rule = fakeRule{}
+	got := r.Check(preflight.Input{EngineID: "lualatex", FilePath: "p.tex", ProjectRoot: "/proj", Source: "% \\write\n\\verb|\\write| \\write"})
+	want := []preflight.PreFlightDiagnostic{{RuleCode: r.Code(), Severity: preflight.SeverityError, FilePath: "p.tex", Line: 2, Column: 15, Message: "lualatex /proj"}}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("Check\n got: %+v\nwant: %+v", got, want)
+	}
+}
