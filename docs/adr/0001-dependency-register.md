@@ -125,11 +125,11 @@ If the architect keeps `go 1.23`, these pins are used instead:
 
 Why the recommendation: the license token is shared with a server we do not control yet
 (G-06). A standard format with published test vectors is the safer interop contract, and
-two small MIT modules are a small price. **Accepted choice:** recorded here on acceptance (default if the review says nothing: PASETO).
-
-**Swap condition:** if the architect prefers zero
+two small MIT modules are a small price. **Swap condition:** if the architect prefers zero
 dependencies, use stdlib Ed25519 over a canonical JSON payload (`{"v":1,...}`, sorted keys,
 base64url, `payload.signature`). Its implementation card must then ship golden test vectors.
+
+**Accepted choice:** recorded here on acceptance (default if the review says nothing: PASETO).
 
 ### 4. PDF page count: own minimal parser, standard library only
 
@@ -153,12 +153,13 @@ base64url, `payload.signature`). Its implementation card must then ship golden t
 
 **Open trade-off (architect decides): own parser vs `github.com/pdfcpu/pdfcpu` v0.16.4.**
 pdfcpu (Apache-2.0, pure Go, active, released 2026-10) is the fallback if the parser card
-grows past its estimate or hits an engine output it cannot read.
-**Accepted choice:** recorded here on acceptance (default if the review says nothing: own parser). It is not the default
+grows past its estimate or hits an engine output it cannot read. It is not the default
 because it is large: it adds `go.yaml.in/yaml/v3`, `golang.org/x/image`, `golang.org/x/text`,
 `golang.org/x/crypto`, `hhrutter/tiff` and `google/jsonschema-go` to the module graph
 (`spf13/cobra` too, though it is only imported by pdfcpu's `cmd/` and would not be linked),
 to read one integer. It also declares `go 1.26.0` (see G-01).
+
+**Accepted choice:** recorded here on acceptance (default if the review says nothing: own parser).
 
 ### 5. Plugin JS runtime: `github.com/dop251/goja` (spec-named)
 

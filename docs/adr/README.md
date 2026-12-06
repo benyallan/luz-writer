@@ -31,6 +31,7 @@ Copy the block below into a new `NNNN-slug.md` file.
 - **Card:** LW-NNN
 - **Deciders:** architect (accepts via PR review)
 - **Supersedes:** none
+- **Unblocks:** cards that wait on this ADR (optional)
 
 ## Context
 
@@ -40,6 +41,8 @@ license, determinism, Go language version), and why a decision is needed now.
 ## Decision
 
 What is chosen, with exact pinned versions and licenses, and the rules for using it.
+Where a trade-off is left to the architect, add an **Accepted choice:** line that is
+filled in on acceptance.
 
 ## Alternatives considered
 
