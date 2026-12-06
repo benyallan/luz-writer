@@ -74,8 +74,9 @@ const maxEnvNameLen = 64
 //     `\makeatletter` and `\makeatother`;
 //   - `\%` is an escaped percent (a Command), not a comment;
 //   - `\verb<d>..<d>` and `\verb*<d>..<d>` become one Text token; spaces
-//     before the delimiter are skipped and an unterminated one runs to the
-//     end of its line. `\Verb`, `\lstinline` and `\mintinline` (with their
+//     and tabs before the delimiter are skipped, a space (but not a tab)
+//     between `\verb` and `*` makes `*` the delimiter, and an unterminated
+//     one runs to the end of its line. `\Verb`, `\lstinline` and `\mintinline` (with their
 //     optional `[...]`, the `{language}` of `\mintinline`, and a delimiter
 //     or a `{...}` body) are lexed the same way;
 //   - after `\begin{verbatim}`, `verbatim*`, `Verbatim`, `Verbatim*`,
@@ -84,8 +85,13 @@ const maxEnvNameLen = 64
 //     of src. Spaces and at most one line break may separate `\begin` from
 //     `{`, and the name must close within 64 characters on that line.
 //
-// Lex never panics and is deterministic. Concatenating the Values of the
-// result reproduces src exactly unless a Command uses `^^` notation.
+// Lex never panics and is deterministic. The tokens cover src in order,
+// with no gaps or overlaps: each token's source span runs from its position
+// to the next token's (or to the end of src). Every Value equals its span
+// byte for byte, except a Command whose span contains `^^` notation, whose
+// Value is the decoded control sequence instead (`\^^77rite` gives
+// `\write`, `^^5c^^25` gives `\%`). So concatenating the Values
+// reproduces src exactly when no Command uses `^^` notation.
 func Lex(src string) []Token {
 	l := &lexer{src: src, line: 1, col: 1}
 	for l.pos < len(src) {
@@ -290,19 +296,19 @@ func (l *lexer) lexBackslash(i int) {
 	}
 	switch string(l.name[1:]) {
 	case "verb":
-		if l.lexInline(i, true, false, false, false) {
+		if l.lexInline(i, "\t", false, false, false) {
 			return
 		}
 	case "Verb":
-		if l.lexInline(i, true, true, false, true) {
+		if l.lexInline(i, " \t", true, false, true) {
 			return
 		}
 	case "lstinline":
-		if l.lexInline(i, false, true, false, true) {
+		if l.lexInline(i, "", true, false, true) {
 			return
 		}
 	case "mintinline":
-		if l.lexInline(i, false, true, true, true) {
+		if l.lexInline(i, "", true, true, true) {
 			return
 		}
 	case "begin":
@@ -328,8 +334,10 @@ func (l *lexer) emitCommand(n int, enc bool, name []byte) {
 }
 
 // lexInline lexes an inline verbatim command starting at l.pos; i is the
-// byte index just after its name. Spaces are skipped, then come an optional
-// `*` (star), an optional `[...]` (opts), a required `{language}` (lang)
+// byte index just after its name. An optional `*` comes first when
+// starSkip is not empty; only the characters in starSkip may precede it.
+// Then spaces and tabs are skipped, and come an optional `[...]` (opts), a
+// required `{language}` (lang)
 // and the body: a delimiter character up to its next occurrence or, when
 // braces is set, a balanced `{...}`. All of it becomes one Text token. The
 // body is raw: no `^^` decoding, as TeX makes those characters inert.
@@ -337,12 +345,27 @@ func (l *lexer) emitCommand(n int, enc bool, name []byte) {
 // Every scan stops at the end of the line, and anything it scans is
 // consumed, so lexing stays linear. lexInline reports false, consuming
 // nothing, when the line or src ends before anything but spaces and a star.
-func (l *lexer) lexInline(i int, star, opts, lang, braces bool) bool {
+//
+// `\verb` passes starSkip "\t", as measured with LaTeX2e 2023-11-01: once
+// `\verb` has made the space an "other" character, TeX's tokenizer skips
+// only tabs before `\@ifstar` looks for the star, so in `\verb *|x|*` the
+// `*` is the delimiter. `\@sverb` then skips spaces and tabs before the
+// delimiter in both forms, so in `\verb* a b\write18{c}a` the delimiter is
+// `a`. fancyvrb's `\Verb` looks for its star with the space still a space,
+// so it passes " \t".
+func (l *lexer) lexInline(i int, starSkip string, opts, lang, braces bool) bool {
 	s := l.src
-	j := l.skipSpaces(i)
-	if star && j < len(s) && s[j] == '*' {
-		j = l.skipSpaces(j + 1)
+	j := i
+	if starSkip != "" {
+		k := i
+		for k < len(s) && strings.IndexByte(starSkip, s[k]) >= 0 {
+			k++
+		}
+		if k < len(s) && s[k] == '*' {
+			j = k + 1
+		}
 	}
+	j = l.skipSpaces(j)
 	consumed := false
 	if opts && j < len(s) && s[j] == '[' {
 		j, consumed = l.scanTo(j+1, ']'), true

@@ -3,8 +3,11 @@ package preflight_test
 import (
 	"encoding/json"
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
+	"unicode/utf16"
+	"unicode/utf8"
 
 	"github.com/benyallan/luz-writer/internal/preflight"
 )
@@ -143,11 +146,14 @@ func TestLex(t *testing.T) {
 	}
 }
 
-// checkInvariants asserts properties every Lex result must hold: tokens are
-// non-empty, cover src exactly in order, and positions never go backwards.
+// checkInvariants asserts properties every Lex result must hold. Tokens are
+// non-empty, have a known kind and positions that never go backwards. They
+// also cover src exactly: each token's source span runs from its position
+// to the next token's (or to the end of src), with no gaps or overlaps.
+// Every Value equals its span byte for byte, except a Command whose span
+// contains "^^", which may instead hold the decoded span (LW-114).
 func checkInvariants(t *testing.T, src string, toks []preflight.Token) {
 	t.Helper()
-	var b strings.Builder
 	prevLine, prevCol := 1, 0
 	for i, tok := range toks {
 		if tok.Value == "" {
@@ -160,16 +166,102 @@ func checkInvariants(t *testing.T, src string, toks []preflight.Token) {
 			t.Fatalf("token %d of %q goes backwards: %d:%d after %d:%d", i, src, tok.Line, tok.Column, prevLine, prevCol)
 		}
 		prevLine, prevCol = tok.Line, tok.Column
-		b.WriteString(tok.Value)
 	}
-	// A Command written with ^^ notation holds its decoded name (LW-114),
-	// so only sources without "^^" must be reproduced byte for byte.
-	if !strings.Contains(src, "^^") && b.String() != src {
-		t.Fatalf("tokens of %q do not reproduce the source: %q", src, b.String())
+
+	pos, isStart := sourcePositions(src)
+	cur := 0
+	for i, tok := range toks {
+		here := [2]int{tok.Line, tok.Column}
+		if !isStart[cur] || pos[cur] != here {
+			t.Fatalf("token %d of %q is at %v, but its span starts at byte %d (%v)", i, src, here, cur, pos[cur])
+		}
+		// endsHere reports whether a span ending at byte o hands over to the
+		// next token (or ends src for the last token).
+		endsHere := func(o int) bool {
+			if i == len(toks)-1 {
+				return o == len(src)
+			}
+			return o < len(src) && isStart[o] && pos[o] == [2]int{toks[i+1].Line, toks[i+1].Column}
+		}
+		end := -1
+		if strings.HasPrefix(src[cur:], tok.Value) && endsHere(cur+len(tok.Value)) {
+			end = cur + len(tok.Value)
+		} else if tok.Kind == preflight.Command {
+			for o := cur + 1; o <= len(src); o++ {
+				if !endsHere(o) {
+					continue
+				}
+				if span := src[cur:o]; strings.Contains(span, "^^") && decodeCarets(span) == tok.Value {
+					end = o
+					break
+				}
+			}
+		}
+		if end < 0 {
+			t.Fatalf("token %d of %q (%+v) matches no source span starting at byte %d", i, src, tok, cur)
+		}
+		cur = end
 	}
-	if b.Len() > len(src) {
-		t.Fatalf("tokens of %q are longer than the source: %q", src, b.String())
+	if cur != len(src) {
+		t.Fatalf("tokens of %q cover only %d of %d bytes", src, cur, len(src))
 	}
+}
+
+// sourcePositions returns, for every byte offset of src and for len(src),
+// the 1-based line and UTF-16 column that offset has, and whether a
+// character starts there. It is an independent model of the D-19 rules.
+func sourcePositions(src string) ([][2]int, []bool) {
+	pos := make([][2]int, len(src)+1)
+	isStart := make([]bool, len(src)+1)
+	line, col, prevCR := 1, 1, false
+	for o := 0; o < len(src); {
+		pos[o], isStart[o] = [2]int{line, col}, true
+		r, size := utf8.DecodeRuneInString(src[o:])
+		switch {
+		case r == '\n':
+			if !prevCR {
+				line, col = line+1, 1
+			}
+			prevCR = false
+		case r == '\r':
+			line, col, prevCR = line+1, 1, true
+		default:
+			col += utf16.RuneLen(r) // an invalid byte decodes to U+FFFD: one unit
+			prevCR = false
+		}
+		o += size
+	}
+	pos[len(src)], isStart[len(src)] = [2]int{line, col}, true
+	return pos, isStart
+}
+
+// decodeCarets is a reference decoder for TeX's ^^ notation: ^^^^xxxx and
+// ^^xx (lowercase hex), else ^^c for c below 128 other than a line break.
+// A decoded ^ may start another sequence with the raw characters after it.
+func decodeCarets(s string) string {
+	isHex := func(c byte) bool { return '0' <= c && c <= '9' || 'a' <= c && c <= 'f' }
+	hex := func(h string) rune {
+		v, _ := strconv.ParseUint(h, 16, 32)
+		return rune(v)
+	}
+	var b strings.Builder
+	for i := 0; i < len(s); {
+		c, size := utf8.DecodeRuneInString(s[i:])
+		i += size
+		for c == '^' && i+1 < len(s) && s[i] == '^' {
+			if i+6 < len(s) && s[i+1] == '^' && s[i+2] == '^' && isHex(s[i+3]) && isHex(s[i+4]) && isHex(s[i+5]) && isHex(s[i+6]) {
+				c, i = hex(s[i+3:i+7]), i+7
+			} else if i+2 < len(s) && isHex(s[i+1]) && isHex(s[i+2]) {
+				c, i = hex(s[i+1:i+3]), i+3
+			} else if d := s[i+1]; d < utf8.RuneSelf && d != '\n' && d != '\r' {
+				c, i = rune(d^0x40), i+2
+			} else {
+				break
+			}
+		}
+		b.WriteRune(c)
+	}
+	return b.String()
 }
 
 func TestTokenKind_String(t *testing.T) {
@@ -187,7 +279,7 @@ func FuzzLex(f *testing.F) {
 	for _, seed := range []string{
 		"", `\`, `\verb`, `\verb|`, `\verb*`, "\\verb\r\n", `\begin`, `\begin{`, `\begin{verbatim}`,
 		"\\begin{lstlisting}x\\end{lstlisting}", "50\\% % c\r\n{}", "é\xff\r\r\n\\€", `{\verb€x€}`,
-		`\^^77rite18`, `^^5c^^5e^77rite`, "^^^^007b^^", `\verb * |x|`, "\\begin\r\n {minted}{x}\\end{minted}",
+		`\^^77rite18`, `^^5c^^5e^77rite`, "^^^^007b^^", `\verb * |x|`, `\verb *|*\write18{c}|`, "\\verb\t*|x|", "\\begin\r\n {minted}{x}\\end{minted}",
 		`\lstinline[a]{b{c}}`, `\mintinline{tex}|x|`, `\Verb*!x!`, `\makeatletter\@x\makeatother`, "😀\\x𝄞",
 	} {
 		f.Add(seed)
@@ -350,9 +442,28 @@ func TestLex_VerbAndBeginSpacing(t *testing.T) {
 			{txt, `\verb |a{|`, 1, 1}, {txt, "b", 1, 11},
 		}},
 		{"verb with leading tab", "\\verb\t+%+", []tk{{txt, "\\verb\t+%+", 1, 1}}},
-		{"verb star with spaces around the star", `\verb * |%|}`, []tk{
-			{txt, `\verb * |%|`, 1, 1}, {eg, "}", 1, 12},
+		// The cases below follow lualatex (LaTeX2e 2023-11-01); see PR #13.
+		{"space before star makes star the delimiter", `\verb *|x|*{`, []tk{
+			{txt, `\verb *|x|*`, 1, 1}, {bg, "{", 1, 12},
 		}},
+		{"space before star, unterminated, runs to end of line", "\\verb * |%|}\n}", []tk{
+			{txt, `\verb * |%|}`, 1, 1}, {txt, "\n", 1, 13}, {eg, "}", 2, 1},
+		}},
+		{"star form cannot hide a command TeX runs", `\verb *|*\write18{c}|`, []tk{
+			{txt, `\verb *|*`, 1, 1}, {cmd, `\write`, 1, 10}, {txt, "18", 1, 16},
+			{bg, "{", 1, 18}, {txt, "c", 1, 19}, {eg, "}", 1, 20}, {txt, "|", 1, 21},
+		}},
+		{"tab before star keeps the star form", "\\verb\t*|a b|{", []tk{
+			{txt, "\\verb\t*|a b|", 1, 1}, {bg, "{", 1, 13},
+		}},
+		{"spaces after verb star are skipped", `\verb* |a b|{`, []tk{
+			{txt, `\verb* |a b|`, 1, 1}, {bg, "{", 1, 13},
+		}},
+		{"spaces and tabs after verb star are skipped", "\\verb*\t |x|", []tk{{txt, "\\verb*\t |x|", 1, 1}}},
+		{"reviewer input: write18 is verbatim after verb star", `\verb* a b\write18{c}a{`, []tk{
+			{txt, `\verb* a b\write18{c}a`, 1, 1}, {bg, "{", 1, 23},
+		}},
+		{"Verb skips spaces before its star", `\Verb *|x|*`, []tk{{txt, `\Verb *|x|`, 1, 1}, {txt, "*", 1, 11}}},
 		{"verb with only spaces before newline", "\\verb  \n{", []tk{
 			{cmd, `\verb`, 1, 1}, {txt, "  \n", 1, 6}, {bg, "{", 2, 1},
 		}},
