@@ -6,14 +6,17 @@ description: SCAD template and rules for authoring self-contained atomic task ca
 # SKILL: Authoring Atomic Task Cards (Trello board "Luz Writer")
 
 ## Board flow (lists)
-`Backlog` -> `Ready` (all blockers Done) -> `In Progress` -> `Review` -> `QA` -> `Done`; side lists: `Blocked`, `Decisions & Gaps`.
+`📥 Backlog` -> `✅ Ready` (all blockers Done) -> `🚧 In Progress` -> `🔎 Review` -> `🧪 QA` -> `🏁 Done`;
+side lists: `⛔ Blocked`, `📘 Guide, Decisions & Gaps` (board guide, label legend, open gaps).
 
 ## Title
 `[MODULE] LW-NNN <Imperative verb + atomic deliverable>`
 MODULE ∈ SCAFFOLD, CORE-WS, AST, SOLVER, PREFLIGHT, EXPORTER, PLUGINS, IPC, UI. IDs are never reused.
 
 ## Labels
-One module label (same name as the prefix) + stack label (`Go` or `Vue/TS`) + optional `Extension Point`, `Security`, `ADR`, `QA-Bug`.
+Exactly one colour label per card, by module group (labels are unnamed; legend lives in the board guide card):
+green = SCAFFOLD / CORE-WS / IPC, yellow = AST, orange = SOLVER / PREFLIGHT, red = EXPORTER, purple = PLUGINS, blue = UI.
+Stack, Extension Point, Security, ADR and QA-Bug go in the description header (`**Type:**`, `**Stack:**`, Notes), not as labels.
 
 ## Description template (English, Markdown)
 ```markdown
@@ -40,7 +43,9 @@ Edge cases, derived decisions, open gaps (G-xx) that must stop the agent.
 ## Checklist "Acceptance Criteria"
 Objective and verifiable items only, e.g. "go test -race ./internal/compiler/solver/... passes",
 "golden file testdata/x.golden matches", "npm run type-check passes", "path traversal input returns ERR_PATH_TRAVERSAL".
-Always end with: "git diff --name-only main... ⊆ Isolation boundary".
+Typically 3 items: functional, negative/security, and the gate (`go vet` + `go test -race ./<pkg>/...`, or `npm run type-check` + Vitest).
+"git diff --name-only main... ⊆ Isolation boundary" is part of the board-wide Definition of Done (guide card) and applies to every card.
+Never put HTML entities or angle-bracket placeholders in checklist items (Trello stores them literally).
 
 ## Atomicity rules
 - One package (Go) or one component/store (Vue) per card when possible; never two cards editing the same file in parallel.

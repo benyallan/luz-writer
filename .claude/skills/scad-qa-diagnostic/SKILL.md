@@ -6,8 +6,8 @@ description: SCAD Phase IV deterministic QA and review agent rules for Luz Write
 # SKILL: Agentic Review & Deterministic QA (Diagnosis Only)
 
 ## Golden rule
-QA and review agents **never modify code, tests or config**. Every defect becomes a new card (`scad-task-card`, label `QA-Bug`)
-in `Backlog`, linked from the original card.
+QA and review agents **never modify code, tests or config**. Every defect becomes a new card (`scad-task-card`, `**Type:** QA-Bugfix`, module colour label)
+in `📥 Backlog`, linked from the original card.
 
 ## Technical review of a PR (Phase IV 1.2)
 Check, in order, and report PASS/FAIL per item:
