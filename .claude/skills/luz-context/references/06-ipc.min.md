@@ -5,11 +5,11 @@ BOUNDARY(I-01):Vue never touches FS/env/binaries;exactly 5 Go services bound in 
 ## BridgeError (§2)
 ```go
 type ErrorCode string
-const(ErrProjectNotOpen="ERR_PROJECT_NOT_OPEN";ErrLastNodeProtected="ERR_LAST_NODE_PROTECTED";ErrPathTraversal="ERR_PATH_TRAVERSAL";ErrCyclicDependency="ERR_CYCLIC_DEPENDENCY";ErrPreFlightFailed="ERR_PREFLIGHT_FAILED";ErrEngineNotFound="ERR_ENGINE_NOT_FOUND";ErrPluginSignature="ERR_PLUGIN_SIGNATURE";ErrLicenseRequired="ERR_LICENSE_REQUIRED";ErrPermissionDenied="ERR_PERMISSION_DENIED";ErrValidationFailed="ERR_VALIDATION_FAILED")
+const(ErrProjectNotOpen="ERR_PROJECT_NOT_OPEN";ErrLastNodeProtected="ERR_LAST_NODE_PROTECTED";ErrPathTraversal="ERR_PATH_TRAVERSAL";ErrCyclicDependency="ERR_CYCLIC_DEPENDENCY";ErrPreFlightFailed="ERR_PREFLIGHT_FAILED";ErrEngineNotFound="ERR_ENGINE_NOT_FOUND";ErrPluginSignature="ERR_PLUGIN_SIGNATURE";ErrLicenseRequired="ERR_LICENSE_REQUIRED";ErrPermissionDenied="ERR_PERMISSION_DENIED";ErrValidationFailed="ERR_VALIDATION_FAILED";ErrInternal="ERR_INTERNAL")
 type BridgeError struct{Code ErrorCode `json:"code"`;Message string `json:"message"`;Details any `json:"details,omitempty"`}
 func(e *BridgeError)Error()string{return string(e.Code)+": "+e.Message}
 ```
-ALL bridge errors are *BridgeError(JSON-serialised message);domain sentinel errors mapped by errors.Is;G-07 open:no code for unexpected/internal errors(proposed ERR_INTERNAL);never leak absolute paths/stack traces in message
+ALL bridge errors are *BridgeError(JSON-serialised message);domain sentinel errors mapped by errors.Is;unmapped/unexpected errors=>ERR_INTERNAL(G-07 closed);never leak absolute paths/stack traces in message
 
 ## SERVICES (§3)
 ProjectBridge:

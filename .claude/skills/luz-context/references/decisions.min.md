@@ -15,13 +15,14 @@ D-11 APPLIED:frontend toolchain upgraded from Wails template(Vite3/TS4.6) to cur
 D-12 APPLIED:node slugs unique project-wide(auto suffix -2,-3);slugify ASCII-fold lowercase kebab
 D-13 APPLIED:MoveNode newParentID ""=root;moving node into own subtree=>ERR_VALIDATION_FAILED
 D-14 APPLIED:plugin frontend assets served via Wails AssetServer handler path /plugins/<id>/... (and companion server for pop-outs)
+D-16 APPLIED:ADR-0001 Accepted:license token=PASETO v4.public;PDF pageCount=own parser;TipTap v2.27.3
 D-15 APPLIED:card IDs LW-NNN;branch card/LW-NNN-<slug>;Conventional Commits "feat(<module>): ... [LW-NNN]"
 
-G-01 OPEN:spec00 says Go 1.23+;toolchain is 1.26;go.mod keeps "go 1.23" unless ADR raises it
+G-01 CLOSED(architect,ADR-0001):go.mod language floor is "go 1.26" (matches .tool-versions golang 1.26.0)
 G-02 OPEN:no IPC method persists project engineConfig(defaultEngine,preambleOptions,customPreambleFile);proposed TypographyBridge.SaveEngineConfig(workspace.EngineConfiguration)error
 G-03 OPEN:{projectSlug} token but manifest has no slug field;interim=slugify(title)
 G-04 OPEN:UpdateNodeMetadata cannot toggle hasContent;no IPC to convert group<->content node
 G-05 OPEN:companion "<16ms latency" target has no measurement method;treated as non-blocking perf goal
 G-06 OPEN:marketplace base URL/auth/API schema unspecified;client built against interface+mock server only
-G-07 OPEN:no ErrorCode for unexpected internal errors(proposed ERR_INTERNAL)
+G-07 CLOSED(architect):ErrInternal="ERR_INTERNAL" is the 11th ErrorCode;MapError fallback for any unmapped error;message is generic+sanitised(no paths,no stack),cause logged Go-side only
 G-08 OPEN:EngineConfiguration.customPreambleFile(project) vs ExportProfile.customPreamblePath(profile) precedence undefined;interim=profile wins

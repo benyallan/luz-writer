@@ -10,7 +10,7 @@ PROJECT:LuzWriter;Kind=OfflineFirstDesktop;Model=EditorialMicrokernel(DomainAgno
 REPO:github.com/benyallan/luz-writer;GoModule=github.com/benyallan/luz-writer;Lang(repo)=EN;Lang(UI default)=pt-BR
 
 # 1. STACK (closed; any new lib/framework => ADR in docs/adr/ BEFORE use)
-STACK:Host=Go1.23+(toolchain 1.26)+WailsV2(v2.11);FE=Vue3(<script setup lang="ts">)+Pinia;TS=strict,NO any;UI=RekaUI(custom comps);Editor=TipTapV2+(closed JSON AST);TeX=lualatex(default)|xelatex|pdflatex;PluginBackend=goja(pure Go);PluginFE=iframe sandbox="allow-scripts"+MessageChannel
+STACK:Host=Go1.26(go.mod "go 1.26",G-01)+WailsV2(v2.11);FE=Vue3(<script setup lang="ts">)+Pinia;TS=strict,NO any;UI=RekaUI(custom comps);Editor=TipTap v2.27.3(closed JSON AST,ADR-0001);TeX=lualatex(default)|xelatex|pdflatex;PluginBackend=goja(pure Go);PluginFE=iframe sandbox="allow-scripts"+MessageChannel
 FORBIDDEN_UI_LIBS:shadcn-vue,vuetify,quasar,flowbite
 ADR_PENDING(D-09):ulid lib,websocket lib,license token lib(JWT|PASETO),PDF pageCount strategy
 VERSIONS:asdf .tool-versions(golang 1.26.0;nodejs lts)
@@ -58,7 +58,7 @@ frontend/src/{stores/workspace,editor,components/{inspector,preamble,export},plu
 # 5. CONVENTIONS
 IDS:ULID(26 chars,uppercase Crockford) for project/node/composition/profile/annotation/footnote/build ids
 JSON:camelCase;Go struct tags mirror spec exactly;omitempty only where spec has it
-ERRORS:domain sentinel errors(errors.Is) -> bridge maps to BridgeError{code,message,details};codes:ERR_PROJECT_NOT_OPEN,ERR_LAST_NODE_PROTECTED,ERR_PATH_TRAVERSAL,ERR_CYCLIC_DEPENDENCY,ERR_PREFLIGHT_FAILED,ERR_ENGINE_NOT_FOUND,ERR_PLUGIN_SIGNATURE,ERR_LICENSE_REQUIRED,ERR_PERMISSION_DENIED,ERR_VALIDATION_FAILED
+ERRORS:domain sentinel errors(errors.Is) -> bridge maps to BridgeError{code,message,details};codes:ERR_PROJECT_NOT_OPEN,ERR_LAST_NODE_PROTECTED,ERR_PATH_TRAVERSAL,ERR_CYCLIC_DEPENDENCY,ERR_PREFLIGHT_FAILED,ERR_ENGINE_NOT_FOUND,ERR_PLUGIN_SIGNATURE,ERR_LICENSE_REQUIRED,ERR_PERMISSION_DENIED,ERR_VALIDATION_FAILED,ERR_INTERNAL
 DETERMINISM:same input => byte-identical .tex/.epub content(sorted maps,stable order,no timestamps except {date} token)
 CONCURRENCY:ctx.Context first param on long ops;cancellation honored;no global mutable state;all pkgs pass go test -race
 EXTERNAL_PROCS:behind interface(CommandRunner) for tests;never shell=true
