@@ -1,0 +1,193 @@
+package fsutil
+
+import (
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"strings"
+)
+
+// ErrPathTraversal is returned by SafeJoin when a user-controlled path would resolve outside
+// its root. The bridge maps it to ERR_PATH_TRAVERSAL.
+var ErrPathTraversal = errors.New("path traversal")
+
+// maxSymlinkHops bounds how many dangling symlinks SafeJoin follows by hand while resolving
+// a path, so that a link cycle ends in an error instead of looping.
+const maxSymlinkHops = 255
+
+// SafeJoin joins the user-controlled relative path rel to root and returns the result when it
+// stays inside root. It returns an error wrapping ErrPathTraversal when rel:
+//
+//   - is absolute, rooted or carries a volume name, in either Unix or Windows form
+//     ("/etc/passwd", `\Windows`, `C:\x`, "C:x", `\\server\share`), on every OS;
+//   - contains a ".." segment anywhere, with "/" or `\` as separator, even when it would
+//     lexically stay inside root ("a/../b" is rejected as well);
+//   - contains a NUL byte, or is not local according to filepath.IsLocal (for example a
+//     reserved device name such as "NUL" on Windows);
+//   - resolves, through symlinks in the part of the path that already exists (including
+//     dangling links and the final component), to a location outside root.
+//
+// An empty rel and "." both name root itself: SafeJoin returns the cleaned absolute root.
+// Other inputs are cleaned ("a//b/./c" becomes "a/b/c"). The target does not need to exist.
+//
+// The returned path is filepath.Join(absRoot, cleanRel), spelled under the root the caller
+// gave (it is not rewritten to the symlink-resolved location). root must be non-empty; a
+// relative root is made absolute against the working directory. Errors other than traversal
+// (an empty root, a symlink cycle, a file used as a directory, permission errors) are
+// returned as is and do not wrap ErrPathTraversal.
+func SafeJoin(root, rel string) (string, error) {
+	if root == "" {
+		return "", errors.New("fsutil: SafeJoin: empty root")
+	}
+	absRoot, err := filepath.Abs(root)
+	if err != nil {
+		return "", fmt.Errorf("fsutil: SafeJoin: root %q: %w", root, err)
+	}
+
+	cleanRel, err := cleanRelative(rel)
+	if err != nil {
+		return "", err
+	}
+	joined := filepath.Join(absRoot, cleanRel)
+
+	resolvedRoot, err := resolve(absRoot, 0)
+	if err != nil {
+		return "", fmt.Errorf("fsutil: SafeJoin: resolve root %q: %w", root, err)
+	}
+	resolvedTarget, err := resolve(joined, 0)
+	if err != nil {
+		return "", fmt.Errorf("fsutil: SafeJoin: resolve %q: %w", rel, err)
+	}
+	if !within(resolvedRoot, resolvedTarget) {
+		return "", fmt.Errorf("fsutil: SafeJoin: %q resolves outside root: %w", rel, ErrPathTraversal)
+	}
+	return joined, nil
+}
+
+// cleanRelative applies the lexical checks to rel and returns it cleaned with the OS
+// separator. "" and "." both become ".".
+func cleanRelative(rel string) (string, error) {
+	if rel == "" || rel == "." {
+		return ".", nil
+	}
+	traversal := func(reason string) error {
+		return fmt.Errorf("fsutil: SafeJoin: %q %s: %w", rel, reason, ErrPathTraversal)
+	}
+	if strings.IndexByte(rel, 0) >= 0 {
+		return "", traversal("contains a NUL byte")
+	}
+	// Portable checks: a project may be authored on one OS and opened on another, so the
+	// Windows forms are refused on Unix too and the Unix forms on Windows.
+	if rel[0] == '/' || rel[0] == '\\' {
+		return "", traversal("is rooted")
+	}
+	if hasDriveLetter(rel) {
+		return "", traversal("has a volume name")
+	}
+	if filepath.IsAbs(rel) || filepath.VolumeName(rel) != "" {
+		return "", traversal("is absolute")
+	}
+	for _, seg := range strings.FieldsFunc(rel, func(r rune) bool { return r == '/' || r == '\\' }) {
+		if seg == ".." {
+			return "", traversal(`contains a ".." segment`)
+		}
+	}
+	cleaned := filepath.Clean(filepath.FromSlash(rel))
+	if !filepath.IsLocal(cleaned) {
+		return "", traversal("is not a local path")
+	}
+	return cleaned, nil
+}
+
+// hasDriveLetter reports whether s starts with a Windows drive specifier such as "C:".
+func hasDriveLetter(s string) bool {
+	if len(s) < 2 || s[1] != ':' {
+		return false
+	}
+	c := s[0]
+	return ('a' <= c && c <= 'z') || ('A' <= c && c <= 'Z')
+}
+
+// resolve returns the absolute, cleaned path p with every symlink in it resolved. The part of
+// p that does not exist yet is kept as written and appended to the resolved existing prefix.
+// A dangling symlink is followed by hand (hops counts how many so far), because
+// filepath.EvalSymlinks fails on it but a later write would follow it.
+func resolve(p string, hops int) (string, error) {
+	if hops > maxSymlinkHops {
+		return "", fmt.Errorf("fsutil: too many symlinks resolving %q", p)
+	}
+
+	// Find the longest prefix of p that exists (Lstat, so a dangling link counts as existing).
+	existing := filepath.Clean(p)
+	var missing []string // components of p below existing, deepest first
+	for {
+		_, err := os.Lstat(existing)
+		if err == nil {
+			break
+		}
+		if !errors.Is(err, fs.ErrNotExist) {
+			return "", err
+		}
+		parent := filepath.Dir(existing)
+		if parent == existing {
+			break // reached the volume root; nothing of p exists
+		}
+		missing = append(missing, filepath.Base(existing))
+		existing = parent
+	}
+
+	resolved, err := filepath.EvalSymlinks(existing)
+	if err != nil {
+		if !errors.Is(err, fs.ErrNotExist) {
+			return "", err
+		}
+		// existing is present but EvalSymlinks hit a missing target: existing is a dangling
+		// symlink (its parent exists and resolves, or Lstat of existing would have failed).
+		resolved, err = followDangling(existing, hops)
+		if err != nil {
+			return "", err
+		}
+	}
+
+	for i := len(missing) - 1; i >= 0; i-- {
+		resolved = filepath.Join(resolved, missing[i])
+	}
+	return resolved, nil
+}
+
+// followDangling resolves the dangling symlink link by reading its target and resolving that.
+func followDangling(link string, hops int) (string, error) {
+	info, err := os.Lstat(link)
+	if err != nil {
+		return "", err
+	}
+	if info.Mode()&fs.ModeSymlink == 0 {
+		return "", fmt.Errorf("fsutil: cannot resolve %q: %w", link, fs.ErrNotExist)
+	}
+	target, err := os.Readlink(link)
+	if err != nil {
+		return "", err
+	}
+	if !filepath.IsAbs(target) {
+		parent, err := filepath.EvalSymlinks(filepath.Dir(link))
+		if err != nil {
+			return "", err
+		}
+		target = filepath.Join(parent, target)
+	}
+	return resolve(target, hops+1)
+}
+
+// within reports whether target is root or lies below it. Both must be absolute and clean.
+func within(root, target string) bool {
+	rel, err := filepath.Rel(root, target)
+	if err != nil { // e.g. different volumes on Windows
+		return false
+	}
+	if filepath.IsAbs(rel) {
+		return false
+	}
+	return rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+}
