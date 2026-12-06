@@ -1,0 +1,27 @@
+# DECISIONS.min — derived decisions (D-xx, applied until architect overrides) + open gaps (G-xx, need architect answer)
+# Status legend: APPLIED=cards built on it;OPEN=card must stop and ask if it hits this
+
+D-01 APPLIED:BuildComposition.mode canonical="merged"|"split_per_node"(spec01 JSON/Go comment says "split_per_root_selection";spec01 §3.1+spec04 say split_per_node)
+D-02 APPLIED:ExportProfile,PageGeometry,PreambleSourceKind,PluginDataMap live in internal/domain/workspace(avoid workspace<->exporter import cycle);internal/exporter uses type aliases
+D-03 APPLIED:AST->LaTeX emitter+EscapeTeX in internal/compiler/texgen(not listed in spec module targets)
+D-04 APPLIED:shared utilities internal/platform/ids(ULID),internal/platform/fsutil(AtomicWriteFile,SafeJoin)
+D-05 APPLIED:search index package internal/search(spec06 references search.*)
+D-06 APPLIED:Go DTOs not defined in specs are derived by their card,JSON camelCase mirroring spec TS/JSON:WorkspaceSessionState,EngineConfiguration,ast.NodeDocument,ast.PropertyDescriptor,engines.EngineStatus,solver.SolveResult,plugins.InstalledPluginInfo,plugins.EntitlementStatus,marketplace.CatalogPage,ast.AnnotationProposal,search.SearchMatch
+D-07 APPLIED:event topics export:started,export:preflight(spec04 §4.1) added to spec06 canonical table
+D-08 APPLIED:DeleteNode removes whole subtree+its node files;blocked if result has 0 content nodes
+D-09 APPLIED:3rd-party Go deps need ADR before use(card LW-004):ULID,WebSocket,license token(JWT|PASETO),PDF page count(own minimal parser preferred);goja is spec-named
+D-10 APPLIED:annotation layer modes endnote/margin require hidden core preamble options(endnotes pkg,marginnote)
+D-11 APPLIED:frontend toolchain upgraded from Wails template(Vite3/TS4.6) to current Vite/TS/vue-tsc+Vitest+ESLint
+D-12 APPLIED:node slugs unique project-wide(auto suffix -2,-3);slugify ASCII-fold lowercase kebab
+D-13 APPLIED:MoveNode newParentID ""=root;moving node into own subtree=>ERR_VALIDATION_FAILED
+D-14 APPLIED:plugin frontend assets served via Wails AssetServer handler path /plugins/<id>/... (and companion server for pop-outs)
+D-15 APPLIED:card IDs LW-NNN;branch card/LW-NNN-<slug>;Conventional Commits "feat(<module>): ... [LW-NNN]"
+
+G-01 OPEN:spec00 says Go 1.23+;toolchain is 1.26;go.mod keeps "go 1.23" unless ADR raises it
+G-02 OPEN:no IPC method persists project engineConfig(defaultEngine,preambleOptions,customPreambleFile);proposed TypographyBridge.SaveEngineConfig(workspace.EngineConfiguration)error
+G-03 OPEN:{projectSlug} token but manifest has no slug field;interim=slugify(title)
+G-04 OPEN:UpdateNodeMetadata cannot toggle hasContent;no IPC to convert group<->content node
+G-05 OPEN:companion "<16ms latency" target has no measurement method;treated as non-blocking perf goal
+G-06 OPEN:marketplace base URL/auth/API schema unspecified;client built against interface+mock server only
+G-07 OPEN:no ErrorCode for unexpected internal errors(proposed ERR_INTERNAL)
+G-08 OPEN:EngineConfiguration.customPreambleFile(project) vs ExportProfile.customPreamblePath(profile) precedence undefined;interim=profile wins

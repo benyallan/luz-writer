@@ -1,0 +1,61 @@
+# 06-IPC.min — src: specs/06-WAILS-IPC-CONTRACTS.md
+PKGS:internal/bridge,internal/events,frontend/wailsjs/go/bridge(generated)
+BOUNDARY(I-01):Vue never touches FS/env/binaries;exactly 5 Go services bound in wails.Run;all public methods take/return JSON DTOs=>Wails generates strict TS bindings
+
+## BridgeError (§2)
+```go
+type ErrorCode string
+const(ErrProjectNotOpen="ERR_PROJECT_NOT_OPEN";ErrLastNodeProtected="ERR_LAST_NODE_PROTECTED";ErrPathTraversal="ERR_PATH_TRAVERSAL";ErrCyclicDependency="ERR_CYCLIC_DEPENDENCY";ErrPreFlightFailed="ERR_PREFLIGHT_FAILED";ErrEngineNotFound="ERR_ENGINE_NOT_FOUND";ErrPluginSignature="ERR_PLUGIN_SIGNATURE";ErrLicenseRequired="ERR_LICENSE_REQUIRED";ErrPermissionDenied="ERR_PERMISSION_DENIED";ErrValidationFailed="ERR_VALIDATION_FAILED")
+type BridgeError struct{Code ErrorCode `json:"code"`;Message string `json:"message"`;Details any `json:"details,omitempty"`}
+func(e *BridgeError)Error()string{return string(e.Code)+": "+e.Message}
+```
+ALL bridge errors are *BridgeError(JSON-serialised message);domain sentinel errors mapped by errors.Is;G-07 open:no code for unexpected/internal errors(proposed ERR_INTERNAL);never leak absolute paths/stack traces in message
+
+## SERVICES (§3)
+ProjectBridge:
+ CreateProject(dirPath,title,defaultLang)(*workspace.ProjectManifest,error)
+ OpenProject(dirPath)(*ProjectManifest,error)|CloseProject()error|GetActiveProject()(*ProjectManifest,error)
+ CreateNode(CreateNodeRequest{parentId(""=root),title,role,hasContent})(*NodeItem,error)
+ RenameNode(nodeID,newTitle)error|MoveNode(nodeID,newParentID,targetIndex)error
+ UpdateNodeMetadata(nodeID,role,excludeFromDefaultBuild,pluginData)error
+ DeleteNode(nodeID)error // ERR_LAST_NODE_PROTECTED if only 1 content node remains
+ SaveCompositions([]BuildComposition)error
+ LoadWorkspaceSession()(*WorkspaceSessionState,error)|SaveWorkspaceSession(WorkspaceSessionState)error
+DocumentBridge:
+ LoadNodeDocument(nodeID)(*ast.NodeDocument,error)|SaveNodeDocument(doc ast.NodeDocument,originWindowID string)error
+ ListAllAnchors()([]AnchorSummary{nodeId,nodeTitle,anchorId,previewText,role},error)
+ ResolveCrossRef(targetNodeID,targetAnchorID)(*CrossRefTarget{exists,nodeId,nodeTitle,anchorId,snippet},error)
+ SearchWorkspace(search.WorkspaceSearchQuery)([]search.SearchMatch,error)
+ ResolveAnnotationProposal(nodeID,proposalID,accept bool)(*ast.NodeDocument,error)
+TypographyBridge:
+ ListEngines()([]engines.EngineStatus,error)|GetPreambleCatalog()([]solver.PreambleOption,error)
+ SolvePreamble(engineID,userValues map[string]any)(*solver.SolveResult,error)
+ (G-02 open:no method persists project engineConfig;proposed SaveEngineConfig(EngineConfiguration)error)
+ExportBridge:
+ SaveExportProfiles([]exporter.ExportProfile)error|ClonePluginExportPreset(presetID)(*ExportProfile,error)
+ RunPreFlight(profileID)([]preflight.PreFlightDiagnostic,error)|RunPreFlightAllEnabled()(map[string][]PreFlightDiagnostic,error)
+ RunBatchExport(profileIDs []string)([]exporter.BuildCompletedEvent,error)|CancelActiveBatchExport()error
+PluginAndWindowBridge:
+ ListInstalledPlugins()([]plugins.InstalledPluginInfo,error)|InstallLocalPlugin(packagePath)(*InstalledPluginInfo,error)
+ SetPluginEnabled(pluginID,enabled)error|UninstallPlugin(pluginID)error
+ SearchMarketplace(query,page)(*marketplace.CatalogPage,error)|InstallFromMarketplace(pluginID,version)(*InstalledPluginInfo,error)
+ ActivatePluginLicense(pluginID,licenseToken)(*plugins.EntitlementStatus,error)
+ GetInspectorSchema()([]ast.PropertyDescriptor,error) // core+active plugins
+ OpenCompanionWindow(tab workspace.WorkspaceTab)(*CompanionWindowInfo{windowId,url:"http://127.0.0.1:<port>/?companion=true&windowId=..&token=.."},error)|CloseCompanionWindow(windowID)error
+
+## EVENTHUB (§4) internal/events
+hub.Publish(topic,payload)=>runtime.EventsEmit(ctx,topic,payload) AND JSON over WS to all authenticated companion windows
+ECHO:UI-originated mutations carry originWindowID;emitter ignores own echo
+TOPICS:
+project:manifest-updated=>ProjectManifest(tree,compositions,profiles,engine changes)
+document:updated=>{nodeId,originWindowId,revision}(after atomic write of node file)
+preflight:diagnostics=>{profileId,diagnostics[]}
+export:started|export:preflight(D-07 from spec04)
+export:progress=>{buildId,profileId,stage,pass,totalPasses}
+export:completed=>BuildCompletedEvent
+export:failed=>{buildId,profileId,error:BridgeError}
+plugin:proposal-added=>{nodeId,proposal:AnnotationProposal}
+
+## CONCURRENCY (§5)
+NodeLockRegistry:map[nodeID]*sync.RWMutex(guarded);ExportBridge reads+SearchEngine indexing=RLock;SaveNodeDocument=Lock(that node)
+AtomicWriteFile:<file>.tmp.<ulid>=>Sync()=>os.Rename();applies to project.luz.json,.luz-workspace.json,nodes/<ulid>.ast.json

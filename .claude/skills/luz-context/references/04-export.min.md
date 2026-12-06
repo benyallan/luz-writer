@@ -1,0 +1,44 @@
+# 04-EXPORT.min — src: specs/04-PREFLIGHT-AND-EXPORT-PROFILES.md
+PKGS:internal/preflight,internal/exporter,internal/exporter/epub,frontend/src/components/export
+
+## ExportProfile (§1) persisted in project.luz.json exportProfiles[] (type lives in internal/domain/workspace per D-02)
+```go
+type PreambleSourceKind string // "solver"|"custom_file"|"plugin_preset"
+type ExportProfile struct{ID string `json:"id"`;Name string `json:"name"`;Slug string `json:"slug"`;EnabledInBatch bool `json:"enabledInBatch"`;CompositionID string `json:"compositionId"`;TargetFormat string `json:"targetFormat"`/*pdf|epub|tex-bundle*/;OutputPattern string `json:"outputPattern"`;EngineID string `json:"engineId"`/*ignored for epub*/;PreambleSource PreambleSourceKind `json:"preambleSource"`;CustomPreamblePath string `json:"customPreamblePath,omitempty"`;SourcePresetID string `json:"sourcePresetId,omitempty"`;PageGeometry PageGeometry `json:"pageGeometry"`;PreambleValues map[string]any `json:"preambleValues,omitempty"`;AnnotationLayers map[string]string `json:"annotationLayers,omitempty"`/*layerId->omit|footnote|endnote|margin*/;PluginData PluginDataMap `json:"pluginData,omitempty"`}
+type PageGeometry struct{TrimWidthMm,TrimHeightMm,BleedMm,MarginTopMm,MarginBottomMm,MarginInnerMm,MarginOuterMm float64;MirrorMargins bool} // json camelCase
+```
+ALL profiles(form,custom tex,plugin preset) same struct,all join batch
+OUTPUT_PATTERN tokens:{projectSlug}{profileSlug}{nodeSlug}(required when split_per_node){date}(YYYY-MM-DD);result must stay inside project root(no ..)=>ERR_PATH_TRAVERSAL;e.g. "exports/{projectSlug}-{profileSlug}.pdf"
+projectSlug:G-03 open(no manifest field)=>derived slugify(title)
+
+## PREFLIGHT (§2) pure Go,before any compiler
+PF-ENG-001 error CustomTeX:pkg/cmd incompatible with engine(fontspec,\setmainfont,\directlua on pdflatex;inputenc/fontenc[T1] on lualatex|xelatex)
+PF-ORD-002 warning|error CustomTeX:hyperref loaded before geometry,setspace,titlesec,float,cleveref;ulem without normalem
+PF-SYN-003 error CustomTeX:{} balance,\begin/\end pairs;ignore % comments+verbatim
+PF-AST-004 error Project/CustomTeX:files in bookImage,\includegraphics,\input,\include,\addbibresource exist AND inside project dir
+PF-REF-005 error|warning Composition+TeX:anchorId/\label unique in composition;every crossRef/\ref/\pageref target exists in compiled scope
+PF-DOC-006 error CustomTeX:no \begin{document}/\end{document} in injectable preamble;no \write18
+```go
+type DiagnosticSeverity string // "error"|"warning"|"hint"
+type PreFlightDiagnostic struct{RuleCode string `json:"ruleCode"`;Severity DiagnosticSeverity `json:"severity"`;FilePath string `json:"filePath"`;Line int `json:"line,omitempty"`;Column int `json:"column,omitempty"`;Message string `json:"message"`;Suggestion string `json:"suggestion,omitempty"`}
+```
+BLOCK_POLICY:any error=>stop THAT profile before TeX;other profiles in batch continue
+
+## PIPELINE pdf (§3.1)
+1 isolated build/<profile.id>-<runId>/;assets/ linked read-only
+2 preamble:solver|plugin_preset=>PreambleSolver(PageGeometry+PreambleValues+AST-detected reqs)=>preamble.generated.tex;custom_file=>PreFlight(CustomPreamblePath) then include
+3 body:merged=>main.tex;split_per_node=>main-<nodeSlug>.tex xN
+4 run:<engineId> -no-shell-escape -interaction=nonstopmode -halt-on-error main.tex;rerun on "Rerun to get cross-references right" or .toc/.aux change;max 3 passes
+5 metrics:parse PDF in pure Go=>exact pageCount;copy PDF to resolved OutputPattern
+## PIPELINE epub (§3.2) native Go EPUB 3.2
+zip,first entry "mimetype" STORED(uncompressed);EPUB/content.opf(DC title,creators,language,identifier+manifest);EPUB/nav.xhtml(TOC from includeInToc blocks+composition nodes);EPUB/sections/*.xhtml(XHTML5;footnote=><aside epub:type="footnote">;crossRef=>href="sec-NN.xhtml#anchor";colors;clean base CSS);EPUB/assets/*
+## PIPELINE tex-bundle (§3.3)
+dir or .zip:main.tex+preamble.generated.tex(or custom copy)+exact referenced assets subtree
+## BATCH (§4.1)
+RunBatchExport(profileIDs) or all enabledInBatch;worker pool size=min(len(profiles),runtime.NumCPU());profiles independent
+events:export:started,export:preflight,export:progress,export:completed,export:failed
+## BuildCompletedEvent (§4.2) published to plugins hook onBuildCompleted
+```go
+type BuildCompletedEvent struct{BuildID string `json:"buildId"`;ProjectID string `json:"projectId"`;ProfileID string `json:"profileId"`;ProfileName string `json:"profileName"`;TargetFormat string `json:"targetFormat"`;OutputPath string `json:"outputPath"`;PageCount int `json:"pageCount"`/*0 for epub*/;TrimWidthMm float64 `json:"trimWidthMm"`;TrimHeightMm float64 `json:"trimHeightMm"`;BleedMm float64 `json:"bleedMm"`;DurationMs int64 `json:"durationMs"`;PluginData PluginDataMap `json:"pluginData,omitempty"`}
+```
+SPLIT:one event per produced artifact(derived)
