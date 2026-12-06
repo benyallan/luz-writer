@@ -1,6 +1,9 @@
 build/bin
 node_modules
-frontend/dist
+# frontend/dist is build output; only the .gitkeep placeholder is tracked so that
+# //go:embed all:frontend/dist matches on a clean checkout (LW-107).
+frontend/dist/*
+!frontend/dist/.gitkeep
 
 # Wails frontend install checksum
 frontend/package.json.md5

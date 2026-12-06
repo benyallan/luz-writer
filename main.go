@@ -8,6 +8,9 @@ import (
 	"github.com/wailsapp/wails/v2/pkg/options/assetserver"
 )
 
+// assets embeds the Vite build output. frontend/dist/.gitkeep is committed so the
+// pattern matches on a clean checkout before the frontend is built (LW-107).
+//
 //go:embed all:frontend/dist
 var assets embed.FS
 
