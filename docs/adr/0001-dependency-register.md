@@ -1,6 +1,6 @@
 # ADR-0001: Third-party dependency register for Core v1
 
-- **Status:** Proposed
+- **Status:** Accepted (architect, PR #4 review, 2026-12-06)
 - **Date:** 2026-12-06
 - **Card:** LW-003
 - **Deciders:** architect (accepts via PR review)
@@ -69,11 +69,13 @@ Usage rules that apply to all entries:
 Current goja and `golang.org/x/mod` releases declare `go 1.26.0`, and go-paseto `v1.6.0`
 declares `go 1.24.0`. Adding them raises the module's effective `go` directive past 1.23.
 
-**Recommendation:** raise `go.mod` to `go 1.26` (matching `.tool-versions` golang 1.26.0)
+**Accepted choice (G-01 resolved):** `go 1.26`. Raise `go.mod` to `go 1.26` (matching `.tool-versions` golang 1.26.0)
 in the first card that adds one of these modules, and close G-01 with that. Wails `v2.11.0`
 declares `go 1.22.0`, so it is not affected.
 
-If the architect keeps `go 1.23`, these pins are used instead:
+**Not adopted.** These `go 1.23`-compatible fallback pins were considered and rejected
+when G-01 was resolved as `go 1.26`. They are kept for the record only; the primary pins
+in the register apply:
 
 | Module | go 1.23-compatible pin | Cost |
 |---|---|---|
@@ -129,7 +131,8 @@ two small MIT modules are a small price. **Swap condition:** if the architect pr
 dependencies, use stdlib Ed25519 over a canonical JSON payload (`{"v":1,...}`, sorted keys,
 base64url, `payload.signature`). Its implementation card must then ship golden test vectors.
 
-**Accepted choice:** recorded here on acceptance (default if the review says nothing: PASETO).
+**Accepted choice:** PASETO v4.public via `aidanwoods.dev/go-paseto` v1.6.0. The stdlib
+Ed25519-signed JSON option is not adopted.
 
 ### 4. PDF page count: own minimal parser, standard library only
 
@@ -159,7 +162,8 @@ because it is large: it adds `go.yaml.in/yaml/v3`, `golang.org/x/image`, `golang
 (`spf13/cobra` too, though it is only imported by pdfcpu's `cmd/` and would not be linked),
 to read one integer. It also declares `go 1.26.0` (see G-01).
 
-**Accepted choice:** recorded here on acceptance (default if the review says nothing: own parser).
+**Accepted choice:** own PDF page-count parser (standard library only). pdfcpu is not
+adopted and stays a fallback that needs an ADR amendment.
 
 ### 5. Plugin JS runtime: `github.com/dop251/goja` (spec-named)
 
@@ -188,7 +192,8 @@ to read one integer. It also declares `go 1.26.0` (see G-01).
 - **TipTap v2 is spec-named** (STACK: TipTapV2). npm `latest` is now `3.35.1`. The v2 line
   is published under the `v2-latest` dist-tag and still gets patch releases (2.27.3 came
   out on 2026-09-04). We pin v2 as the spec says. Moving to v3 would change the spec and
-  needs its own ADR (an open question for the architect, not blocking).
+  needs its own ADR.
+  **Accepted choice:** TipTap v2, pinned at `2.27.3`.
 - **Same-family rule:** official `@tiptap/extension-*` packages (MIT, same publisher) may be
   added by editor cards at **exactly** the pinned TipTap version without a new ADR. They
   must be added to this register's table in the same PR. Pro or paid TipTap extensions are
@@ -240,8 +245,8 @@ to read one integer. It also declares `go 1.26.0` (see G-01).
   `golang.org/x/mod` (Go project). New transitive modules are mostly through goja and
   go-paseto; all are MIT, BSD or Apache-2.0.
 - **New direct npm packages:** pinia, reka-ui and 4 `@tiptap/*` packages.
-- **G-01 must be decided** before the first of goja, `x/mod` or go-paseto is added.
-  Recommended: `go 1.26`.
+- **G-01 is resolved as `go 1.26`.** The first card that adds goja, `x/mod` or go-paseto
+  raises `go.mod` to `go 1.26` in the same PR.
 - **PDF parser card** must budget for xref streams and object streams (decision 4). If that
   proves too costly, the architect may switch to pdfcpu by amending this ADR.
 - **Upgrade duty:** goja is pinned to a commit and moves only in a dedicated PR. TipTap v2

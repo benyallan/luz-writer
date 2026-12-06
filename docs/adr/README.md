@@ -58,4 +58,4 @@ follow-up cards, and anything that would make us revisit the decision.
 
 | ADR | Title | Status |
 |---|---|---|
-| [0001](0001-dependency-register.md) | Third-party dependency register for Core v1 | Proposed |
+| [0001](0001-dependency-register.md) | Third-party dependency register for Core v1 | Accepted |
