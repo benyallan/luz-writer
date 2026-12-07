@@ -1,0 +1,196 @@
+{
+  "schemaVersion": "1.0.0",
+  "nodeId": "01JABCDEFGHJKMNPQRSTVWXYZ0",
+  "doc": {
+    "type": "doc",
+    "content": [
+      {
+        "type": "paragraph",
+        "attrs": {
+          "role": "chapter",
+          "includeInToc": true,
+          "tocLevel": 1,
+          "tocTitle": null,
+          "anchorId": "cap-01",
+          "textColor": null,
+          "textAlign": "justify",
+          "pluginData": {}
+        },
+        "content": [
+          {
+            "type": "annotationAnchor",
+            "attrs": {
+              "id": "anc-1"
+            }
+          },
+          {
+            "type": "text",
+            "text": "Hello"
+          },
+          {
+            "type": "footnote",
+            "attrs": {
+              "id": "01JABCDEFGHJKMNPQRSTVWXYZ1",
+              "pluginData": {}
+            },
+            "content": [
+              {
+                "type": "text",
+                "text": "note"
+              }
+            ]
+          },
+          {
+            "type": "text",
+            "marks": [
+              {
+                "type": "externalLink",
+                "attrs": {
+                  "url": "https://example.com/?a=1&b=2",
+                  "title": null
+                }
+              }
+            ],
+            "text": "link"
+          },
+          {
+            "type": "text",
+            "marks": [
+              {
+                "type": "crossRef",
+                "attrs": {
+                  "targetNodeId": "01JABCDEFGHJKMNPQRSTVWXYZ0",
+                  "targetAnchorId": "cap-01",
+                  "displayMode": "selection"
+                }
+              }
+            ],
+            "text": "ref"
+          },
+          {
+            "type": "text",
+            "marks": [
+              {
+                "type": "semanticSpan",
+                "attrs": {
+                  "role": "evil",
+                  "textColor": "#112233",
+                  "anchorId": "span-1",
+                  "pluginData": {}
+                }
+              }
+            ],
+            "text": "span"
+          }
+        ]
+      },
+      {
+        "type": "sceneBreak",
+        "attrs": {
+          "ornament": "asterism"
+        }
+      },
+      {
+        "type": "bookImage",
+        "attrs": {
+          "assetPath": "assets/fig.png",
+          "caption": "Figure",
+          "widthPercent": 80,
+          "anchorId": "fig-1"
+        }
+      },
+      {
+        "type": "bulletList",
+        "content": [
+          {
+            "type": "listItem",
+            "content": [
+              {
+                "type": "paragraph",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "item"
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "type": "table",
+        "content": [
+          {
+            "type": "tableRow",
+            "content": [
+              {
+                "type": "tableHeader",
+                "content": [
+                  {
+                    "type": "paragraph",
+                    "content": [
+                      {
+                        "type": "text",
+                        "text": "H"
+                      }
+                    ]
+                  }
+                ]
+              },
+              {
+                "type": "tableCell",
+                "content": [
+                  {
+                    "type": "paragraph"
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "type": "heading",
+        "attrs": {
+          "level": 2,
+          "role": "section"
+        },
+        "content": [
+          {
+            "type": "text",
+            "text": "Heading"
+          }
+        ]
+      },
+      {
+        "type": "blockquote",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "quote"
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "annotations": [
+    {
+      "id": "ann-1",
+      "layer": "notes",
+      "anchorId": "anc-1",
+      "authorType": "user",
+      "authorId": "local-user",
+      "kind": "comment",
+      "body": "check",
+      "resolved": false,
+      "pluginData": {}
+    }
+  ],
+  "pluginData": {}
+}
