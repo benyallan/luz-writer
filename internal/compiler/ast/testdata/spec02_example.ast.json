@@ -1,0 +1,101 @@
+{
+  "schemaVersion": "1.0.0",
+  "nodeId": "01JXXXXXXXXXXXXXXXXXXXXX02",
+  "doc": {
+    "type": "doc",
+    "content": [
+      {
+        "type": "paragraph",
+        "attrs": {
+          "textAlign": "justify",
+          "role": "chapter",
+          "includeInToc": true,
+          "tocLevel": 1,
+          "tocTitle": null,
+          "anchorId": "cap-01",
+          "textColor": null,
+          "pluginData": {}
+        },
+        "content": [
+          { "type": "text", "text": "Capítulo I — O Princípio" }
+        ]
+      },
+      {
+        "type": "paragraph",
+        "attrs": {
+          "role": "none",
+          "textColor": "#AA3300",
+          "futureCoreKey": { "nested": [1, 2.5, "x", null, true] },
+          "pluginData": {
+            "com.example.unknown": { "bigInt": 9007199254740993, "decimal": 0.1, "list": [{ "k": "v" }] }
+          }
+        },
+        "content": [
+          { "type": "annotationAnchor", "attrs": { "id": "01JXXXXXXXXXXXXXXXXXXXM01" } },
+          { "type": "text", "text": "Era uma vez" },
+          {
+            "type": "footnote",
+            "attrs": {
+              "id": "01JXXXXXXXXXXXXXXXXXXXFN01",
+              "pluginData": {}
+            },
+            "content": [
+              { "type": "text", "text": "Texto comum da nota de rodapé, com suporte a " },
+              { "type": "text", "marks": [{ "type": "italic" }], "text": "itálico" },
+              { "type": "text", "text": ", links e referências cruzadas." }
+            ]
+          },
+          { "type": "hardBreak" },
+          {
+            "type": "text",
+            "marks": [
+              { "type": "bold" },
+              { "type": "semanticSpan", "attrs": { "role": "thought", "textColor": "#112233", "anchorId": "span-1", "pluginData": { "org.example.x": { "n": 1 } } } },
+              { "type": "crossRef", "attrs": { "targetNodeId": "01JXXXXXXXXXXXXXXXXXXXXX02", "targetAnchorId": "cap-01", "displayMode": "selection" } }
+            ],
+            "text": "ver capítulo"
+          },
+          {
+            "type": "text",
+            "marks": [{ "type": "externalLink", "attrs": { "url": "https://example.com/?a=1&b=2", "title": "Ex" } }],
+            "text": "link"
+          }
+        ]
+      },
+      { "type": "sceneBreak", "attrs": { "ornament": "asterism" } },
+      { "type": "bookImage", "attrs": { "assetPath": "assets/fig.png", "caption": "Figura", "widthPercent": 80, "anchorId": "fig-1" } },
+      {
+        "type": "bulletList",
+        "content": [
+          { "type": "listItem", "content": [{ "type": "paragraph", "content": [{ "type": "text", "text": "item" }] }] }
+        ]
+      },
+      {
+        "type": "table",
+        "content": [
+          {
+            "type": "tableRow",
+            "content": [
+              { "type": "tableHeader", "content": [{ "type": "paragraph", "content": [{ "type": "text", "text": "H" }] }] },
+              { "type": "tableCell", "content": [{ "type": "paragraph", "content": [{ "type": "text", "text": "C" }] }] }
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "annotations": [
+    {
+      "id": "01JXXXXXXXXXXXXXXXXXXXANN1",
+      "layer": "work-notes",
+      "anchorId": "01JXXXXXXXXXXXXXXXXXXXM01",
+      "authorType": "user",
+      "authorId": "local-user",
+      "kind": "comment",
+      "body": "Revisar fluidez deste parágrafo na segunda leitura.",
+      "resolved": false,
+      "pluginData": { "com.example.review": { "score": 12345678901234567890 } }
+    }
+  ],
+  "pluginData": { "com.example.unknown": { "flag": true } }
+}
