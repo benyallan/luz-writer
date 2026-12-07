@@ -27,9 +27,10 @@ import (
 //     directlua, latelua, luaexec, luadirect, luafunction, luabytecode or
 //     luacode;
 //   - the expl3 Lua, shell and primitive forms: a control word whose expl3
-//     name (letters, `_`, `:` and `@`, as under `\ExplSyntaxOn`) starts with
-//     `lua_` or `sys_shell_`, or starts with `tex_` and ends in `:D`, such
-//     as `\lua_now:n`, `\sys_shell_now:n` or `\tex_write:D`;
+//     name (letters, `_`, `:` and `@`, as under `\ExplSyntaxOn`), with any
+//     leading `_` removed, starts with `lua_` or `sys_shell_`, or starts
+//     with `tex_` and ends in `:D`, such as `\lua_now:n`, `\sys_shell_now:n`,
+//     `\tex_write:D` or the internal `\__lua_now:n` and `\__sys_shell_now:e`;
 //   - any `\openout`: a preamble that writes a file can `\input` it later
 //     and run what every other check rejects;
 //   - `\write` whose stream is not a literal decimal 0..15 followed, after
@@ -45,8 +46,12 @@ import (
 //   - `\usepackage`, `\RequirePackage`, `\LoadClass` (and the
 //     `\RequirePackageWithOptions` and `\LoadClassWithOptions` variants)
 //     whose optional `[options]` or `{names}` argument is not literal: the
-//     same characters as a filename, plus `,`, `=` and white space, and
-//     braces nested in the options (`[pdftitle={A B}]`);
+//     same characters as a filename, plus `,`, `=` and white space. The
+//     options also accept `!:;'()` (`linkcolor=red!50!black`), nested
+//     braces (`[pdftitle={A: B}]`) and a `%` line continuation whose
+//     comment holds no brace and no `]`, so that the comment and the
+//     character readings of `%` end the options at the same `]`. Non-ASCII
+//     stays an error: it is active under pdflatex with inputenc;
 //   - `\csname` (or `\begincsname`) whose literal name is a guarded
 //     command, such as `\csname write18\endcsname`;
 //   - outside the arguments checked above, a `|` that starts a word: the
@@ -277,6 +282,9 @@ var packageCommands = map[string]bool{
 // isExpl3Forbidden reports whether name, an expl3 control-word name
 // without its backslash, is a Lua, shell or TeX-primitive form.
 func isExpl3Forbidden(name string) bool {
+	// The internal names of the same modules start with `__`, such as
+	// `\__lua_now:n`, which expl3 defines as `\tex_directlua:D`.
+	name = strings.TrimLeft(name, "_")
 	return strings.HasPrefix(name, "lua_") || strings.HasPrefix(name, "sys_shell_") ||
 		(strings.HasPrefix(name, "tex_") && strings.HasSuffix(name, ":D"))
 }
@@ -407,6 +415,7 @@ func (a *docAnalysis) expl3Name(i int) (string, bool) {
 func isExpl3Letter(r rune) bool { return isASCIILetter(r) || r == '_' || r == ':' || r == '@' }
 
 func expl3Suggestion(name string) string {
+	name = strings.TrimLeft(name, "_")
 	switch {
 	case strings.HasPrefix(name, "lua_"):
 		return suggestLua
@@ -519,6 +528,11 @@ func (a *docAnalysis) checkOpenout(i, next int) {
 		j, _ = a.fileArg(j, true)
 	}
 	a.cover(i, j+1)
+	if j < len(a.us) && isChar(a.us[j], '%') {
+		// The stream or filename goes on after a comment, as in
+		// `\openout1%` then `5=|x`: the next line is part of the construct.
+		a.cover(a.nextLine[j], a.nextLine[j])
+	}
 	a.reportAt(i, "`\\openout` writes a file that a later `\\input` can run", suggestOpenout)
 }
 
@@ -568,13 +582,26 @@ func (a *docAnalysis) checkPackage(i, next int, name string) {
 }
 
 // optionArg reads the option list from unit i (just after `[`) up to its
-// `]`, accepting literal characters and balanced braces. It returns the
-// index after `]`, or of the first offending unit, and whether the list is
+// `]`, accepting literal characters, `!:;'()`, balanced braces and `%`. The
+// text after a `%` up to the line break is still checked, and must hold no
+// brace and no `]`: TeX skips it as a comment, so either would close the
+// list at a different place than this scan does. It returns the index
+// after `]`, or of the first offending unit, and whether the list is
 // literal.
 func (a *docAnalysis) optionArg(i int) (int, bool) {
 	depth := 0
+	comment := false
 	for ; i < len(a.us); i++ {
-		switch u := a.us[i]; {
+		u := a.us[i]
+		if u.rawBreak {
+			comment = false
+		}
+		switch {
+		case comment && (u.kind == uBegin || u.kind == uEnd || isChar(u, ']')):
+			return i, false
+		case isChar(u, '%'):
+			comment = true
+		case u.kind == uChar && strings.ContainsRune("!:;'()", u.r):
 		case u.kind == uBegin:
 			depth++
 		case u.kind == uEnd:

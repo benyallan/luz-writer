@@ -300,6 +300,8 @@ func TestDocumentBoundaryRule_LW120(t *testing.T) {
 		{`\immediate\openout3={|x}`, docPos{1, 1}, "`\\openout`"},
 		{`\immediate\openout3=\romannumeral0|x`, docPos{1, 1}, "`\\openout`"},
 		{`\op^^65nout3=x`, docPos{1, 1}, "`\\openout`"},
+		{"\\immediate\\openout1%\n5=|x", docPos{1, 1}, "`\\immediate``\\openout`"},
+		{"\\openout3%\n=|x", docPos{1, 1}, "`\\openout`"},
 		{`\makeatletter \immediate\openout3=stage.tex \immediate\write3{\@backslashchar immediate\@backslashchar write18{ls}}\immediate\closeout3 \input{stage}`,
 			docPos{1, 15}, "`\\openout`"},
 		// expl3 Lua, shell and primitive forms.
@@ -313,6 +315,16 @@ func TestDocumentBoundaryRule_LW120(t *testing.T) {
 		{`\lua^^5fnow:n{x}`, docPos{1, 1}, "`\\lua_now:n`"},
 		{"\\lua_now:^^@n{x}", docPos{1, 1}, "`\\lua_now:n`"},
 		{`\csname lua_now:n\endcsname{x}`, docPos{1, 1}, "lua_now:n"},
+		// Internal expl3 names (review 1 of PR #20).
+		{`\ExplSyntaxOn \__lua_now:n{x}`, docPos{1, 15}, "`\\__lua_now:n`"},
+		{"\\__lua_now:n\n{x}", docPos{1, 1}, "`\\__lua_now:n`"},
+		{`\__lua_shipout:n{x}`, docPos{1, 1}, "`\\__lua_shipout:n`"},
+		{`\_^^5flua_now:n{x}`, docPos{1, 1}, "`\\__lua_now:n`"},
+		{`\^^5f_lua_now:n{x}`, docPos{1, 1}, "`\\__lua_now:n`"},
+		{`\__sys_shell_now:e{ls}`, docPos{1, 1}, "`\\__sys_shell_now:e`"},
+		{`\__tex_write:D 18{ls}`, docPos{1, 1}, "`\\__tex_write:D`"},
+		{`\cs_set_eq:NN \foo \__lua_now:n \foo{x}`, docPos{1, 20}, "`\\__lua_now:n`"},
+		{`\exp_args:Nx \__lua_now:n{x}`, docPos{1, 14}, "`\\__lua_now:n`"},
 		{`\csname tex_write:D\endcsname18{x}`, docPos{1, 1}, "tex_write:D"},
 		// Package-loading commands and \@input@ need literal arguments.
 		{`\usepackage{\romannumeral0|x}`, docPos{1, 1}, "`\\usepackage` must name literal packages"},
@@ -330,6 +342,14 @@ func TestDocumentBoundaryRule_LW120(t *testing.T) {
 		{`\usepackage[opt=\jobname]{a}`, docPos{1, 1}, "`\\usepackage`"},
 		{`\usepackage[a}{b}`, docPos{1, 1}, "`\\usepackage`"},
 		{`\usepackage[a`, docPos{1, 1}, "`\\usepackage`"},
+		{"\\usepackage[a%]\n]{\\romannumeral0|x}", docPos{1, 1}, "`\\usepackage`"},
+		{"\\usepackage[a%{\n}]{b}", docPos{1, 1}, "`\\usepackage`"},
+		{"\\usepackage[a%}\n]{b}", docPos{1, 1}, "`\\usepackage`"},
+		{"\\usepackage[a,%\n|x]{b}", docPos{1, 1}, "`\\usepackage`"},
+		{"\\usepackage[a,% \\x\n]{b}", docPos{1, 1}, "`\\usepackage`"},
+		{`\usepackage[pdftitle={Introdução}]{hyperref}`, docPos{1, 1}, "`\\usepackage`"},
+		{`\usepackage[a~b]{c}`, docPos{1, 1}, "`\\usepackage`"},
+		{`\usepackage[a"b]{c}`, docPos{1, 1}, "`\\usepackage`"},
 		{`\RequirePackage{\romannumeral0|x}`, docPos{1, 1}, "`\\RequirePackage`"},
 		{`\RequirePackage[|x]{a}`, docPos{1, 1}, "`\\RequirePackage`"},
 		{`\LoadClass{\jobname}`, docPos{1, 1}, "`\\LoadClass`"},
@@ -369,6 +389,10 @@ func TestDocumentBoundaryRule_Allowlisted(t *testing.T) {
 		`\usepackage [ utf8 ] { inputenc }`,
 		`\usepackage{x}[2020/01/01]`,
 		`\LoadClass[11pt]{book}`,
+		`\usepackage[colorlinks=true,linkcolor=red!50!black]{hyperref}`,
+		`\usepackage[pdftitle={Luz Writer: a guide}; (draft) it's]{hyperref}`,
+		"\\usepackage[%\n  a4paper,%\n  margin=2cm% the margin\n]{geometry}",
+		"\\usepackage[a,%\r\n  b]{c}",
 		`\makeatletter\@input@{local-settings}\makeatother`,
 		`\ExplSyntaxOn \tl_new:N \l_my_tl \cs_new:Npn \my_luaish:n #1 {#1} \ExplSyntaxOff`,
 		`\texttt{x}\textsys_x \luatexversion`,
@@ -561,6 +585,10 @@ func TestDocumentBoundaryRule_TeXProof(t *testing.T) {
 		{"pdflatex", `\RequirePackage{\romannumeral0|x}`, pin, false},
 		{"pdflatex", ma + `\@input@{\romannumeral0|x}`, pin, false},
 		{"lualatex", ma + `\@input@{|x}`, pin, false},
+		// Review 1 of PR #20: internal expl3 Lua and shell names.
+		{"lualatex", `\ExplSyntaxOn \__lua_now:n{texio.write_nl("LUA".."HIT")}\ExplSyntaxOff`, `LUAHIT`, false},
+		{"lualatex", `\ExplSyntaxOn \cs_set_eq:NN \foo \__lua_now:n \foo{texio.write_nl("LUA".."HIT")}\ExplSyntaxOff`, `LUAHIT`, false},
+		{"lualatex", `\ExplSyntaxOn \__sys_shell_now:e{echo~HIT}\ExplSyntaxOff`, sh, false},
 		// Negative controls: allowlisted, TeX runs nothing.
 		{"pdflatex", `\immediate\write3{echo HIT}`, sh, true},
 		{"pdflatex", `\immediate\write 15 {echo HIT}`, sh, true},
@@ -570,6 +598,7 @@ func TestDocumentBoundaryRule_TeXProof(t *testing.T) {
 		{"pdflatex", `\begin{center}\end{center}` + inDoc, doc, true},
 		{"pdflatex", `\usepackage[final]{microtype}\usepackage{amsmath,amssymb}`, pin, true},
 		{"pdflatex", `\ExplSyntaxOn \tl_new:N \l_my_tl \ExplSyntaxOff`, sh, true},
+		{"pdflatex", "\\usepackage{xcolor}\\usepackage[colorlinks=true,linkcolor=red!50!black,pdftitle={Luz Writer: a guide}]{hyperref}\\usepackage[%\n  a4paper,%\n  margin=2cm%\n]{geometry}", pin, true},
 	}
 	for i, tc := range cases {
 		t.Run(fmt.Sprintf("%02d_%s", i, tc.engine), func(t *testing.T) {
