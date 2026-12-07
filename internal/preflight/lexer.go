@@ -73,10 +73,12 @@ const maxEnvNameLen = 64
 //   - control words are ASCII letters; `@` is a letter too between
 //     `\makeatletter` and `\makeatother`;
 //   - `\%` is an escaped percent (a Command), not a comment;
-//   - `\verb<d>..<d>` and `\verb*<d>..<d>` become one Text token; spaces
-//     and tabs before the delimiter are skipped, a space (but not a tab)
-//     between `\verb` and `*` makes `*` the delimiter, and an unterminated
-//     one runs to the end of its line. `\Verb`, `\lstinline` and `\mintinline` (with their
+//   - `\verb<d>..<d>` and `\verb*<d>..<d>` become one Text token, read as
+//     LaTeX does: only tabs may come between `\verb` and `*` (in
+//     `\verb *|x|*` the `*` is the delimiter); after `\verb*` spaces and
+//     tabs are skipped; after `\verb` tabs and then spaces are skipped, and
+//     a tab after a space is the delimiter. An unterminated one runs to the
+//     end of its line. `\Verb`, `\lstinline` and `\mintinline` (with their
 //     optional `[...]`, the `{language}` of `\mintinline`, and a delimiter
 //     or a `{...}` body) are lexed the same way;
 //   - after `\begin{verbatim}`, `verbatim*`, `Verbatim`, `Verbatim*`,
@@ -296,19 +298,19 @@ func (l *lexer) lexBackslash(i int) {
 	}
 	switch string(l.name[1:]) {
 	case "verb":
-		if l.lexInline(i, "\t", false, false, false) {
+		if l.lexInline(i, verbSpec) {
 			return
 		}
 	case "Verb":
-		if l.lexInline(i, " \t", true, false, true) {
+		if l.lexInline(i, fancyVerbSpec) {
 			return
 		}
 	case "lstinline":
-		if l.lexInline(i, "", true, false, true) {
+		if l.lexInline(i, lstinlineSpec) {
 			return
 		}
 	case "mintinline":
-		if l.lexInline(i, "", true, true, true) {
+		if l.lexInline(i, mintinlineSpec) {
 			return
 		}
 	case "begin":
@@ -333,39 +335,62 @@ func (l *lexer) emitCommand(n int, enc bool, name []byte) {
 	l.emit(Command, n)
 }
 
+// inlineSpec describes how an inline verbatim command reads its arguments.
+type inlineSpec struct {
+	starSkip  string // characters that may precede `*`; "" means no star form
+	afterStar string // characters skipped after `*` before the rest
+	noStar    string // characters skipped when there is no star
+	opts      bool   // optional `[...]`
+	lang      bool   // required `{language}`
+	braces    bool   // the body may be a balanced `{...}`
+}
+
+// Inline verbatim forms, as measured with pdflatex and lualatex (LaTeX2e
+// 2023-11-01, fancyvrb 4.5). `\verb` changes catcodes before `\@ifstar`
+// looks for the star, so TeX's tokenizer skips only tabs there; a space
+// stops the search and `\verb *|x|*` has `*` as its delimiter. With the
+// star, `\@sverb` skips spaces and tabs before the delimiter (in
+// `\verb* a b\write18{c}a` it is `a`). Without it, `\@verb` first makes
+// the space and the tab active, so `\@sverb` skips spaces only and a tab
+// is the delimiter. fancyvrb's `\Verb` looks for its star while a space is
+// still a space, then skips spaces and tabs.
+var (
+	verbSpec       = inlineSpec{starSkip: "\t", afterStar: " \t", noStar: " "}
+	fancyVerbSpec  = inlineSpec{starSkip: " \t", afterStar: " \t", noStar: " \t", opts: true, braces: true}
+	lstinlineSpec  = inlineSpec{noStar: " \t", opts: true, braces: true}
+	mintinlineSpec = inlineSpec{noStar: " \t", opts: true, lang: true, braces: true}
+)
+
 // lexInline lexes an inline verbatim command starting at l.pos; i is the
-// byte index just after its name. An optional `*` comes first when
-// starSkip is not empty; only the characters in starSkip may precede it.
-// Then spaces and tabs are skipped, and come an optional `[...]` (opts), a
-// required `{language}` (lang)
-// and the body: a delimiter character up to its next occurrence or, when
-// braces is set, a balanced `{...}`. All of it becomes one Text token. The
-// body is raw: no `^^` decoding, as TeX makes those characters inert.
+// byte index just after its name. First comes an optional `*`, which only
+// the characters in sp.starSkip may precede. Then the characters in
+// sp.afterStar (with a star) or sp.noStar (without one) are skipped. Next
+// come an optional `[...]`, a required `{language}` and the body: a
+// delimiter character up to its next occurrence or a balanced `{...}`, as
+// sp allows. All of it becomes one Text token. The body is raw: no `^^`
+// decoding, as TeX makes those characters inert.
 //
 // Every scan stops at the end of the line, and anything it scans is
 // consumed, so lexing stays linear. lexInline reports false, consuming
-// nothing, when the line or src ends before anything but spaces and a star.
-//
-// `\verb` passes starSkip "\t", as measured with LaTeX2e 2023-11-01: once
-// `\verb` has made the space an "other" character, TeX's tokenizer skips
-// only tabs before `\@ifstar` looks for the star, so in `\verb *|x|*` the
-// `*` is the delimiter. `\@sverb` then skips spaces and tabs before the
-// delimiter in both forms, so in `\verb* a b\write18{c}a` the delimiter is
-// `a`. fancyvrb's `\Verb` looks for its star with the space still a space,
-// so it passes " \t".
-func (l *lexer) lexInline(i int, starSkip string, opts, lang, braces bool) bool {
+// nothing, when the line or src ends before anything but skipped characters
+// and a star.
+func (l *lexer) lexInline(i int, sp inlineSpec) bool {
 	s := l.src
-	j := i
-	if starSkip != "" {
-		k := i
-		for k < len(s) && strings.IndexByte(starSkip, s[k]) >= 0 {
-			k++
+	skip := func(p int, set string) int {
+		for p < len(s) && strings.IndexByte(set, s[p]) >= 0 {
+			p++
 		}
-		if k < len(s) && s[k] == '*' {
-			j = k + 1
+		return p
+	}
+	j := skip(i, sp.noStar)
+	if sp.starSkip != "" {
+		if k := skip(i, sp.starSkip); k < len(s) && s[k] == '*' {
+			j = skip(k+1, sp.afterStar)
+		} else {
+			j = skip(k, sp.noStar)
 		}
 	}
-	j = l.skipSpaces(j)
+	opts, lang, braces := sp.opts, sp.lang, sp.braces
 	consumed := false
 	if opts && j < len(s) && s[j] == '[' {
 		j, consumed = l.scanTo(j+1, ']'), true

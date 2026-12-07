@@ -279,7 +279,7 @@ func FuzzLex(f *testing.F) {
 	for _, seed := range []string{
 		"", `\`, `\verb`, `\verb|`, `\verb*`, "\\verb\r\n", `\begin`, `\begin{`, `\begin{verbatim}`,
 		"\\begin{lstlisting}x\\end{lstlisting}", "50\\% % c\r\n{}", "é\xff\r\r\n\\€", `{\verb€x€}`,
-		`\^^77rite18`, `^^5c^^5e^77rite`, "^^^^007b^^", `\verb * |x|`, `\verb *|*\write18{c}|`, "\\verb\t*|x|", "\\begin\r\n {minted}{x}\\end{minted}",
+		`\^^77rite18`, `^^5c^^5e^77rite`, "^^^^007b^^", `\verb * |x|`, `\verb *|*\write18{c}|`, "\\verb\t*|x|", "\\verb \t\t|*\\write18{c}|", "\\begin\r\n {minted}{x}\\end{minted}",
 		`\lstinline[a]{b{c}}`, `\mintinline{tex}|x|`, `\Verb*!x!`, `\makeatletter\@x\makeatother`, "😀\\x𝄞",
 	} {
 		f.Add(seed)
@@ -463,6 +463,19 @@ func TestLex_VerbAndBeginSpacing(t *testing.T) {
 		{"reviewer input: write18 is verbatim after verb star", `\verb* a b\write18{c}a{`, []tk{
 			{txt, `\verb* a b\write18{c}a`, 1, 1}, {bg, "{", 1, 23},
 		}},
+		{"verb: a tab after a space is the delimiter (reviewer F5 repro)", "\\verb \t\t|*\\immediate\\write18{echo HIDDEN}|", []tk{
+			{txt, "\\verb \t\t", 1, 1}, {txt, "|*", 1, 9}, {cmd, `\immediate`, 1, 11}, {cmd, `\write`, 1, 21},
+			{txt, "18", 1, 27}, {bg, "{", 1, 29}, {txt, "echo HIDDEN", 1, 30}, {eg, "}", 1, 41}, {txt, "|", 1, 42},
+		}},
+		{"verb: tab delimiter after a space", "\\verb \t|x\t{", []tk{{txt, "\\verb \t|x\t", 1, 1}, {bg, "{", 1, 11}}},
+		{"verb: leading tabs skipped, then spaces, then a tab delimiter", "\\verb\t \tab\t}", []tk{
+			{txt, "\\verb\t \tab\t", 1, 1}, {eg, "}", 1, 12},
+		}},
+		{"verb: unterminated tab delimiter runs to end of line", "\\verb \t|x\n}", []tk{
+			{txt, "\\verb \t|x", 1, 1}, {txt, "\n", 1, 10}, {eg, "}", 2, 1},
+		}},
+		{"verb star: spaces then tabs are skipped", "\\verb* \t|x|{", []tk{{txt, "\\verb* \t|x|", 1, 1}, {bg, "{", 1, 12}}},
+		{"Verb: spaces and tabs are skipped", "\\Verb \t|x|{", []tk{{txt, "\\Verb \t|x|", 1, 1}, {bg, "{", 1, 11}}},
 		{"Verb skips spaces before its star", `\Verb *|x|*`, []tk{{txt, `\Verb *|x|`, 1, 1}, {txt, "*", 1, 11}}},
 		{"verb with only spaces before newline", "\\verb  \n{", []tk{
 			{cmd, `\verb`, 1, 1}, {txt, "  \n", 1, 6}, {bg, "{", 2, 1},
