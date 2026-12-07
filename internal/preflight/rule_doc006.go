@@ -26,16 +26,32 @@ import (
 //   - any Lua entry point: a control sequence whose name contains
 //     directlua, latelua, luaexec, luadirect, luafunction, luabytecode or
 //     luacode;
+//   - the expl3 Lua, shell and primitive forms: a control word whose expl3
+//     name (letters, `_`, `:` and `@`, as under `\ExplSyntaxOn`), with any
+//     leading `_` removed, starts with `lua_` or `sys_shell_`, or starts
+//     with `tex_` and ends in `:D`, such as `\lua_now:n`, `\sys_shell_now:n`,
+//     `\tex_write:D` or the internal `\__lua_now:n` and `\__sys_shell_now:e`;
+//   - any `\openout`: a preamble that writes a file can `\input` it later
+//     and run what every other check rejects;
 //   - `\write` whose stream is not a literal decimal 0..15 followed, after
 //     optional spaces, by `{`;
-//   - `\openin`/`\openout` whose stream is not a literal decimal 0..15
-//     (an optional `=` may follow it), or whose filename is not literal;
+//   - `\openin` whose stream is not a literal decimal 0..15 (an optional
+//     `=` may follow it), or whose filename is not literal;
 //   - `\input` (also `\@@input`, `\@input`, `\@iinput`), `\include`,
-//     `\InputIfFileExists` and `\IfFileExists` whose filename is not
-//     literal. A literal filename is `{text}`, or for `\input`, `\openin`
-//     and `\openout` also a bare word, where text has only ASCII letters,
-//     digits and `./-_+` (and spaces inside braces): no `|`, no control
-//     sequence, no active character such as `~` or `"`, no `%`;
+//     `\InputIfFileExists`, `\@input@` and `\IfFileExists` whose filename
+//     is not literal. A literal filename is `{text}`, or for `\input` and
+//     `\openin` also a bare word, where text has only ASCII letters, digits
+//     and `./-_+` (and spaces inside braces): no `|`, no control sequence,
+//     no active character such as `~` or `"`, no `%`;
+//   - `\usepackage`, `\RequirePackage`, `\LoadClass` (and the
+//     `\RequirePackageWithOptions` and `\LoadClassWithOptions` variants)
+//     whose optional `[options]` or `{names}` argument is not literal: the
+//     same characters as a filename, plus `,`, `=` and white space. The
+//     options also accept `!:;'()` (`linkcolor=red!50!black`), nested
+//     braces (`[pdftitle={A: B}]`) and a `%` line continuation whose
+//     comment holds no brace and no `]`, so that the comment and the
+//     character readings of `%` end the options at the same `]`. Non-ASCII
+//     stays an error: it is active under pdflatex with inputenc;
 //   - `\csname` (or `\begincsname`) whose literal name is a guarded
 //     command, such as `\csname write18\endcsname`;
 //   - outside the arguments checked above, a `|` that starts a word: the
@@ -222,6 +238,8 @@ const (
 	suggestFile     = "Use a literal filename such as `\\input{chapters/intro}`: ASCII letters, digits and ./-_+ only."
 	suggestEnv      = "Use a literal environment name such as `\\begin{center}`."
 	suggestPipe     = "Remove the `|`: a filename starting with `|` runs a shell command."
+	suggestOpenout  = "Remove it: an injectable preamble must not write files."
+	suggestPackage  = "Use literal names and options such as `\\usepackage[a5paper,margin=2cm]{geometry}`: ASCII letters, digits, spaces and ./-_+,= only."
 )
 
 // forbiddenCommands maps control sequences that are an error wherever they
@@ -251,7 +269,24 @@ func isLuaName(name string) bool {
 // value reports whether a bare (unbraced) filename is accepted.
 var fileCommands = map[string]bool{
 	`\input`: true, `\@@input`: true, `\@input`: true, `\@iinput`: true,
-	`\include`: false, `\InputIfFileExists`: false, `\IfFileExists`: false,
+	`\include`: false, `\InputIfFileExists`: false, `\@input@`: false, `\IfFileExists`: false,
+}
+
+// packageCommands load a package or class: `[options]` (optional) then
+// `{names}`, both of which must be literal.
+var packageCommands = map[string]bool{
+	`\usepackage`: true, `\RequirePackage`: true, `\LoadClass`: true,
+	`\RequirePackageWithOptions`: true, `\LoadClassWithOptions`: true,
+}
+
+// isExpl3Forbidden reports whether name, an expl3 control-word name
+// without its backslash, is a Lua, shell or TeX-primitive form.
+func isExpl3Forbidden(name string) bool {
+	// The internal names of the same modules start with `__`, such as
+	// `\__lua_now:n`, which expl3 defines as `\tex_directlua:D`.
+	name = strings.TrimLeft(name, "_")
+	return strings.HasPrefix(name, "lua_") || strings.HasPrefix(name, "sys_shell_") ||
+		(strings.HasPrefix(name, "tex_") && strings.HasSuffix(name, ":D"))
 }
 
 // guardedNames are names that \csname must not build: they are checked
@@ -259,12 +294,14 @@ var fileCommands = map[string]bool{
 var guardedNames = map[string]bool{
 	"begin": true, "end": true, "input": true, "include": true, "InputIfFileExists": true,
 	"IfFileExists": true, "openin": true, "openout": true, "immediate": true,
-	"@@input": true, "@input": true, "@iinput": true,
+	"@@input": true, "@input": true, "@iinput": true, "@input@": true,
+	"usepackage": true, "RequirePackage": true, "LoadClass": true,
+	"RequirePackageWithOptions": true, "LoadClassWithOptions": true,
 }
 
 func isGuardedName(name string) bool {
 	_, forbidden := forbiddenCommands[`\`+name]
-	return forbidden || guardedNames[name] || isWriteName(name) || isLuaName(name)
+	return forbidden || guardedNames[name] || isWriteName(name) || isLuaName(name) || isExpl3Forbidden(name)
 }
 
 // isWriteName reports whether name is "write" followed only by characters
@@ -301,13 +338,19 @@ func (a *docAnalysis) check() {
 		if f, ok := forbiddenCommands[name]; ok {
 			a.report(a.us[i], f[0], f[1])
 		}
-		switch {
+		switch expl, isExpl := a.expl3Name(i); {
 		case isLuaName(name):
 			a.report(a.us[i], "`"+name+"` runs Lua code", suggestLua)
+		case isExpl:
+			a.report(a.us[i], "`\\"+expl+"` is an expl3 Lua, shell or TeX-primitive command", expl3Suggestion(expl))
 		case name == `\write`:
 			a.checkWrite(i, next)
-		case name == `\openin` || name == `\openout`:
+		case name == `\openin`:
 			a.checkOpen(i, next, name)
+		case name == `\openout`:
+			a.checkOpenout(i, next)
+		case packageCommands[name]:
+			a.checkPackage(i, next, name)
 		case name == `\begin` || name == `\end`:
 			a.checkEnv(i, next, name)
 		case name == `\csname` || name == `\begincsname`:
@@ -349,6 +392,39 @@ func (a *docAnalysis) commandName(i int) (string, int) {
 	return b.String(), j
 }
 
+// expl3Name reads the command at unit i as expl3 would under
+// `\ExplSyntaxOn`, where `_` and `:` are letters: LexRaw ends a control
+// word before them, so `\lua_now:n` arrives as `\lua` and the characters
+// `_now:n`. It reports whether that name is a forbidden expl3 form, and
+// returns the name without its backslash. The characters read belong to
+// no other command, so the whole scan stays linear.
+func (a *docAnalysis) expl3Name(i int) (string, bool) {
+	cmd := a.us[i].cmd
+	if len(cmd) < 2 || !isExpl3Letter(rune(cmd[1])) {
+		return "", false // a control symbol, or a name with non-ASCII letters
+	}
+	var b strings.Builder
+	b.WriteString(cmd[1:])
+	for j := i + 1; j < len(a.us) && a.us[j].kind == uChar && isExpl3Letter(a.us[j].r); j++ {
+		b.WriteRune(a.us[j].r)
+	}
+	name := b.String()
+	return name, isExpl3Forbidden(name)
+}
+
+func isExpl3Letter(r rune) bool { return isASCIILetter(r) || r == '_' || r == ':' || r == '@' }
+
+func expl3Suggestion(name string) string {
+	name = strings.TrimLeft(name, "_")
+	switch {
+	case strings.HasPrefix(name, "lua_"):
+		return suggestLua
+	case strings.HasPrefix(name, "sys_shell_"):
+		return suggestShell
+	}
+	return "Remove it: TeX primitives through expl3 names bypass the preamble checks."
+}
+
 // skipSpace returns the first index >= i that is not a space.
 func (a *docAnalysis) skipSpace(i int) int {
 	for i < len(a.us) && isSpaceUnit(a.us[i]) {
@@ -374,6 +450,15 @@ func (a *docAnalysis) cover(i, end int) {
 		if u.kind == uEnd || isChar(u, '\n') || isChar(u, '\r') {
 			break
 		}
+		a.covered[i] = true
+	}
+}
+
+// coverToGroupEnd marks the units from i up to the next `}` covered,
+// across line breaks, within coverLimit: a package list may span lines
+// (`{a,%` then `|x}`), and its rejected rest is reported once.
+func (a *docAnalysis) coverToGroupEnd(i int) {
+	for k := 0; i < len(a.us) && k < coverLimit && a.us[i].kind != uEnd; i, k = i+1, k+1 {
 		a.covered[i] = true
 	}
 }
@@ -429,6 +514,108 @@ func (a *docAnalysis) checkOpen(i, next int, name string) {
 	}
 	a.cover(i, j+1)
 	a.reportAt(i, "`"+name+"` must use a literal stream number 0-15 and a literal filename (a `|` filename runs a shell command)", suggestFile)
+}
+
+// checkOpenout reports any `\openout`. The stream and filename are still
+// read so that the rest of the construct, such as a `|x` filename, is not
+// reported a second time.
+func (a *docAnalysis) checkOpenout(i, next int) {
+	j, ok := a.literalStream(next)
+	if ok {
+		if j = a.skipSpace(j); j < len(a.us) && isChar(a.us[j], '=') {
+			j++
+		}
+		j, _ = a.fileArg(j, true)
+	}
+	a.cover(i, j+1)
+	if j < len(a.us) && isChar(a.us[j], '%') {
+		// The stream or filename goes on after a comment, as in
+		// `\openout1%` then `5=|x`: the next line is part of the construct.
+		a.cover(a.nextLine[j], a.nextLine[j])
+	}
+	a.reportAt(i, "`\\openout` writes a file that a later `\\input` can run", suggestOpenout)
+}
+
+// isPackageChar reports whether r may appear in a literal package or class
+// name list or option list.
+func isPackageChar(r rune) bool {
+	return isFileChar(r) || strings.ContainsRune(",= \t\n\r", r)
+}
+
+// checkPackage accepts `\usepackage[options]{names}` (and the other
+// package commands) where options and names are literal.
+func (a *docAnalysis) checkPackage(i, next int, name string) {
+	n := len(a.us)
+	j := a.skipSpace(next)
+	good := true
+	if j < n && isChar(a.us[j], '[') {
+		j, good = a.optionArg(j + 1)
+	}
+	if good {
+		j = a.skipSpace(j)
+		if j >= n || a.us[j].kind != uBegin {
+			good = false
+		} else {
+			chars := 0
+			for j++; j < n; j++ {
+				u := a.us[j]
+				if u.kind == uEnd {
+					break
+				}
+				if u.kind != uChar || !isPackageChar(u.r) {
+					good = false
+					break
+				}
+				if isASCIIAlnum(u.r) {
+					chars++
+				}
+			}
+			good = good && j < n && chars > 0
+		}
+	}
+	if good {
+		return
+	}
+	a.cover(i, j+1)
+	a.coverToGroupEnd(j + 1)
+	a.report(a.us[i], "`"+name+"` must name literal packages with literal options", suggestPackage)
+}
+
+// optionArg reads the option list from unit i (just after `[`) up to its
+// `]`, accepting literal characters, `!:;'()`, balanced braces and `%`. The
+// text after a `%` up to the line break is still checked, and must hold no
+// brace and no `]`: TeX skips it as a comment, so either would close the
+// list at a different place than this scan does. It returns the index
+// after `]`, or of the first offending unit, and whether the list is
+// literal.
+func (a *docAnalysis) optionArg(i int) (int, bool) {
+	depth := 0
+	comment := false
+	for ; i < len(a.us); i++ {
+		u := a.us[i]
+		if u.rawBreak {
+			comment = false
+		}
+		switch {
+		case comment && (u.kind == uBegin || u.kind == uEnd || isChar(u, ']')):
+			return i, false
+		case isChar(u, '%'):
+			comment = true
+		case u.kind == uChar && strings.ContainsRune("!:;'()", u.r):
+		case u.kind == uBegin:
+			depth++
+		case u.kind == uEnd:
+			if depth == 0 {
+				return i, false
+			}
+			depth--
+		case depth == 0 && isChar(u, ']'):
+			return i + 1, true
+		case u.kind != uChar || !isPackageChar(u.r):
+			return i, false
+		}
+	}
+	return i, false
 }
 
 // fileArg checks the filename starting at unit i (after spaces): `{text}`,
