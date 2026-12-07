@@ -789,7 +789,14 @@ func TestLex_ColumnsAreUTF16(t *testing.T) {
 // sequence in src is a Command.
 func checkRawHidesNothing(t *testing.T, src string, toks []preflight.Token) {
 	t.Helper()
+	isLetter := func(c byte) bool { return 'a' <= c && c <= 'z' || 'A' <= c && c <= 'Z' }
 	for i, tok := range toks {
+		if i > 0 && tok.Kind == preflight.Text {
+			prev := toks[i-1].Value
+			if v := decodeCarets(tok.Value); toks[i-1].Kind == preflight.Command && len(prev) > 1 && isLetter(prev[1]) && isLetter(v[0]) {
+				t.Fatalf("LexRaw(%q): control word %q is followed by Text %+v that starts with a letter", src, prev, tok)
+			}
+		}
 		switch tok.Kind {
 		case preflight.Comment:
 			t.Fatalf("LexRaw(%q): token %d %+v is a Comment", src, i, tok)
@@ -883,10 +890,16 @@ func TestLexRaw_ReportsCommandsLexHides(t *testing.T) {
 		{"F14 makeatletter in verbatim", "\\begin{verbatim}\n\\makeatletter\n\\end{verbatim}\n\\pa@", nil},
 		{"F14 makeatletter in a comment env", "\\begin{comment}\n\\makeatletter\n\\end{comment}\n\\pa@", nil},
 		{"F14 catcode other at", "\\makeatletter\\catcode`\\@=12 \\pa@", nil},
-		{"carets before a backslash in verb", `$\verb^x^^\pa$`, nil},
-		{"carets before a backslash in Verb", `$\Verb^x^^\pa$`, nil},
-		{"carets before a backslash in lstinline", `$\lstinline^x^^\pa$`, nil},
 		{"carets in verb", `\verb|^^|\pa`, nil},
+		{"F15 caret percent completes write", `\immediate\writ^^%18{echo HIDDEN}`, []string{`\write`}},
+		{"F15 caret percent then space", `\immediate\writ^^% 18{echo HIDDEN}`, []string{`\write`}},
+		{"F15 caret percent at the end", `\p^^%`, []string{`\pe`}},
+		{"F15 caret percent then text", `\p^^% x`, []string{`\pe`}},
+		{"F15 caret percent then a command", `\p^^%\pa`, []string{`\pe`, `\pa`}},
+		{"F15 caret chain to percent", `\p^^5e^%`, []string{`\pe`}},
+		{"F16 carets before a control symbol", `x^^\\pa y`, nil},
+		{"F16 carets before a backslash write", `x^^\\write18{echo HIDDEN}text`, []string{`\write`}},
+		{"F16 immediate carets write", `\immediate^^\\write18{echo HIDDEN}`, []string{`\write`}},
 	}
 	for _, tt := range rawOnly {
 		t.Run(tt.name, func(t *testing.T) {
@@ -1022,10 +1035,11 @@ func TestLexRaw_IgnoresVerbatim(t *testing.T) {
 			{txt, "18\n😀", 1, 14}, {cmd, `\x`, 2, 3},
 		}},
 		{"encoded percent is a token of its own", `a^^25\x`, []tk{{txt, "a", 1, 1}, {txt, "^^25", 1, 2}, {cmd, `\x`, 1, 6}}},
-		{"carets do not swallow a special character", `^^\x^^{^^}^^%`, []tk{
-			{txt, "^^", 1, 1}, {cmd, `\x`, 1, 3}, {txt, "^^", 1, 5}, {bg, "{", 1, 7}, {txt, "^^", 1, 8}, {eg, "}", 1, 10},
-			{txt, "^^", 1, 11}, {txt, "%", 1, 13},
-		}},
+		{"carets decode special characters as TeX does", `^^\x^^{^^}^^%`, []tk{{txt, `^^\x^^{^^}^^%`, 1, 1}}},
+		{"caret percent is the letter e", `\writ^^%18`, []tk{{cmd, `\write`, 1, 1}, {txt, "18", 1, 9}}},
+		{"F16 carets swallow a backslash, as outside verbatim", `x^^\\pa`, []tk{{txt, `x^^\`, 1, 1}, {cmd, `\pa`, 1, 5}}},
+		{"F16 verbatim carets are not followed", `$\verb^x^^\pa$`, []tk{{txt, "$", 1, 1}, {cmd, `\verb`, 1, 2}, {txt, `^x^^\pa$`, 1, 7}}},
+		{"F17 caret braces are control symbols", `\^^{\^^}`, []tk{{cmd, `\;`, 1, 1}, {cmd, `\=`, 1, 5}}},
 		{"hex carets are still decoded", `^^5cwrite^^7b`, []tk{{cmd, `\write`, 1, 1}, {bg, "^^7b", 1, 10}}},
 		{"at is never a letter", `\makeatletter\@x\pa@`, []tk{
 			{cmd, `\makeatletter`, 1, 1}, {cmd, `\@`, 1, 14}, {txt, "x", 1, 16}, {cmd, `\pa`, 1, 17}, {txt, "@", 1, 20},

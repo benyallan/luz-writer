@@ -124,8 +124,13 @@ func Lex(src string) []Token {
 //     line. LexRaw never produces a Comment; `\%` is still a Command;
 //   - `@` is never a letter: `\makeatletter` may not run (in a group, a
 //     definition, a verbatim body), so `\p@x` is `\p`, then Text;
-//   - `^^c` is not decoded when c is `\`, `{`, `}` or `%`: the carets may
-//     be verbatim text (`$\verb^x^^\pa$`), so c is lexed on its own.
+//   - `^^` notation is decoded exactly as TeX does outside verbatim, for
+//     every character: `\writ^^%` is `\write` (`^^%` is `e`), `^^\\pa` is
+//     character 28 then `\pa`, and `\^^{` is the control symbol `\;`.
+//     The other reading, where the carets are verbatim text (`\verb^x^`
+//     followed by `^\pa`), is not followed: there TeX runs the command
+//     only after an error, which the pipeline's -halt-on-error stops;
+//     decoding as TeX does hides nothing without an error.
 //
 // So every control sequence TeX can read from src is a Command, at the cost
 // of false positives in comments and verbatim material. LexRaw keeps `^^`
@@ -245,11 +250,7 @@ func (l *lexer) char(p int) (rune, int, bool) {
 			c, next = hexVal(s[next+3:next+7]), next+7
 		case next+2 < len(s) && isHex(s[next+1]) && isHex(s[next+2]):
 			c, next = hexVal(s[next+1:next+3]), next+3
-		case s[next+1] < utf8.RuneSelf && s[next+1] != '\n' && s[next+1] != '\r' &&
-			!(l.raw && strings.IndexByte(`\{}%`, s[next+1]) >= 0):
-			// LexRaw does not let `^^c` swallow a `\`, brace or `%`: the
-			// carets may be verbatim text (`\verb^x^^\pa`), after which
-			// TeX reads that character.
+		case s[next+1] < utf8.RuneSelf && s[next+1] != '\n' && s[next+1] != '\r':
 			if d := rune(s[next+1]); d < 64 {
 				c = d + 64
 			} else {
