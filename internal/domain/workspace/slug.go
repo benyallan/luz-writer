@@ -1,0 +1,122 @@
+package workspace
+
+import (
+	"strconv"
+	"strings"
+	"unicode"
+)
+
+// MaxSlugLength is the maximum length, in bytes, of a slug produced by
+// Slugify or UniqueSlug. Slugs are pure ASCII, so bytes equal characters.
+const MaxSlugLength = 64
+
+// fallbackSlug is returned by Slugify when the title has no usable letters
+// or digits.
+const fallbackSlug = "untitled"
+
+// Slugify turns a title into a deterministic kebab-case slug (D-12): letters
+// are folded to ASCII (é→e, ç→c, ß→ss), lowercased, every run of other
+// characters becomes a single dash, leading and trailing dashes are removed,
+// and the result is cut to MaxSlugLength. It returns "untitled" when nothing
+// is left.
+func Slugify(title string) string {
+	var b strings.Builder
+	pendingDash := false
+	for _, r := range title {
+		if unicode.Is(unicode.Mn, r) {
+			// Combining marks (decomposed accents) fold to nothing.
+			continue
+		}
+		folded := foldRune(unicode.ToLower(r))
+		if folded == "" {
+			pendingDash = true
+			continue
+		}
+		if pendingDash && b.Len() > 0 {
+			b.WriteByte('-')
+		}
+		pendingDash = false
+		b.WriteString(folded)
+	}
+	return finishSlug(b.String(), MaxSlugLength)
+}
+
+// UniqueSlug returns base when it is not in taken; otherwise the first of
+// base-2, base-3, … that is not taken. When a suffixed candidate would exceed
+// MaxSlugLength, base is shortened so the suffix still fits. taken is only
+// read; the caller records the returned slug.
+func UniqueSlug(base string, taken map[string]bool) string {
+	if !taken[base] {
+		return base
+	}
+	for n := 2; ; n++ {
+		suffix := "-" + strconv.Itoa(n)
+		candidate := shortenSlug(base, MaxSlugLength-len(suffix)) + suffix
+		if !taken[candidate] {
+			return candidate
+		}
+	}
+}
+
+// finishSlug cuts s to max bytes, trims dashes and applies the fallback.
+func finishSlug(s string, max int) string {
+	s = shortenSlug(s, max)
+	if s == "" {
+		return fallbackSlug
+	}
+	return s
+}
+
+// shortenSlug cuts an ASCII slug to at most max bytes and drops dashes left
+// dangling at either end.
+func shortenSlug(s string, max int) string {
+	if max < 0 {
+		max = 0
+	}
+	if len(s) > max {
+		s = s[:max]
+	}
+	return strings.Trim(s, "-")
+}
+
+// foldRune maps a lowercase rune to its ASCII slug form: the rune itself for
+// [a-z0-9], a transliteration for Latin letters with diacritics or ligatures,
+// and "" for anything else (which becomes a separator).
+func foldRune(r rune) string {
+	if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') {
+		return string(r)
+	}
+	if s, ok := latinFold[r]; ok {
+		return s
+	}
+	return ""
+}
+
+// latinFold covers the lowercase letters of Latin-1 Supplement and Latin
+// Extended-A. Callers lowercase before lookup.
+var latinFold = map[rune]string{
+	'à': "a", 'á': "a", 'â': "a", 'ã': "a", 'ä': "a", 'å': "a", 'ā': "a", 'ă': "a", 'ą': "a",
+	'æ': "ae",
+	'ç': "c", 'ć': "c", 'ĉ': "c", 'ċ': "c", 'č': "c",
+	'ď': "d", 'đ': "d", 'ð': "d",
+	'è': "e", 'é': "e", 'ê': "e", 'ë': "e", 'ē': "e", 'ĕ': "e", 'ė': "e", 'ę': "e", 'ě': "e",
+	'ĝ': "g", 'ğ': "g", 'ġ': "g", 'ģ': "g",
+	'ĥ': "h", 'ħ': "h",
+	'ì': "i", 'í': "i", 'î': "i", 'ï': "i", 'ĩ': "i", 'ī': "i", 'ĭ': "i", 'į': "i", 'ı': "i",
+	'ĳ': "ij",
+	'ĵ': "j",
+	'ķ': "k", 'ĸ': "k",
+	'ĺ': "l", 'ļ': "l", 'ľ': "l", 'ŀ': "l", 'ł': "l",
+	'ñ': "n", 'ń': "n", 'ņ': "n", 'ň': "n", 'ŉ': "n", 'ŋ': "n",
+	'ò': "o", 'ó': "o", 'ô': "o", 'õ': "o", 'ö': "o", 'ø': "o", 'ō': "o", 'ŏ': "o", 'ő': "o",
+	'œ': "oe",
+	'ŕ': "r", 'ŗ': "r", 'ř': "r",
+	'ś': "s", 'ŝ': "s", 'ş': "s", 'š': "s", 'ſ': "s",
+	'ß': "ss",
+	'ţ': "t", 'ť': "t", 'ŧ': "t",
+	'þ': "th",
+	'ù': "u", 'ú': "u", 'û': "u", 'ü': "u", 'ũ': "u", 'ū': "u", 'ŭ': "u", 'ů': "u", 'ű': "u", 'ų': "u",
+	'ŵ': "w",
+	'ý': "y", 'ÿ': "y", 'ŷ': "y",
+	'ź': "z", 'ż': "z", 'ž': "z",
+}
