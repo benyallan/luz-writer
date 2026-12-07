@@ -783,14 +783,21 @@ func TestLex_ColumnsAreUTF16(t *testing.T) {
 	})
 }
 
-// checkRawHidesNothing asserts the LexRaw guarantee (D-20): no Text token
-// holds a character that TeX would read as an escape, a brace or a comment
-// start, so every control sequence in src is a Command.
+// checkRawHidesNothing asserts the LexRaw guarantee (D-20): there is no
+// Comment token, no Text token holds a character that TeX would read as an
+// escape or a brace, and a `%` is a Text token of its own, so every control
+// sequence in src is a Command.
 func checkRawHidesNothing(t *testing.T, src string, toks []preflight.Token) {
 	t.Helper()
 	for i, tok := range toks {
-		if tok.Kind == preflight.Text && strings.ContainsAny(decodeCarets(tok.Value), `\{}%`) {
-			t.Fatalf("LexRaw(%q): Text token %d %+v hides a special character", src, i, tok)
+		switch tok.Kind {
+		case preflight.Comment:
+			t.Fatalf("LexRaw(%q): token %d %+v is a Comment", src, i, tok)
+		case preflight.Text:
+			v := decodeCarets(tok.Value)
+			if strings.ContainsAny(v, `\{}`) || (strings.Contains(v, "%") && v != "%") {
+				t.Fatalf("LexRaw(%q): Text token %d %+v hides a special character", src, i, tok)
+			}
 		}
 	}
 }
@@ -809,7 +816,8 @@ func commandSet(toks []preflight.Token) map[string]bool {
 // TestLexRaw_ReportsCommandsLexHides holds the review 4 repros (F9-F12 and
 // the two out-of-scope forms) in which pdflatex and lualatex run \pa, even
 // with -no-shell-escape -halt-on-error, but Lex puts \pa inside a verbatim
-// Text. LexRaw must report \pa (and \write where TeX runs it), D-20.
+// Text, and the review 5 repros (F13, F14). LexRaw must report \pa (and
+// \write where TeX runs it), D-20.
 func TestLexRaw_ReportsCommandsLexHides(t *testing.T) {
 	t.Parallel()
 	const (
@@ -835,6 +843,68 @@ func TestLexRaw_ReportsCommandsLexHides(t *testing.T) {
 		{"F12 renewed verbatim", "\\renewenvironment{verbatim}{}{}\n\\begin{verbatim}\n\\pa\n\\end{verbatim}", nil},
 		{"verb in a collected align body", `\usepackage{amsmath}\begin{align}\verb|\pa|\end{align}`, nil},
 		{"verb in a delimited macro argument", `\def\xx#1\stop{#1}\xx\verb|\pa|\stop`, nil},
+	}
+	// Review 5: both engines run these, and the first LexRaw hid them.
+	// The `%` is verbatim text to TeX (F13), or \makeatletter did not run
+	// (F14). Lex may or may not hide them; only LexRaw is checked.
+	rawOnly := []struct {
+		name, src string
+		want      []string
+	}{
+		{"F13 verb percent", `\verb|%|\pa`, nil},
+		{"F13 verb percent write18", `\verb|%|` + w18, []string{`\write`}},
+		{"F13 verb 50 percent", `\verb|50%|\pa`, nil},
+		{"F13 verb star percent", `\verb*|%|\pa`, nil},
+		{"F13 verb percent delimiter", `\verb%x%\pa`, nil},
+		{"F13 Verb percent", `\Verb|%|\pa`, nil},
+		{"F13 Verb percent delimiter", `\Verb%x%\pa`, nil},
+		{"F13 lstinline percent", `\lstinline|%|\pa`, nil},
+		{"F13 lstinline percent delimiter", `\lstinline%x%\pa`, nil},
+		{"F13 mintinline percent", `\mintinline{tex}|%|\pa`, nil},
+		{"F13 url percent", `\url{50%}\pa`, nil},
+		{"F13 url percent write18", `\url{50%}` + w18, []string{`\write`}},
+		{"F13 href percent", `\href{http://x/a%20b}{t}\pa`, nil},
+		{"F13 path percent", `\path{50%}\pa`, nil},
+		{"F13 verbatim percent then end", "\\begin{verbatim}\n100% \\end{verbatim}\\pa", nil},
+		{"F13 verbatim percent then end write18", "\\begin{verbatim}\n100% \\end{verbatim}" + w18, []string{`\write`}},
+		{"F13 verbatim percent on the begin line", `\begin{verbatim}%\end{verbatim}\pa`, nil},
+		{"F13 verbatim star percent", "\\begin{verbatim*}\n% \\end{verbatim*}\\pa", nil},
+		{"F13 comment env percent", "\\begin{comment}\n% \\end{comment}\\pa", nil},
+		{"F13 Verbatim percent", "\\begin{Verbatim}\n% \\end{Verbatim}\\pa", nil},
+		{"F13 lstlisting percent", "\\begin{lstlisting}\n% \\end{lstlisting}\\pa", nil},
+		{"F13 minted percent", "\\begin{minted}{tex}\n% \\end{minted}\\pa", nil},
+		{"F13 caret percent in verb", `\verb|^^%|\pa`, nil},
+		{"F13 catcode other percent", "\\catcode`\\%=12 %\\pa", nil},
+		{"F13 catcode other percent write18", "\\catcode`\\%=12 %" + w18, []string{`\write`}},
+		{"F14 makeatletter in a group", `{\makeatletter}\pa@`, nil},
+		{"F14 makeatletter in a definition", `\def\x{\makeatletter}\pa@`, nil},
+		{"F14 makeatletter in iffalse", `\iffalse\makeatletter\fi\pa@`, nil},
+		{"F14 makeatletter in verb", `\verb|\makeatletter|\pa@`, nil},
+		{"F14 makeatletter in verbatim", "\\begin{verbatim}\n\\makeatletter\n\\end{verbatim}\n\\pa@", nil},
+		{"F14 makeatletter in a comment env", "\\begin{comment}\n\\makeatletter\n\\end{comment}\n\\pa@", nil},
+		{"F14 catcode other at", "\\makeatletter\\catcode`\\@=12 \\pa@", nil},
+		{"carets before a backslash in verb", `$\verb^x^^\pa$`, nil},
+		{"carets before a backslash in Verb", `$\Verb^x^^\pa$`, nil},
+		{"carets before a backslash in lstinline", `$\lstinline^x^^\pa$`, nil},
+		{"carets in verb", `\verb|^^|\pa`, nil},
+	}
+	for _, tt := range rawOnly {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			want := tt.want
+			if want == nil {
+				want = []string{`\pa`}
+			}
+			raw := preflight.LexRaw(tt.src)
+			checkInvariants(t, tt.src, raw)
+			checkRawHidesNothing(t, tt.src, raw)
+			got := commandSet(raw)
+			for _, c := range want {
+				if !got[c] {
+					t.Errorf("LexRaw(%q) hides %s; Commands: %v", tt.src, c, got)
+				}
+			}
+		})
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -926,8 +996,9 @@ func TestLexRaw_HidesNoProbe(t *testing.T) {
 	}
 }
 
-// TestLexRaw_IgnoresVerbatim pins the accepted false positive of D-20 and
-// what LexRaw keeps from Lex: `^^` decoding, comments, `\%` and columns.
+// TestLexRaw_IgnoresVerbatim pins the accepted false positives of D-20 and
+// what LexRaw keeps from Lex: `^^` decoding, `\%` and columns. A `%` is a
+// Text token and `@` is never a letter (review 5, F13 and F14).
 func TestLexRaw_IgnoresVerbatim(t *testing.T) {
 	t.Parallel()
 	body := "\\begin{verbatim}\n\\write18{x}\n\\end{verbatim}"
@@ -946,9 +1017,18 @@ func TestLexRaw_IgnoresVerbatim(t *testing.T) {
 		}},
 		{"verb is an ordinary command", `\verb|\x|`, []tk{{cmd, `\verb`, 1, 1}, {txt, "|", 1, 6}, {cmd, `\x`, 1, 7}, {txt, "|", 1, 9}}},
 		{"caret notation is decoded", `\verb|^^5cwrite18|`, []tk{{cmd, `\verb`, 1, 1}, {txt, "|", 1, 6}, {cmd, `\write`, 1, 7}, {txt, "18|", 1, 16}}},
-		{"comments and escaped percent", "50\\% % \\write18\n😀\\x", []tk{
-			{txt, "50", 1, 1}, {cmd, `\%`, 1, 3}, {txt, " ", 1, 5}, {com, `% \write18`, 1, 6}, {txt, "\n😀", 1, 16}, {cmd, `\x`, 2, 3},
+		{"percent is not a comment, escaped percent is a command", "50\\% % \\write18\n😀\\x", []tk{
+			{txt, "50", 1, 1}, {cmd, `\%`, 1, 3}, {txt, " ", 1, 5}, {txt, "%", 1, 6}, {txt, " ", 1, 7}, {cmd, `\write`, 1, 8},
+			{txt, "18\n😀", 1, 14}, {cmd, `\x`, 2, 3},
 		}},
-		{"makeatletter", `\makeatletter\@x`, []tk{{cmd, `\makeatletter`, 1, 1}, {cmd, `\@x`, 1, 14}}},
+		{"encoded percent is a token of its own", `a^^25\x`, []tk{{txt, "a", 1, 1}, {txt, "^^25", 1, 2}, {cmd, `\x`, 1, 6}}},
+		{"carets do not swallow a special character", `^^\x^^{^^}^^%`, []tk{
+			{txt, "^^", 1, 1}, {cmd, `\x`, 1, 3}, {txt, "^^", 1, 5}, {bg, "{", 1, 7}, {txt, "^^", 1, 8}, {eg, "}", 1, 10},
+			{txt, "^^", 1, 11}, {txt, "%", 1, 13},
+		}},
+		{"hex carets are still decoded", `^^5cwrite^^7b`, []tk{{cmd, `\write`, 1, 1}, {bg, "^^7b", 1, 10}}},
+		{"at is never a letter", `\makeatletter\@x\pa@`, []tk{
+			{cmd, `\makeatletter`, 1, 1}, {cmd, `\@`, 1, 14}, {txt, "x", 1, 16}, {cmd, `\pa`, 1, 17}, {txt, "@", 1, 20},
+		}},
 	})
 }

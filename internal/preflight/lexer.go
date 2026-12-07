@@ -24,6 +24,7 @@ const (
 	// verbatim.
 	Text
 	// Comment is a `%` comment up to, but excluding, the line break.
+	// LexRaw produces none.
 	Comment
 )
 
@@ -113,17 +114,27 @@ func Lex(src string) []Token {
 	return lex(src, false)
 }
 
-// LexRaw splits src into tokens like Lex, but never treats anything as
-// verbatim: `\verb` and the verbatim, verbatim*, comment, Verbatim,
-// lstlisting and minted environments are lexed as ordinary TeX source, so
-// every control sequence in src appears as a Command (D-20). It keeps the
-// rest of Lex: `^^` decoding, `%` comments (and `\%` as a Command),
-// `\makeatletter`, D-19 columns, linear time and the same span guarantee.
+// LexRaw splits src into tokens like Lex, but hides nothing (D-20):
+//   - nothing is verbatim: `\verb` and the verbatim, verbatim*, comment,
+//     Verbatim, lstlisting and minted environments are lexed as ordinary
+//     TeX source;
+//   - `%` is not a comment: it is a one-character Text token and the rest
+//     of the line is lexed as source, because the `%` may be verbatim text
+//     (`\verb|%|`, `\url{50%}`, a verbatim body) after which TeX runs the
+//     line. LexRaw never produces a Comment; `\%` is still a Command;
+//   - `@` is never a letter: `\makeatletter` may not run (in a group, a
+//     definition, a verbatim body), so `\p@x` is `\p`, then Text;
+//   - `^^c` is not decoded when c is `\`, `{`, `}` or `%`: the carets may
+//     be verbatim text (`$\verb^x^^\pa$`), so c is lexed on its own.
 //
-// Security rules (PF-DOC-006 `\write18`) must use LexRaw: a Command inside
-// a verbatim body is a false positive they accept, while a command TeX runs
-// but Lex hides in a body it believes verbatim would be a miss. Structural
-// rules (PF-SYN-003) use Lex.
+// So every control sequence TeX can read from src is a Command, at the cost
+// of false positives in comments and verbatim material. LexRaw keeps `^^`
+// decoding, D-19 columns, linear time and the span guarantee of Lex.
+// Control sequences built by catcode changes or `\csname` are out of its
+// reach; the rules handle those.
+//
+// Security rules (PF-DOC-006 `\write18`) must use LexRaw. Structural rules
+// (PF-SYN-003) use Lex.
 func LexRaw(src string) []Token {
 	return lex(src, true)
 }
@@ -153,7 +164,14 @@ func (l *lexer) run() {
 			l.depth = max(l.depth-1, 0)
 		case '%':
 			l.flushText()
-			l.emit(Comment, l.lineEnd(l.pos)-l.pos)
+			if l.raw {
+				// The `%` may be verbatim text (in \verb|%|, \url{50%}, a
+				// verbatim body) that TeX does not read as a comment, so
+				// LexRaw lexes the rest of the line as source.
+				l.emit(Text, next-l.pos)
+			} else {
+				l.emit(Comment, l.lineEnd(l.pos)-l.pos)
+			}
 		default:
 			l.startText()
 			l.advance(next - l.pos)
@@ -227,7 +245,11 @@ func (l *lexer) char(p int) (rune, int, bool) {
 			c, next = hexVal(s[next+3:next+7]), next+7
 		case next+2 < len(s) && isHex(s[next+1]) && isHex(s[next+2]):
 			c, next = hexVal(s[next+1:next+3]), next+3
-		case s[next+1] < utf8.RuneSelf && s[next+1] != '\n' && s[next+1] != '\r':
+		case s[next+1] < utf8.RuneSelf && s[next+1] != '\n' && s[next+1] != '\r' &&
+			!(l.raw && strings.IndexByte(`\{}%`, s[next+1]) >= 0):
+			// LexRaw does not let `^^c` swallow a `\`, brace or `%`: the
+			// carets may be verbatim text (`\verb^x^^\pa`), after which
+			// TeX reads that character.
 			if d := rune(s[next+1]); d < 64 {
 				c = d + 64
 			} else {
@@ -324,7 +346,7 @@ func (l *lexer) skipSpaces(p int) int {
 }
 
 func (l *lexer) isLetter(c rune) bool {
-	return ('a' <= c && c <= 'z') || ('A' <= c && c <= 'Z') || (c == '@' && l.atLetter)
+	return ('a' <= c && c <= 'z') || ('A' <= c && c <= 'Z') || (c == '@' && l.atLetter && !l.raw)
 }
 
 // lexBackslash lexes a control sequence starting at l.pos (a `\`, possibly
