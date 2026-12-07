@@ -14,14 +14,15 @@ projectSlug:G-03 open(no manifest field)=>derived slugify(title)
 ## PREFLIGHT (§2) pure Go,before any compiler
 PF-ENG-001 error CustomTeX:pkg/cmd incompatible with engine(fontspec,\setmainfont,\directlua on pdflatex;inputenc/fontenc[T1] on lualatex|xelatex)
 PF-ORD-002 warning|error CustomTeX:hyperref loaded before geometry,setspace,titlesec,float,cleveref;ulem without normalem
-PF-SYN-003 error CustomTeX:{} balance,\begin/\end pairs;ignore % comments+verbatim
+PF-SYN-003 error CustomTeX:{} balance,\begin/\end pairs;ignore % comments+verbatim(uses Lex)
 PF-AST-004 error Project/CustomTeX:files in bookImage,\includegraphics,\input,\include,\addbibresource exist AND inside project dir
 PF-REF-005 error|warning Composition+TeX:anchorId/\label unique in composition;every crossRef/\ref/\pageref target exists in compiled scope
-PF-DOC-006 error CustomTeX:no \begin{document}/\end{document} in injectable preamble;no \write18
+PF-DOC-006 error CustomTeX:no \begin{document}/\end{document} in injectable preamble;no \write18(uses LexRaw:nothing hidden,false positives inside verbatim accepted)(D-20)
 PF-LNK-007 error AST:externalLink.url scheme must be https|http|mailto(case-insens,after trim);run:(PDF /Launch),file:,javascript:,data:,other schemes,scheme-less/relative(/GoToR)=>error naming node+block;URL with >1 "#"=>warning(tail lost)(D-17)
 ```go
 type DiagnosticSeverity string // "error"|"warning"|"hint"
 // Line 1-based; Column 1-based in UTF-16 code units (D-19)
+// preflight lexer: Lex(src) []Token treats verbatim envs as opaque (structural rules);LexRaw(src) []Token never treats anything as verbatim,only ^^ decoding+% comments (security rules) (D-20)
 type PreFlightDiagnostic struct{RuleCode string `json:"ruleCode"`;Severity DiagnosticSeverity `json:"severity"`;FilePath string `json:"filePath"`;Line int `json:"line,omitempty"`;Column int `json:"column,omitempty"`;Message string `json:"message"`;Suggestion string `json:"suggestion,omitempty"`}
 ```
 BLOCK_POLICY:any error=>stop THAT profile before TeX;other profiles in batch continue
