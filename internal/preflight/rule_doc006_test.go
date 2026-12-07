@@ -86,7 +86,7 @@ func TestDocumentBoundaryRule_Forbidden(t *testing.T) {
 		{"openin pipe", `\immediate\openin3=|"ls"`, []docPos{{1, 1}}, "`\\immediate``\\openin`"},
 		{"openin pipe no equals", `\openin3 |ls`, []docPos{{1, 1}}, "`\\openin`"},
 		{"openout pipe", `\immediate\openout5=|"cat > x"`, []docPos{{1, 1}}, "`\\openout`"},
-		{"usepackage pipe", `\usepackage{a,|ls}`, []docPos{{1, 15}}, "`|`"},
+		{"usepackage pipe", `\usepackage{a,|ls}`, []docPos{{1, 1}}, "`\\usepackage` must name literal packages"},
 		{"pipe after active char", `\newcommand\x{~|ls}`, []docPos{{1, 16}}, "`|`"},
 	}
 	for _, tc := range cases {
@@ -281,6 +281,73 @@ func TestDocumentBoundaryRule_ReviewHarness(t *testing.T) {
 	}
 }
 
+// TestDocumentBoundaryRule_LW120 covers the amended D-21 errors added by
+// LW-120: any \openout, expl3 Lua/shell/primitive names, and non-literal
+// arguments of the package-loading commands and \@input@. Each construct
+// yields exactly one error at its command.
+func TestDocumentBoundaryRule_LW120(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		src string
+		at  docPos
+		msg string
+	}{
+		// \openout, with or without \immediate, whatever its file.
+		{`\openout3=notes.txt`, docPos{1, 1}, "`\\openout` writes a file"},
+		{`\immediate\openout3=notes.txt`, docPos{1, 1}, "`\\immediate``\\openout`"},
+		{`\immediate \openout 3 = x.txt`, docPos{1, 1}, "`\\immediate``\\openout`"},
+		{`\newwrite\f \immediate\openout\f=x.tex`, docPos{1, 13}, "`\\openout`"},
+		{`\immediate\openout3={|x}`, docPos{1, 1}, "`\\openout`"},
+		{`\immediate\openout3=\romannumeral0|x`, docPos{1, 1}, "`\\openout`"},
+		{`\op^^65nout3=x`, docPos{1, 1}, "`\\openout`"},
+		{`\makeatletter \immediate\openout3=stage.tex \immediate\write3{\@backslashchar immediate\@backslashchar write18{ls}}\immediate\closeout3 \input{stage}`,
+			docPos{1, 15}, "`\\openout`"},
+		// expl3 Lua, shell and primitive forms.
+		{`\ExplSyntaxOn \lua_now:n{os.exit()}\ExplSyntaxOff`, docPos{1, 15}, "`\\lua_now:n`"},
+		{`\lua_shipout_e:n{x}`, docPos{1, 1}, "`\\lua_shipout_e:n`"},
+		{`\ExplSyntaxOn \sys_shell_now:n{ls}`, docPos{1, 15}, "`\\sys_shell_now:n`"},
+		{`\sys_shell_get:nnN{ls}{}\l_x_tl`, docPos{1, 1}, "`\\sys_shell_get:nnN`"},
+		{`\tex_write:D 18{ls}`, docPos{1, 1}, "`\\tex_write:D`"},
+		{`\tex_immediate:D x`, docPos{1, 1}, "`\\tex_immediate:D`"},
+		{`\lu^^61_now:n{x}`, docPos{1, 1}, "`\\lua_now:n`"},
+		{`\lua^^5fnow:n{x}`, docPos{1, 1}, "`\\lua_now:n`"},
+		{"\\lua_now:^^@n{x}", docPos{1, 1}, "`\\lua_now:n`"},
+		{`\csname lua_now:n\endcsname{x}`, docPos{1, 1}, "lua_now:n"},
+		{`\csname tex_write:D\endcsname18{x}`, docPos{1, 1}, "tex_write:D"},
+		// Package-loading commands and \@input@ need literal arguments.
+		{`\usepackage{\romannumeral0|x}`, docPos{1, 1}, "`\\usepackage` must name literal packages"},
+		{`\usepackage{\if aa|x\fi}`, docPos{1, 1}, "`\\usepackage`"},
+		{`\usepackage{\ifnum0=0|x\fi}`, docPos{1, 1}, "`\\usepackage`"},
+		{`\usepackage{|x}`, docPos{1, 1}, "`\\usepackage`"},
+		{`\usepackage{a,"|x"}`, docPos{1, 1}, "`\\usepackage`"},
+		{"\\usepackage{a,%\n|x}", docPos{1, 1}, "`\\usepackage`"},
+		{`\usepackage{a,^^7c x}`, docPos{1, 1}, "`\\usepackage`"},
+		{`\usepackage{~x}`, docPos{1, 1}, "`\\usepackage`"},
+		{`\usepackage{}`, docPos{1, 1}, "`\\usepackage`"},
+		{`\usepackage x`, docPos{1, 1}, "`\\usepackage`"},
+		{`\usepackage\x`, docPos{1, 1}, "`\\usepackage`"},
+		{`\usepackage[\romannumeral0|x]{a}`, docPos{1, 1}, "`\\usepackage`"},
+		{`\usepackage[opt=\jobname]{a}`, docPos{1, 1}, "`\\usepackage`"},
+		{`\usepackage[a}{b}`, docPos{1, 1}, "`\\usepackage`"},
+		{`\usepackage[a`, docPos{1, 1}, "`\\usepackage`"},
+		{`\RequirePackage{\romannumeral0|x}`, docPos{1, 1}, "`\\RequirePackage`"},
+		{`\RequirePackage[|x]{a}`, docPos{1, 1}, "`\\RequirePackage`"},
+		{`\LoadClass{\jobname}`, docPos{1, 1}, "`\\LoadClass`"},
+		{`\LoadClass[\x]{book}`, docPos{1, 1}, "`\\LoadClass`"},
+		{`\RequirePackageWithOptions{\romannumeral0|x}`, docPos{1, 1}, "`\\RequirePackageWithOptions`"},
+		{`\LoadClassWithOptions{|x}`, docPos{1, 1}, "`\\LoadClassWithOptions`"},
+		{`\makeatletter\@input@{\romannumeral0|x}`, docPos{1, 14}, "`\\@input@` must name a literal file"},
+		{`\makeatletter\@input@{|x}`, docPos{1, 14}, "`\\@input@`"},
+		{`\csname usepackage\endcsname{x}`, docPos{1, 1}, "usepackage"},
+	}
+	for _, tc := range cases {
+		got := checkDoc(tc.src)
+		if len(got) != 1 || (docPos{got[0].Line, got[0].Column}) != tc.at || !strings.Contains(got[0].Message, tc.msg) {
+			t.Errorf("%q: got %+v, want one error at %v containing %q", tc.src, got, tc.at, tc.msg)
+		}
+	}
+}
+
 // TestDocumentBoundaryRule_Allowlisted checks a realistic injectable
 // preamble and other allowlisted forms: none is reported.
 func TestDocumentBoundaryRule_Allowlisted(t *testing.T) {
@@ -296,7 +363,15 @@ func TestDocumentBoundaryRule_Allowlisted(t *testing.T) {
 			"\\AtBeginDocument{\\raggedbottom}\n\\AtEndDocument{\\clearpage}\n",
 		`\AtBeginEnvironment{document}{\sloppy}`,
 		`\begin{filecontents*}{x}`,
-		`\newwrite\log \immediate\openout3=notes.txt \immediate\write3{hello}\immediate\closeout3`,
+		`\newwrite\log \immediate\write3{hello}\immediate\closeout3`,
+		"\\usepackage[pdftitle={A B},\n  colorlinks=true, linkcolor=blue]{hyperref}",
+		"\\usepackage{amsmath,\n  amssymb, amsthm}\\RequirePackage[T1]{fontenc}",
+		`\usepackage [ utf8 ] { inputenc }`,
+		`\usepackage{x}[2020/01/01]`,
+		`\LoadClass[11pt]{book}`,
+		`\makeatletter\@input@{local-settings}\makeatother`,
+		`\ExplSyntaxOn \tl_new:N \l_my_tl \cs_new:Npn \my_luaish:n #1 {#1} \ExplSyntaxOff`,
+		`\texttt{x}\textsys_x \luatexversion`,
 		`\immediate\write 15 {x}`,
 		`\openin3 = data/table.csv`,
 		`\InputIfFileExists{local-setup.tex}{}{}`,
@@ -426,6 +501,7 @@ func TestDocumentBoundaryRule_TeXProof(t *testing.T) {
 	inDoc := `\makeatletter\typeout{INDOC=\ifx\@onlypreamble\@notprerr Y\else N\fi}\makeatother`
 	eof3 := `\typeout{EOF=\ifeof3 Y\else N\fi}`
 	eof10 := `\typeout{EOF=\ifeof10 Y\else N\fi}`
+	ma := `\makeatletter `
 	const (
 		sh   = `runsystem\(echo HIT\)`
 		pin  = `PIPEHIT`
@@ -471,13 +547,29 @@ func TestDocumentBoundaryRule_TeXProof(t *testing.T) {
 		{"pdflatex", `\begin{\romannumeral0 document}` + inDoc, doc, false},
 		{"lualatex", `\directlua{texio.write_nl('LUA=' .. type(package.loadlib))}`, `LUA=function`, false},
 		{"lualatex", "\\begin{luacode}\ntexio.write_nl('LUA=ran')\n\\end{luacode}", `LUA=ran`, false},
+		// LW-120 (review 2 of PR #17): write-then-input staging, expl3
+		// Lua/shell/primitive names, and expansion in package arguments.
+		{"pdflatex", ma + `\immediate\openout3=stage.tex \immediate\write3{\@backslashchar immediate\@backslashchar write18{echo HIT}}\immediate\closeout3 \input{stage}`, sh, false},
+		{"lualatex", ma + `\immediate\openout3=stage.tex \immediate\write3{\@backslashchar directlua{texio.write_nl("LUA".."HIT")}}\immediate\closeout3 \input{stage}`, `LUAHIT`, false},
+		{"lualatex", ma + `\immediate\openout3=stage.tex \immediate\write3{\@backslashchar begin\@charlb document\@charrb}\immediate\closeout3 \input{stage}` + inDoc, doc, false},
+		{"pdflatex", `\ExplSyntaxOn \sys_shell_now:n{echo~HIT}\ExplSyntaxOff`, sh, false},
+		{"pdflatex", `\ExplSyntaxOn \tex_immediate:D\tex_write:D 18{echo~HIT}\ExplSyntaxOff`, sh, false},
+		{"lualatex", `\ExplSyntaxOn \lua_now:n{texio.write_nl("LUA".."HIT")}\ExplSyntaxOff`, `LUAHIT`, false},
+		{"pdflatex", `\usepackage{\romannumeral0|x}`, pin, false},
+		{"lualatex", `\usepackage{\if aa|x\fi}`, pin, false},
+		{"pdflatex", `\usepackage{\ifnum0=0|x\fi}`, pin, false},
+		{"pdflatex", `\RequirePackage{\romannumeral0|x}`, pin, false},
+		{"pdflatex", ma + `\@input@{\romannumeral0|x}`, pin, false},
+		{"lualatex", ma + `\@input@{|x}`, pin, false},
 		// Negative controls: allowlisted, TeX runs nothing.
 		{"pdflatex", `\immediate\write3{echo HIT}`, sh, true},
 		{"pdflatex", `\immediate\write 15 {echo HIT}`, sh, true},
 		{"pdflatex", `\input{chapters/x}`, pin, true},
-		{"pdflatex", `\immediate\openout3=out.txt`, pout, true},
+		{"pdflatex", `\immediate\openout 3 = x.txt`, `\\openout3 = ` + "`?x\\.txt", false},
 		{"pdflatex", `\AtBeginEnvironment{document}{}` + inDoc, doc, true},
 		{"pdflatex", `\begin{center}\end{center}` + inDoc, doc, true},
+		{"pdflatex", `\usepackage[final]{microtype}\usepackage{amsmath,amssymb}`, pin, true},
+		{"pdflatex", `\ExplSyntaxOn \tl_new:N \l_my_tl \ExplSyntaxOff`, sh, true},
 	}
 	for i, tc := range cases {
 		t.Run(fmt.Sprintf("%02d_%s", i, tc.engine), func(t *testing.T) {
@@ -491,6 +583,7 @@ func TestDocumentBoundaryRule_TeXProof(t *testing.T) {
 			files := map[string]string{
 				"|x.tex":         "\\typeout{PIPEHIT}\n",
 				"|x":             "\\typeout{PIPEHIT}\n",
+				"|x.sty":         "\\typeout{PIPEHIT}\n",
 				"chapters/x.tex": "\\typeout{CHAPTER}\n",
 				"main.tex":       "\\documentclass{article}\n\\usepackage{etoolbox}\n" + tc.preamble + "\n\\begin{document}x\\end{document}\n",
 			}
