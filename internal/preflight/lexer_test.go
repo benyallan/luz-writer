@@ -74,7 +74,7 @@ func TestLex(t *testing.T) {
 		}},
 		{"lstlisting with options", `\begin{lstlisting}[language=TeX]\x}\end{lstlisting}`, []tk{
 			{cmd, `\begin`, 1, 1}, {bg, "{", 1, 7}, {txt, "lstlisting", 1, 8}, {eg, "}", 1, 18},
-			{txt, `[language=TeX]\x}`, 1, 19},
+			{txt, `[language=TeX]`, 1, 19}, {cmd, `\x`, 1, 33}, {eg, "}", 1, 35},
 			{cmd, `\end`, 1, 36}, {bg, "{", 1, 40}, {txt, "lstlisting", 1, 41}, {eg, "}", 1, 51},
 		}},
 		{"verbatim star ignores end of other env", `\begin{verbatim*}\end{verbatim}\end{verbatim*}`, []tk{
@@ -475,8 +475,6 @@ func TestLex_VerbAndBeginSpacing(t *testing.T) {
 			{txt, "\\verb \t|x", 1, 1}, {txt, "\n", 1, 10}, {eg, "}", 2, 1},
 		}},
 		{"verb star: spaces then tabs are skipped", "\\verb* \t|x|{", []tk{{txt, "\\verb* \t|x|", 1, 1}, {bg, "{", 1, 12}}},
-		{"Verb: spaces and tabs are skipped", "\\Verb \t|x|{", []tk{{txt, "\\Verb \t|x|", 1, 1}, {bg, "{", 1, 11}}},
-		{"Verb skips spaces before its star", `\Verb *|x|*`, []tk{{txt, `\Verb *|x|`, 1, 1}, {txt, "*", 1, 11}}},
 		{"verb with only spaces before newline", "\\verb  \n{", []tk{
 			{cmd, `\verb`, 1, 1}, {txt, "  \n", 1, 6}, {bg, "{", 2, 1},
 		}},
@@ -509,7 +507,7 @@ func TestLex_VerbAndBeginSpacing(t *testing.T) {
 // TestLex_VerbatimEnvironments covers the environment half of LW-114 item 4.
 func TestLex_VerbatimEnvironments(t *testing.T) {
 	t.Parallel()
-	for _, env := range []string{"verbatim", "verbatim*", "Verbatim", "Verbatim*", "lstlisting", "minted", "comment"} {
+	for _, env := range []string{"verbatim", "verbatim*", "comment", "Verbatim"} {
 		t.Run(env, func(t *testing.T) {
 			t.Parallel()
 			body := "{tex}%\\x{"
@@ -530,43 +528,166 @@ func TestLex_VerbatimEnvironments(t *testing.T) {
 	}
 }
 
-// TestLex_InlineVerbatim covers the inline half of LW-114 item 4.
-func TestLex_InlineVerbatim(t *testing.T) {
+// TestLex_InlineFormsAreOrdinary pins the coordinator's narrowing of
+// LW-114 item 4: `\lstinline`, `\Verb` and `\mintinline` are ordinary
+// commands, so nothing TeX may run in their arguments is hidden (review
+// findings F6 to F8 on PR #13).
+func TestLex_InlineFormsAreOrdinary(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name string
+		src  string
+		want []string // Command values, in order
+	}{
+		{"F6: lstinline braces end at the first }", `\lstinline{\pa{\pb}\pc}\pd}`, []string{`\lstinline`, `\pa`, `\pb`, `\pc`, `\pd`}},
+		{"F7: spaces after lstinline options", "\\lstinline[] \t|\\pa|", []string{`\lstinline`, `\pa`}},
+		{"F7: spaces after mintinline language", "\\mintinline{tex} \t|\\write18{x}|", []string{`\mintinline`, `\write`}},
+		{"F8: lstinline options are executed", `\lstinline[escapeinside=\write18{x}]|y|`, []string{`\lstinline`, `\write`}},
+		{"F8: mintinline language is executed", `\mintinline{\immediate\write18{x}}|y|`, []string{`\mintinline`, `\immediate`, `\write`}},
+		{"Verb with delimiter", `\Verb|\pa|`, []string{`\Verb`, `\pa`}},
+		{"Verb star with options", `\Verb*[x]!\pa!`, []string{`\Verb`, `\pa`}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			toks := preflight.Lex(tt.src)
+			checkInvariants(t, tt.src, toks)
+			var got []string
+			for _, tok := range toks {
+				if tok.Kind == cmd {
+					got = append(got, tok.Value)
+				}
+			}
+			if !reflect.DeepEqual(got, tt.want) {
+				t.Fatalf("commands of %q\n got: %q\nwant: %q", tt.src, got, tt.want)
+			}
+		})
+	}
+}
+
+// TestLex_EnvironmentArguments covers the arguments of verbatim
+// environments: TeX executes them, so they are ordinary tokens, and the
+// body is verbatim only when no option or global setting lets TeX run it.
+func TestLex_EnvironmentArguments(t *testing.T) {
+	t.Parallel()
+	head := func(env string) []tk {
+		return []tk{{cmd, `\begin`, 1, 1}, {bg, "{", 1, 7}, {txt, env, 1, 8}, {eg, "}", 1, 8 + len(env)}}
+	}
+	cat := func(parts ...[]tk) []tk {
+		var out []tk
+		for _, p := range parts {
+			out = append(out, p...)
+		}
+		return out
+	}
+	runLexCases(t, []struct {
+		name string
+		src  string
+		want []tk
+	}{
+		{"lstlisting options are tokens", "\\begin{lstlisting}[language=TeX,frame=\\pa]\n\\x{\n\\end{lstlisting}", cat(head("lstlisting"), []tk{
+			{txt, "[language=TeX,frame=", 1, 19}, {cmd, `\pa`, 1, 39}, {txt, "]", 1, 42}, {txt, "\n\\x{\n", 1, 43},
+			{cmd, `\end`, 3, 1}, {bg, "{", 3, 5}, {txt, "lstlisting", 3, 6}, {eg, "}", 3, 16},
+		})},
+		{"rest of the lstlisting line is TeX", "\\begin{lstlisting}[language=TeX] \\pa\n\\pb\n\\end{lstlisting}", cat(head("lstlisting"), []tk{
+			{txt, "[language=TeX]", 1, 19}, {txt, " ", 1, 33}, {cmd, `\pa`, 1, 34}, {txt, "\n\\pb\n", 1, 37},
+			{cmd, `\end`, 3, 1}, {bg, "{", 3, 5}, {txt, "lstlisting", 3, 6}, {eg, "}", 3, 16},
+		})},
+		{"a comment ending the lstlisting line pulls in the next line", "\\begin{lstlisting}%\\pa\n\\pb\n\\x\n\\end{lstlisting}", cat(head("lstlisting"), []tk{
+			{com, `%\pa`, 1, 19}, {txt, "\n", 1, 23}, {cmd, `\pb`, 2, 1}, {txt, "\n\\x\n", 2, 4},
+			{cmd, `\end`, 4, 1}, {bg, "{", 4, 5}, {txt, "lstlisting", 4, 6}, {eg, "}", 4, 16},
+		})},
+		{"comment lines chain", "\\begin{lstlisting}%\n%\\pa\n\\pb\n\\end{lstlisting}", cat(head("lstlisting"), []tk{
+			{com, "%", 1, 19}, {txt, "\n", 1, 20}, {com, `%\pa`, 2, 1}, {txt, "\n", 2, 5}, {cmd, `\pb`, 3, 1}, {txt, "\n", 3, 4},
+			{cmd, `\end`, 4, 1}, {bg, "{", 4, 5}, {txt, "lstlisting", 4, 6}, {eg, "}", 4, 16},
+		})},
+		{"rest of the minted line is verbatim", "\\begin{minted}{tex} \\pa\n\\end{minted}", cat(head("minted"), []tk{
+			{bg, "{", 1, 15}, {txt, "tex", 1, 16}, {eg, "}", 1, 19}, {txt, " \\pa\n", 1, 20},
+			{cmd, `\end`, 2, 1}, {bg, "{", 2, 5}, {txt, "minted", 2, 6}, {eg, "}", 2, 12},
+		})},
+		{"lstlisting escapeinside makes the body ordinary", `\begin{lstlisting}[escapeinside=||]|\write18{x}|\end{lstlisting}`, cat(head("lstlisting"), []tk{
+			{txt, "[escapeinside=||]", 1, 19}, {txt, "|", 1, 36}, {cmd, `\write`, 1, 37}, {txt, "18", 1, 43}, {bg, "{", 1, 45}, {txt, "x", 1, 46},
+			{eg, "}", 1, 47}, {txt, "|", 1, 48},
+			{cmd, `\end`, 1, 49}, {bg, "{", 1, 53}, {txt, "lstlisting", 1, 54}, {eg, "}", 1, 64},
+		})},
+		{"minted language is executed", `\begin{minted}{\immediate\write18{ls}}\x\end{minted}`, cat(head("minted"), []tk{
+			{bg, "{", 1, 15}, {cmd, `\immediate`, 1, 16}, {cmd, `\write`, 1, 26}, {txt, "18", 1, 32}, {bg, "{", 1, 34},
+			{txt, "ls", 1, 35}, {eg, "}", 1, 37}, {eg, "}", 1, 38}, {txt, `\x`, 1, 39},
+			{cmd, `\end`, 1, 41}, {bg, "{", 1, 45}, {txt, "minted", 1, 46}, {eg, "}", 1, 52},
+		})},
+		{"minted options and language", "\\begin{minted}[linenos]\n{tex}%\\x\n\\end{minted}", cat(head("minted"), []tk{
+			{txt, "[linenos]\n", 1, 15}, {bg, "{", 2, 1}, {txt, "tex", 2, 2}, {eg, "}", 2, 5}, {txt, "%\\x\n", 2, 6},
+			{cmd, `\end`, 3, 1}, {bg, "{", 3, 5}, {txt, "minted", 3, 6}, {eg, "}", 3, 12},
+		})},
+		{"minted without language is not verbatim", `\begin{minted}\x{`, cat(head("minted"), []tk{{cmd, `\x`, 1, 15}, {bg, "{", 1, 17}})},
+		{"options over several lines", "\\begin{lstlisting}[\n  caption={\\write18{x}}]\n\\y\n\\end{lstlisting}", cat(head("lstlisting"), []tk{
+			{txt, "[\n  caption=", 1, 19}, {bg, "{", 2, 11}, {cmd, `\write`, 2, 12}, {txt, "18", 2, 18}, {bg, "{", 2, 20},
+			{txt, "x", 2, 21}, {eg, "}", 2, 22}, {eg, "}", 2, 23}, {txt, "]", 2, 24}, {txt, "\n\\y\n", 2, 25},
+			{cmd, `\end`, 4, 1}, {bg, "{", 4, 5}, {txt, "lstlisting", 4, 6}, {eg, "}", 4, 16},
+		})},
+		{"options on the next line", "\\begin{lstlisting}\n[\\write18]\n\\x\\end{lstlisting}", cat(head("lstlisting"), []tk{
+			{txt, "\n[", 1, 19}, {cmd, `\write`, 2, 2}, {txt, "18]", 2, 8}, {txt, "\n\\x", 2, 11},
+			{cmd, `\end`, 3, 3}, {bg, "{", 3, 7}, {txt, "lstlisting", 3, 8}, {eg, "}", 3, 18},
+		})},
+		{"options cut by a blank line are not verbatim", "\\begin{lstlisting}[a\n\n\\x{", cat(head("lstlisting"), []tk{
+			{txt, "[a\n", 1, 19}, {txt, "\n", 2, 1}, {cmd, `\x`, 3, 1}, {bg, "{", 3, 3},
+		})},
+		{"escaped brackets and braces in options", `\begin{Verbatim}[commandchars=\\\{\}]\x\end{Verbatim}`, cat(head("Verbatim"), []tk{
+			{txt, "[commandchars=", 1, 17}, {cmd, `\\`, 1, 31}, {cmd, `\{`, 1, 33}, {cmd, `\}`, 1, 35}, {txt, "]", 1, 37},
+			{cmd, `\x`, 1, 38},
+			{cmd, `\end`, 1, 40}, {bg, "{", 1, 44}, {txt, "Verbatim", 1, 45}, {eg, "}", 1, 53},
+		})},
+		{"encoded escape key", `\begin{lstlisting}[^^65scapechar=!]!\x!\end{lstlisting}`, cat(head("lstlisting"), []tk{
+			{txt, "[^^65scapechar=!]", 1, 19}, {txt, "!", 1, 36}, {cmd, `\x`, 1, 37}, {txt, "!", 1, 39},
+			{cmd, `\end`, 1, 40}, {bg, "{", 1, 44}, {txt, "lstlisting", 1, 45}, {eg, "}", 1, 55},
+		})},
+		{"lstset earlier makes later bodies ordinary", `\lstset{x}\begin{lstlisting}\y\end{lstlisting}`, []tk{
+			{cmd, `\lstset`, 1, 1}, {bg, "{", 1, 8}, {txt, "x", 1, 9}, {eg, "}", 1, 10},
+			{cmd, `\begin`, 1, 11}, {bg, "{", 1, 17}, {txt, "lstlisting", 1, 18}, {eg, "}", 1, 28}, {cmd, `\y`, 1, 29},
+			{cmd, `\end`, 1, 31}, {bg, "{", 1, 35}, {txt, "lstlisting", 1, 36}, {eg, "}", 1, 46},
+		}},
+		{"lstset does not affect verbatim", `\lstset{}\begin{verbatim}\y\end{verbatim}`, []tk{
+			{cmd, `\lstset`, 1, 1}, {bg, "{", 1, 8}, {eg, "}", 1, 9},
+			{cmd, `\begin`, 1, 10}, {bg, "{", 1, 16}, {txt, "verbatim", 1, 17}, {eg, "}", 1, 25}, {txt, `\y`, 1, 26},
+			{cmd, `\end`, 1, 28}, {bg, "{", 1, 32}, {txt, "verbatim", 1, 33}, {eg, "}", 1, 41},
+		}},
+		{"nested verbatim env in options stays inside them", "\\begin{lstlisting}[\\begin{lstlisting}]\n\\x\\end{lstlisting}", cat(head("lstlisting"), []tk{
+			{txt, "[", 1, 19}, {cmd, `\begin`, 1, 20}, {bg, "{", 1, 26}, {txt, "lstlisting", 1, 27}, {eg, "}", 1, 37},
+			{txt, "]", 1, 38}, {txt, "\n\\x", 1, 39},
+			{cmd, `\end`, 2, 3}, {bg, "{", 2, 7}, {txt, "lstlisting", 2, 8}, {eg, "}", 2, 18},
+		})},
+	})
+}
+
+// TestLex_VerbatimOnlyOutsideGroups: inside a `{...}` group, which may be
+// a macro argument (\textbf{...}), TeX has already tokenized the text, so
+// \verb and verbatim environments do not hide anything there.
+func TestLex_VerbatimOnlyOutsideGroups(t *testing.T) {
 	t.Parallel()
 	runLexCases(t, []struct {
 		name string
 		src  string
 		want []tk
 	}{
-		{"lstinline with delimiter", `\lstinline|%{|x`, []tk{
-			{txt, `\lstinline|%{|`, 1, 1}, {txt, "x", 1, 15},
+		{"verb in a macro argument", `\textbf{\verb|\pa|}`, []tk{
+			{cmd, `\textbf`, 1, 1}, {bg, "{", 1, 8}, {cmd, `\verb`, 1, 9}, {txt, "|", 1, 14}, {cmd, `\pa`, 1, 15},
+			{txt, "|", 1, 18}, {eg, "}", 1, 19},
 		}},
-		{"lstinline with options and braces", `\lstinline[language=TeX]{a{b}%}c`, []tk{
-			{txt, `\lstinline[language=TeX]{a{b}%}`, 1, 1}, {txt, "c", 1, 32},
+		{"verbatim environment in a group", `{\begin{verbatim}\pa\end{verbatim}}`, []tk{
+			{bg, "{", 1, 1}, {cmd, `\begin`, 1, 2}, {bg, "{", 1, 8}, {txt, "verbatim", 1, 9}, {eg, "}", 1, 17},
+			{cmd, `\pa`, 1, 18}, {cmd, `\end`, 1, 21}, {bg, "{", 1, 25}, {txt, "verbatim", 1, 26}, {eg, "}", 1, 34},
+			{eg, "}", 1, 35},
 		}},
-		{"lstinline with unterminated options", "\\lstinline[abc\n}", []tk{
-			{txt, `\lstinline[abc`, 1, 1}, {txt, "\n", 1, 15}, {eg, "}", 2, 1},
+		{"verb after the group closes", `{}\verb|\pa|`, []tk{{bg, "{", 1, 1}, {eg, "}", 1, 2}, {txt, `\verb|\pa|`, 1, 3}}},
+		{"a stray close brace does not go below zero", `}\verb|\pa|`, []tk{{eg, "}", 1, 1}, {txt, `\verb|\pa|`, 1, 2}}},
+		{"encoded braces count", `^^7b\verb|\pa|^^7d`, []tk{
+			{bg, "^^7b", 1, 1}, {cmd, `\verb`, 1, 5}, {txt, "|", 1, 10}, {cmd, `\pa`, 1, 11}, {txt, "|", 1, 14}, {eg, "^^7d", 1, 15},
 		}},
-		{"lstinline with unterminated braces", "\\lstinline{a{}\n}", []tk{
-			{txt, `\lstinline{a{}`, 1, 1}, {txt, "\n", 1, 15}, {eg, "}", 2, 1},
+		{"verb in lstlisting options", "\\begin{lstlisting}[title=\\verb|\\pa|]\n\\end{lstlisting}", []tk{
+			{cmd, `\begin`, 1, 1}, {bg, "{", 1, 7}, {txt, "lstlisting", 1, 8}, {eg, "}", 1, 18},
+			{txt, "[title=", 1, 19}, {cmd, `\verb`, 1, 26}, {txt, "|", 1, 31}, {cmd, `\pa`, 1, 32}, {txt, "|]", 1, 35},
+			{txt, "\n", 1, 37}, {cmd, `\end`, 2, 1}, {bg, "{", 2, 5}, {txt, "lstlisting", 2, 6}, {eg, "}", 2, 16},
 		}},
-		{"lstinline without body", "\\lstinline\n{", []tk{
-			{cmd, `\lstinline`, 1, 1}, {txt, "\n", 1, 11}, {bg, "{", 2, 1},
-		}},
-		{"Verb star with delimiter", `\Verb*!}!`, []tk{{txt, `\Verb*!}!`, 1, 1}}},
-		{"Verb with braces", `\Verb{%}}`, []tk{{txt, `\Verb{%}`, 1, 1}, {eg, "}", 1, 9}}},
-		{"Verb with options", `\Verb[commandchars=\\\{\}]+%+`, []tk{{txt, `\Verb[commandchars=\\\{\}]+%+`, 1, 1}}},
-		{"mintinline with delimiter", `\mintinline{tex}|\x{|`, []tk{{txt, `\mintinline{tex}|\x{|`, 1, 1}}},
-		{"mintinline with options and braces", `\mintinline[opts]{tex}{a}b}`, []tk{
-			{txt, `\mintinline[opts]{tex}{a}`, 1, 1}, {txt, "b", 1, 26}, {eg, "}", 1, 27},
-		}},
-		{"mintinline with language then newline", "\\mintinline{tex}\n", []tk{
-			{txt, `\mintinline{tex}`, 1, 1}, {txt, "\n", 1, 17},
-		}},
-		{"mintinline with unterminated language", "\\mintinline{tex\n}", []tk{
-			{txt, `\mintinline{tex`, 1, 1}, {txt, "\n", 1, 16}, {eg, "}", 2, 1},
-		}},
-		{"longer names are ordinary commands", `\lstinlinex{`, []tk{{cmd, `\lstinlinex`, 1, 1}, {bg, "{", 1, 12}}},
 	})
 }
 

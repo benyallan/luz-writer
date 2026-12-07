@@ -78,14 +78,29 @@ const maxEnvNameLen = 64
 //     `\verb *|x|*` the `*` is the delimiter); after `\verb*` spaces and
 //     tabs are skipped; after `\verb` tabs and then spaces are skipped, and
 //     a tab after a space is the delimiter. An unterminated one runs to the
-//     end of its line. `\Verb`, `\lstinline` and `\mintinline` (with their
-//     optional `[...]`, the `{language}` of `\mintinline`, and a delimiter
-//     or a `{...}` body) are lexed the same way;
-//   - after `\begin{verbatim}`, `verbatim*`, `Verbatim`, `Verbatim*`,
-//     `lstlisting`, `minted` or `comment`, everything up to the matching
-//     `\end{<env>}` is one Text token; an unterminated body runs to the end
-//     of src. Spaces and at most one line break may separate `\begin` from
-//     `{`, and the name must close within 64 characters on that line.
+//     end of its line. Other inline verbatim commands (`\lstinline`,
+//     `\Verb`, `\mintinline`) are ordinary commands: their arguments are
+//     lexed as TeX source, which can only add Commands, never hide one;
+//   - after `\begin{verbatim}`, `verbatim*`, `comment`, `Verbatim`,
+//     `lstlisting` or `minted`, everything up to the matching `\end{<env>}`
+//     is one Text token; an unterminated body runs to the end of src.
+//     Spaces and at most one line break may separate `\begin` from `{`, and
+//     the name must close within 64 characters on that line. The optional
+//     `[...]` of `Verbatim`, `lstlisting` and `minted`, and the `{language}`
+//     of `minted`, are executed by TeX, so they are lexed as ordinary
+//     tokens and the body starts after them. The body of these three is
+//     lexed as ordinary tokens instead of Text when their arguments do not
+//     close within maxEnvArgsLen bytes (or a blank line, a stray `}` or the
+//     end of src comes first), when the arguments name a key that lets TeX
+//     run parts of the body (escapeinside, commandchars, literate, texcl,
+//     ...; see escapeKeys), or after a global configuration command
+//     (`\lstset`, `\fvset`, `\setminted`, ...) appeared earlier in src.
+//     listings runs the rest of the `\begin{lstlisting}` line (and the next
+//     line when that one ends in a comment) as TeX, so it is lexed as
+//     ordinary tokens and the lstlisting body starts at the line break;
+//   - `\verb` and verbatim environments are verbatim only outside every
+//     `{...}` group: inside one, which may be a macro argument, TeX has
+//     already tokenized their contents and runs them.
 //
 // Lex never panics and is deterministic. The tokens cover src in order,
 // with no gaps or overlaps: each token's source span runs from its position
@@ -96,6 +111,13 @@ const maxEnvNameLen = 64
 // reproduces src exactly when no Command uses `^^` notation.
 func Lex(src string) []Token {
 	l := &lexer{src: src, line: 1, col: 1}
+	l.run()
+	return l.toks
+}
+
+// run lexes from l.pos to the end of l.src.
+func (l *lexer) run() {
+	src := l.src
 	for l.pos < len(src) {
 		c, next, _ := l.char(l.pos)
 		switch c {
@@ -105,9 +127,11 @@ func Lex(src string) []Token {
 		case '{':
 			l.flushText()
 			l.emit(BeginGroup, next-l.pos)
+			l.depth++
 		case '}':
 			l.flushText()
 			l.emit(EndGroup, next-l.pos)
+			l.depth = max(l.depth-1, 0)
 		case '%':
 			l.flushText()
 			l.emit(Comment, l.lineEnd(l.pos)-l.pos)
@@ -117,7 +141,6 @@ func Lex(src string) []Token {
 		}
 	}
 	l.flushText()
-	return l.toks
 }
 
 type lexer struct {
@@ -128,6 +151,19 @@ type lexer struct {
 	toks      []Token
 	atLetter  bool   // between \makeatletter and \makeatother
 	name      []byte // scratch buffer for decoded names
+	// inArgs is set on the sub-lexer of an environment's arguments and of
+	// the rest of its \begin line: TeX reads them as ordinary tokens, so
+	// nothing is verbatim there, which also keeps lookaheads from nesting.
+	inArgs bool
+	// depth counts the open `{` groups (never below 0). Inside a group,
+	// which may be a macro argument such as \textbf{...}, TeX has already
+	// tokenized the text when \verb or a verbatim environment would start,
+	// so their contents run (before "\verb illegal in argument" is raised,
+	// even with -halt-on-error); they are only verbatim at depth 0.
+	depth int
+	// verbConfig is set once a command that can configure verbatim
+	// environments globally (\lstset, \fvset, \setminted, ...) was seen.
+	verbConfig bool
 
 	inText            bool
 	textPos           int
@@ -298,29 +334,22 @@ func (l *lexer) lexBackslash(i int) {
 	}
 	switch string(l.name[1:]) {
 	case "verb":
-		if l.lexInline(i, verbSpec) {
-			return
-		}
-	case "Verb":
-		if l.lexInline(i, fancyVerbSpec) {
-			return
-		}
-	case "lstinline":
-		if l.lexInline(i, lstinlineSpec) {
-			return
-		}
-	case "mintinline":
-		if l.lexInline(i, mintinlineSpec) {
+		if l.verbatimHere() && l.lexVerb(i) {
 			return
 		}
 	case "begin":
 		l.emitCommand(i-start, enc, l.name)
-		l.lexVerbatimEnv()
+		if l.verbatimHere() {
+			l.lexVerbatimEnv()
+		}
 		return
 	case "makeatletter":
 		l.atLetter = true
 	case "makeatother":
 		l.atLetter = false
+	case "lstset", "lstdefinestyle", "lstdefinelanguage", "fvset", "setminted",
+		"RecustomVerbatimEnvironment", "CustomVerbatimEnvironment":
+		l.verbConfig = true
 	}
 	l.emitCommand(i-start, enc, l.name)
 }
@@ -335,46 +364,21 @@ func (l *lexer) emitCommand(n int, enc bool, name []byte) {
 	l.emit(Command, n)
 }
 
-// inlineSpec describes how an inline verbatim command reads its arguments.
-type inlineSpec struct {
-	starSkip  string // characters that may precede `*`; "" means no star form
-	afterStar string // characters skipped after `*` before the rest
-	noStar    string // characters skipped when there is no star
-	opts      bool   // optional `[...]`
-	lang      bool   // required `{language}`
-	braces    bool   // the body may be a balanced `{...}`
-}
-
-// Inline verbatim forms, as measured with pdflatex and lualatex (LaTeX2e
-// 2023-11-01, fancyvrb 4.5). `\verb` changes catcodes before `\@ifstar`
-// looks for the star, so TeX's tokenizer skips only tabs there; a space
-// stops the search and `\verb *|x|*` has `*` as its delimiter. With the
-// star, `\@sverb` skips spaces and tabs before the delimiter (in
-// `\verb* a b\write18{c}a` it is `a`). Without it, `\@verb` first makes
-// the space and the tab active, so `\@sverb` skips spaces only and a tab
-// is the delimiter. fancyvrb's `\Verb` looks for its star while a space is
-// still a space, then skips spaces and tabs.
-var (
-	verbSpec       = inlineSpec{starSkip: "\t", afterStar: " \t", noStar: " "}
-	fancyVerbSpec  = inlineSpec{starSkip: " \t", afterStar: " \t", noStar: " \t", opts: true, braces: true}
-	lstinlineSpec  = inlineSpec{noStar: " \t", opts: true, braces: true}
-	mintinlineSpec = inlineSpec{noStar: " \t", opts: true, lang: true, braces: true}
-)
-
-// lexInline lexes an inline verbatim command starting at l.pos; i is the
-// byte index just after its name. First comes an optional `*`, which only
-// the characters in sp.starSkip may precede. Then the characters in
-// sp.afterStar (with a star) or sp.noStar (without one) are skipped. Next
-// come an optional `[...]`, a required `{language}` and the body: a
-// delimiter character up to its next occurrence or a balanced `{...}`, as
-// sp allows. All of it becomes one Text token. The body is raw: no `^^`
-// decoding, as TeX makes those characters inert.
+// lexVerb lexes `\verb<d>..<d>` or `\verb*<d>..<d>` starting at l.pos; i
+// is the byte index just after "verb". The rules were measured with
+// pdflatex and lualatex (LaTeX2e 2023-11-01). `\verb` changes catcodes
+// before `\@ifstar` looks for the star, so TeX's tokenizer skips only tabs
+// there; a space stops the search and in `\verb *|x|*` the `*` is the
+// delimiter. With the star, `\@sverb` skips spaces and tabs before the
+// delimiter (in `\verb* a b\write18{c}a` it is `a`). Without it, `\@verb`
+// first makes the space and the tab active, so `\@sverb` skips spaces only
+// and a tab is the delimiter.
 //
-// Every scan stops at the end of the line, and anything it scans is
-// consumed, so lexing stays linear. lexInline reports false, consuming
-// nothing, when the line or src ends before anything but skipped characters
-// and a star.
-func (l *lexer) lexInline(i int, sp inlineSpec) bool {
+// The body is raw (no `^^` decoding, as in TeX) and the whole command is
+// one Text token. It stops at the end of the line, so lexing stays linear.
+// lexVerb reports false, consuming nothing, when the line or src ends
+// before a delimiter.
+func (l *lexer) lexVerb(i int) bool {
 	s := l.src
 	skip := func(p int, set string) int {
 		for p < len(s) && strings.IndexByte(set, s[p]) >= 0 {
@@ -382,49 +386,19 @@ func (l *lexer) lexInline(i int, sp inlineSpec) bool {
 		}
 		return p
 	}
-	j := skip(i, sp.noStar)
-	if sp.starSkip != "" {
-		if k := skip(i, sp.starSkip); k < len(s) && s[k] == '*' {
-			j = skip(k+1, sp.afterStar)
-		} else {
-			j = skip(k, sp.noStar)
-		}
-	}
-	opts, lang, braces := sp.opts, sp.lang, sp.braces
-	consumed := false
-	if opts && j < len(s) && s[j] == '[' {
-		j, consumed = l.scanTo(j+1, ']'), true
-		if j >= len(s) || s[j] != ']' {
-			l.emit(Text, j-l.pos) // unterminated: the rest of the line
-			return true
-		}
-		j++
-	}
-	if lang && j < len(s) && s[j] == '{' {
-		j, consumed = l.scanTo(j+1, '}'), true
-		if j >= len(s) || s[j] != '}' {
-			l.emit(Text, j-l.pos)
-			return true
-		}
-		j++
+	k := skip(i, "\t")
+	j := skip(k, " ")
+	if k < len(s) && s[k] == '*' {
+		j = skip(k+1, " \t")
 	}
 	if j >= len(s) || isLineBreak(s[j]) {
-		if !consumed {
-			return false
-		}
-		l.emit(Text, j-l.pos)
-		return true
+		return false
 	}
-	var end int
-	if braces && s[j] == '{' {
-		end = l.scanBraces(j + 1)
-	} else {
-		delim, dsize := utf8.DecodeRuneInString(s[j:])
-		end = l.scanTo(j+dsize, delim)
-		if end < len(s) && !isLineBreak(s[end]) {
-			_, msize := utf8.DecodeRuneInString(s[end:])
-			end += msize
-		}
+	delim, dsize := utf8.DecodeRuneInString(s[j:])
+	end := l.scanTo(j+dsize, delim)
+	if end < len(s) && !isLineBreak(s[end]) {
+		_, msize := utf8.DecodeRuneInString(s[end:])
+		end += msize
 	}
 	l.emit(Text, end-l.pos)
 	return true
@@ -448,56 +422,61 @@ func (l *lexer) scanTo(p int, r rune) int {
 	return p
 }
 
-// scanBraces returns the index just after the `}` that balances an already
-// opened `{`, or the end of the line when it is unterminated.
-func (l *lexer) scanBraces(p int) int {
-	s := l.src
-	depth := 1
-	for ; p < len(s) && !isLineBreak(s[p]); p++ {
-		switch s[p] {
-		case '{':
-			depth++
-		case '}':
-			if depth--; depth == 0 {
-				return p + 1
-			}
-		}
-	}
-	return p
-}
-
 func isEnvNameChar(c rune) bool {
 	return ('a' <= c && c <= 'z') || ('A' <= c && c <= 'Z') || c == '*'
 }
 
-func isVerbatimEnv(name string) bool {
-	switch name {
-	case "verbatim", "verbatim*", "Verbatim", "Verbatim*", "lstlisting", "minted", "comment":
-		return true
-	}
-	return false
+// envArgs is what a verbatim environment reads before its body.
+type envArgs struct {
+	opts, lang bool // optional `[...]`; required `{language}`
+	// restRuns: TeX runs the rest of the \begin line before the body
+	// (measured: lstlisting does; verbatim, Verbatim and minted do not).
+	restRuns bool
 }
 
+// verbatimEnvs lists the environments whose body is verbatim.
+var verbatimEnvs = map[string]envArgs{
+	"verbatim":   {},
+	"verbatim*":  {},
+	"comment":    {},
+	"Verbatim":   {opts: true},
+	"lstlisting": {opts: true, restRuns: true},
+	"minted":     {opts: true, lang: true},
+}
+
+// maxEnvArgsLen bounds the lookahead over a verbatim environment's
+// `[...]` and `{language}`.
+const maxEnvArgsLen = 4096
+
 // lexVerbatimEnv runs right after a `\begin` token. When it is followed by
-// `{<verbatim env>}`, it emits the separating space, the group and the raw
-// body as one Text token, leaving the closing `\end{<env>}` to the main
-// loop. The lookahead reads at most one line break and maxEnvNameLen
-// characters past the spaces, and consumes nothing on a mismatch.
+// `{<verbatim env>}`, it emits the separating space and the group, lexes
+// the environment's arguments as ordinary tokens, and emits the raw body as
+// one Text token, leaving the closing `\end{<env>}` to the main loop. The
+// name lookahead reads at most one line break and maxEnvNameLen characters
+// past the spaces, and consumes nothing on a mismatch.
 func (l *lexer) lexVerbatimEnv() {
 	s := l.src
-	p := l.skipSpaces(l.pos)
-	if p < len(s) && isLineBreak(s[p]) {
-		if s[p] == '\r' && p+1 < len(s) && s[p+1] == '\n' {
-			p++
-		}
-		p = l.skipSpaces(p + 1)
-	}
+	p := l.skipBlank(l.pos)
 	if p >= len(s) {
 		return
 	}
 	if c, q, _ := l.char(p); c == '{' {
 		l.lexEnvName(p, q)
 	}
+}
+
+// skipBlank skips spaces and tabs, at most one line break, and the spaces
+// and tabs after it: what TeX skips while looking for an argument.
+func (l *lexer) skipBlank(p int) int {
+	s := l.src
+	p = l.skipSpaces(p)
+	if p < len(s) && isLineBreak(s[p]) {
+		if s[p] == '\r' && p+1 < len(s) && s[p+1] == '\n' {
+			p++
+		}
+		p = l.skipSpaces(p + 1)
+	}
+	return p
 }
 
 // lexEnvName continues lexVerbatimEnv: the `{` spans [open, nameStart).
@@ -511,7 +490,8 @@ func (l *lexer) lexEnvName(open, nameStart int) {
 		}
 		c, next, _ := l.char(k)
 		if c == '}' {
-			if !isVerbatimEnv(string(l.name)) {
+			args, ok := verbatimEnvs[string(l.name)]
+			if !ok {
 				return
 			}
 			name := string(l.name)
@@ -523,6 +503,18 @@ func (l *lexer) lexEnvName(open, nameStart int) {
 				l.emit(Text, k-nameStart)
 			}
 			l.emit(EndGroup, next-k)
+			end, ok := l.scanEnvArgs(args)
+			if !ok {
+				end = l.lineEnd(end)
+			}
+			escapes := ok && (args.opts || args.lang) && (l.verbConfig || hasEscapeKey(l.decode(l.pos, end)))
+			l.lexOrdinary(end)
+			if !ok || escapes {
+				return // not verbatim: the main loop lexes the body
+			}
+			if args.restRuns {
+				l.lexRestOfLine()
+			}
 			body := len(s) - l.pos // unterminated: the rest of src
 			if i := strings.Index(s[l.pos:], `\end{`+name+`}`); i >= 0 {
 				body = i
@@ -538,4 +530,161 @@ func (l *lexer) lexEnvName(open, nameStart int) {
 		l.name = append(l.name, byte(c))
 		k = next
 	}
+}
+
+// scanEnvArgs finds the end of the arguments args describes, starting at
+// l.pos. It reports false, with the index where it stopped, when they do
+// not close within maxEnvArgsLen bytes, or a blank line, an unbalanced `}`
+// or the end of src comes first; a missing `{language}` also fails.
+func (l *lexer) scanEnvArgs(args envArgs) (int, bool) {
+	limit := min(len(l.src), l.pos+maxEnvArgsLen)
+	end := l.pos
+	if args.opts {
+		if p := l.skipBlank(end); p < limit {
+			if c, q, _ := l.char(p); c == '[' {
+				e, ok := l.scanArg(q, limit, ']')
+				if !ok {
+					return e, false
+				}
+				end = e
+			}
+		}
+	}
+	if args.lang {
+		p := l.skipBlank(end)
+		if p >= limit {
+			return min(p, len(l.src)), false
+		}
+		c, q, _ := l.char(p)
+		if c != '{' {
+			return p, false
+		}
+		e, ok := l.scanArg(q, limit, '}')
+		if !ok {
+			return e, false
+		}
+		end = e
+	}
+	return end, true
+}
+
+// scanArg scans an argument body from p, as TeX reads it: braces nest,
+// `%` comments run to the end of the line, a backslash escapes the next
+// character, and `^^` notation is decoded. It returns the index just after
+// the closing character at depth 0 and true, or where it stopped and false.
+func (l *lexer) scanArg(p, limit int, closing rune) (int, bool) {
+	s := l.src
+	depth := 0
+	breaks := 0 // consecutive line breaks: two make a blank line (\par)
+	for p < limit {
+		if isLineBreak(s[p]) {
+			if s[p] == '\r' && p+1 < len(s) && s[p+1] == '\n' {
+				p++
+			}
+			if breaks++; breaks == 2 {
+				return p, false
+			}
+			p++
+			continue
+		}
+		c, next, _ := l.char(p)
+		if c != ' ' && c != '\t' {
+			breaks = 0
+		}
+		switch {
+		case c == '%':
+			next = l.lineEnd(p)
+		case c == '\\':
+			if next < limit && !isLineBreak(s[next]) {
+				_, next, _ = l.char(next)
+			}
+		case c == '{':
+			depth++
+		case c == '}' && closing == '}' && depth == 0:
+			return next, true
+		case c == '}':
+			if depth--; depth < 0 {
+				return p, false
+			}
+		case c == closing && depth == 0:
+			return next, true
+		}
+		p = next
+	}
+	return p, false
+}
+
+// lexOrdinary lexes [l.pos, end) as ordinary TeX source with a sub-lexer
+// that cannot read past end and appends to the same token slice.
+func (l *lexer) lexOrdinary(end int) {
+	end = max(end, l.pos)
+	if end == l.pos {
+		return
+	}
+	sub := &lexer{src: l.src[:end], pos: l.pos, line: l.line, col: l.col, prevCR: l.prevCR, toks: l.toks,
+		atLetter: l.atLetter, verbConfig: l.verbConfig, depth: l.depth, inArgs: true}
+	sub.run()
+	l.toks = sub.toks
+	l.pos, l.line, l.col, l.prevCR, l.atLetter = sub.pos, sub.line, sub.col, sub.prevCR, sub.atLetter
+	l.verbConfig, l.depth = sub.verbConfig, sub.depth
+}
+
+// lexRestOfLine lexes the rest of the line after an lstlisting's
+// arguments as ordinary tokens: listings runs it as TeX before the body
+// starts. When that line ends in a `%` comment, the comment swallows the
+// line break and TeX keeps reading the next line the same way, so it is
+// lexed too.
+func (l *lexer) lexRestOfLine() {
+	s := l.src
+	for {
+		l.lexOrdinary(l.lineEnd(l.pos))
+		last := len(l.toks) - 1
+		if l.pos >= len(s) || last < 0 || l.toks[last].Kind != Comment {
+			return
+		}
+		next := l.pos + 1 // through the line break
+		if s[l.pos] == '\r' && next < len(s) && s[next] == '\n' {
+			next++
+		}
+		l.lexOrdinary(l.lineEnd(next))
+		if l.pos >= len(s) || l.toks[len(l.toks)-1].Kind != Comment {
+			return
+		}
+	}
+}
+
+// verbatimHere reports whether \verb and verbatim environments may be
+// verbatim at the current position (see the depth and inArgs fields).
+func (l *lexer) verbatimHere() bool { return l.depth == 0 && !l.inArgs }
+
+// decode returns src[from:to] with `^^` notation decoded.
+func (l *lexer) decode(from, to int) string {
+	var b strings.Builder
+	for p := from; p < to; {
+		c, next, _ := l.char(p)
+		if next > to {
+			break
+		}
+		b.WriteRune(c)
+		p = next
+	}
+	return b.String()
+}
+
+// escapeKeys are option keys of listings, fancyvrb and minted that make
+// TeX execute parts of an environment's body (escape characters, literate
+// replacements, command characters, TeX comments), or that select a style
+// defined elsewhere which may do so.
+var escapeKeys = []string{
+	"escape", "texcl", "mathescape", "literate", "delim", "style",
+	"commandchars", "codes", "defineactive", "texcomments",
+}
+
+func hasEscapeKey(opts string) bool {
+	for _, k := range escapeKeys {
+		if strings.Contains(opts, k) {
+			return true
+		}
+	}
+	return false
 }
