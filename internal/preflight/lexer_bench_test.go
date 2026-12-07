@@ -33,12 +33,12 @@ func BenchmarkLex_LongVerbLine(b *testing.B) {
 	}
 }
 
-// bestOf returns the fastest of three Lex runs on src.
-func bestOf(src string) time.Duration {
+// bestOf returns the fastest of three lex runs on src.
+func bestOf(lex func(string) []preflight.Token, src string) time.Duration {
 	best := time.Duration(1<<63 - 1)
 	for range 3 {
 		start := time.Now()
-		preflight.Lex(src)
+		lex(src)
 		best = min(best, time.Since(start))
 	}
 	return best
@@ -47,27 +47,33 @@ func bestOf(src string) time.Duration {
 // TestLex_LongLinesAreLinear guards the LW-114 contract: 560 KB of repeated
 // `\verb||` on one line lexes in under 200 ms (the quadratic lexer took
 // about 10 s). The bound is generous so the race detector does not make it
-// flaky. For every worst case, lexing 4x the input must take less than 8x
-// the time (a quadratic lexer takes 16x), unless the full input already
-// lexes in under 50 ms.
+// flaky. For every worst case and both Lex and LexRaw, lexing 4x the input
+// must take less than 8x the time (a quadratic lexer takes 16x), unless the
+// full input already lexes in under 50 ms.
 func TestLex_LongLinesAreLinear(t *testing.T) {
-	for i, in := range longLineInputs {
-		t.Run(in.name, func(t *testing.T) {
-			src := strings.Repeat(in.piece, in.n)
-			if len(src) < 550_000 {
-				t.Fatalf("input is %d bytes, want about 560 KB", len(src))
-			}
-			full := bestOf(src)
-			if i == 0 && full > 200*time.Millisecond {
-				t.Fatalf("Lex took %v on %d bytes, want < 200ms", full, len(src))
-			}
-			if full < 50*time.Millisecond {
-				return
-			}
-			quarter := bestOf(strings.Repeat(in.piece, in.n/4))
-			if full > 8*quarter {
-				t.Fatalf("Lex is not linear: %v on %d bytes but %v on a quarter of them", full, len(src), quarter)
-			}
-		})
+	modes := []struct {
+		name string
+		lex  func(string) []preflight.Token
+	}{{"Lex", preflight.Lex}, {"LexRaw", preflight.LexRaw}}
+	for _, m := range modes {
+		for i, in := range longLineInputs {
+			t.Run(m.name+"/"+in.name, func(t *testing.T) {
+				src := strings.Repeat(in.piece, in.n)
+				if len(src) < 550_000 {
+					t.Fatalf("input is %d bytes, want about 560 KB", len(src))
+				}
+				full := bestOf(m.lex, src)
+				if i == 0 && full > 200*time.Millisecond {
+					t.Fatalf("%s took %v on %d bytes, want < 200ms", m.name, full, len(src))
+				}
+				if full < 50*time.Millisecond {
+					return
+				}
+				quarter := bestOf(m.lex, strings.Repeat(in.piece, in.n/4))
+				if full > 8*quarter {
+					t.Fatalf("%s is not linear: %v on %d bytes but %v on a quarter of them", m.name, full, len(src), quarter)
+				}
+			})
+		}
 	}
 }

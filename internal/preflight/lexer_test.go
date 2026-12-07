@@ -281,11 +281,15 @@ func FuzzLex(f *testing.F) {
 		"\\begin{lstlisting}x\\end{lstlisting}", "50\\% % c\r\n{}", "é\xff\r\r\n\\€", `{\verb€x€}`,
 		`\^^77rite18`, `^^5c^^5e^77rite`, "^^^^007b^^", `\verb * |x|`, `\verb *|*\write18{c}|`, "\\verb\t*|x|", "\\verb \t\t|*\\write18{c}|", "\\begin\r\n {minted}{x}\\end{minted}",
 		`\lstinline[a]{b{c}}`, `\mintinline{tex}|x|`, `\Verb*!x!`, `\makeatletter\@x\makeatother`, "😀\\x𝄞",
+		"\\begin{Verbatim}%\n[commandchars=\\\\\\{\\}]\n\\pa\n\\end{Verbatim}", "\\begin{comment}\n\\write18{x}\n\\end{comment}",
 	} {
 		f.Add(seed)
 	}
 	f.Fuzz(func(t *testing.T, src string) {
 		checkInvariants(t, src, preflight.Lex(src))
+		raw := preflight.LexRaw(src)
+		checkInvariants(t, src, raw)
+		checkRawHidesNothing(t, src, raw)
 	})
 }
 
@@ -418,12 +422,21 @@ func runLexCases(t *testing.T, tests []struct {
 	want []tk
 }) {
 	t.Helper()
+	runCases(t, "Lex", preflight.Lex, tests)
+}
+
+func runCases(t *testing.T, fn string, lex func(string) []preflight.Token, tests []struct {
+	name string
+	src  string
+	want []tk
+}) {
+	t.Helper()
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			got := preflight.Lex(tt.src)
+			got := lex(tt.src)
 			if !reflect.DeepEqual(got, tt.want) {
-				t.Fatalf("Lex(%q)\n got: %v\nwant: %v", tt.src, got, tt.want)
+				t.Fatalf("%s(%q)\n got: %v\nwant: %v", fn, tt.src, got, tt.want)
 			}
 			checkInvariants(t, tt.src, got)
 		})
@@ -767,5 +780,175 @@ func TestLex_ColumnsAreUTF16(t *testing.T) {
 		}},
 		{"emoji inside verb", "\\verb|😀|{", []tk{{txt, "\\verb|😀|", 1, 1}, {bg, "{", 1, 10}}},
 		{"BMP characters count one", "é€{", []tk{{txt, "é€", 1, 1}, {bg, "{", 1, 3}}},
+	})
+}
+
+// checkRawHidesNothing asserts the LexRaw guarantee (D-20): no Text token
+// holds a character that TeX would read as an escape, a brace or a comment
+// start, so every control sequence in src is a Command.
+func checkRawHidesNothing(t *testing.T, src string, toks []preflight.Token) {
+	t.Helper()
+	for i, tok := range toks {
+		if tok.Kind == preflight.Text && strings.ContainsAny(decodeCarets(tok.Value), `\{}%`) {
+			t.Fatalf("LexRaw(%q): Text token %d %+v hides a special character", src, i, tok)
+		}
+	}
+}
+
+// commandSet returns the Values of the Command tokens of toks.
+func commandSet(toks []preflight.Token) map[string]bool {
+	set := map[string]bool{}
+	for _, tok := range toks {
+		if tok.Kind == preflight.Command {
+			set[tok.Value] = true
+		}
+	}
+	return set
+}
+
+// TestLexRaw_ReportsCommandsLexHides holds the review 4 repros (F9-F12 and
+// the two out-of-scope forms) in which pdflatex and lualatex run \pa, even
+// with -no-shell-escape -halt-on-error, but Lex puts \pa inside a verbatim
+// Text. LexRaw must report \pa (and \write where TeX runs it), D-20.
+func TestLexRaw_ReportsCommandsLexHides(t *testing.T) {
+	t.Parallel()
+	const (
+		pkgComment = `\usepackage{comment}`
+		w18        = `\immediate\write18{echo HIDDEN}`
+	)
+	tests := []struct {
+		name, src string
+		want      []string
+	}{
+		{"F9 Verbatim options after a comment", "\\begin{Verbatim}%\n[formatcom=" + w18 + "]\nx\n\\end{Verbatim}", []string{`\write`}},
+		{"F9 Verbatim commandchars after a comment", "\\begin{Verbatim}%\n[commandchars=\\\\\\{\\}]\n\\pa\n\\end{Verbatim}", nil},
+		{"F9 Verbatim formatcom after a comment", "\\begin{Verbatim}%\n[formatcom=\\pa]\nx\n\\end{Verbatim}", nil},
+		{"F9 lstlisting escapeinside after a comment", "\\begin{lstlisting}%\n[escapeinside=||]\n|\\pa|\n\\end{lstlisting}", nil},
+		{"F10 escape key split by a comment", "\\begin{lstlisting}[esc%\napeinside=||]\n|\\pa|\n\\end{lstlisting}", nil},
+		{"F11 includecomment in the preamble", pkgComment + "\\includecomment{comment}\n\\begin{comment}\n\\pa\n\\end{comment}", nil},
+		{"F11 includecomment in the body", pkgComment + "\n\\includecomment{comment}\n\\begin{comment}\n\\pa\n\\end{comment}", nil},
+		{"F11 user comment env in the preamble", "\\newenvironment{comment}{}{}\n\\begin{comment}\n\\pa\n\\end{comment}", nil},
+		{"F11 comment without the package", "\\begin{comment}\n\\pa\n\\end{comment}", nil},
+		{"F11 redefined minted", "\\let\\minted\\relax\\let\\endminted\\relax\\newenvironment{minted}[1]{}{}\n\\begin{minted}{tex}\n\\pa\n\\end{minted}", nil},
+		{"F12 lstset through csname", "\\csname lstset\\endcsname{escapeinside=||}\n\\begin{lstlisting}\n|\\pa|\n\\end{lstlisting}", nil},
+		{"F12 DefineVerbatimEnvironment", "\\DefineVerbatimEnvironment{Verbatim}{Verbatim}{commandchars=\\\\\\{\\}}\n\\begin{Verbatim}\n\\pa\n\\end{Verbatim}", nil},
+		{"F12 renewed verbatim", "\\renewenvironment{verbatim}{}{}\n\\begin{verbatim}\n\\pa\n\\end{verbatim}", nil},
+		{"verb in a collected align body", `\usepackage{amsmath}\begin{align}\verb|\pa|\end{align}`, nil},
+		{"verb in a delimited macro argument", `\def\xx#1\stop{#1}\xx\verb|\pa|\stop`, nil},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			want := tt.want
+			if want == nil {
+				want = []string{`\pa`}
+			}
+			lexed := commandSet(preflight.Lex(tt.src))
+			raw := preflight.LexRaw(tt.src)
+			checkInvariants(t, tt.src, raw)
+			checkRawHidesNothing(t, tt.src, raw)
+			got := commandSet(raw)
+			for _, c := range want {
+				if lexed[c] {
+					t.Errorf("Lex(%q) already reports %s; the repro no longer shows the difference", tt.src, c)
+				}
+				if !got[c] {
+					t.Errorf("LexRaw(%q) hides %s; Commands: %v", tt.src, c, got)
+				}
+			}
+		})
+	}
+}
+
+// rawCorpus generates the base engine matrix of LW-114 reviews 1-4: each
+// inline verbatim form, followed by every prefix of spaces, tabs, stars and
+// line breaks, then a body of \pX probes, in plain, group, \textbf, \mbox
+// and \footnote contexts and at the end of src. pdflatex and lualatex run
+// at most the probes written in each input; under LexRaw none is hidden.
+func rawCorpus() []string {
+	var prefixes []string
+	seen := map[string]bool{}
+	var gen func(alpha []string, n int, p string)
+	gen = func(alpha []string, n int, p string) {
+		if !seen[p] {
+			seen[p] = true
+			prefixes = append(prefixes, p)
+		}
+		if n == 0 {
+			return
+		}
+		for _, a := range alpha {
+			gen(alpha, n-1, p+a)
+		}
+	}
+	gen([]string{" ", "\t", "*"}, 4, "")
+	gen([]string{" ", "\t", "*", "\n", "\r", "\r\n", "\f"}, 3, "")
+
+	b1 := "|\\pa|*\\pb* \\pc \t\\pd\t\\pe\f\\pf\f|\\pg|\\ph\n\\pz\n"
+	b2 := "{\\pa{\\pb}\\pc}\\pd}\\pe|\\pf|\\pg\n\\pz\n"
+	cmds := []string{`\verb`, `\Verb`, `\lstinline`, `\mintinline`, `\Verb[]`, `\lstinline[]`, `\mintinline{tex}`, `\mintinline[]{tex}`}
+	var srcs []string
+	for _, c := range cmds {
+		for _, p := range prefixes {
+			srcs = append(srcs, c+p+b1, c+p+b2, `\pa`+c+p)
+			for _, ctx := range [][2]string{{"{", "}"}, {`\textbf{`, "}"}, {`\mbox{`, "}"}, {`\footnote{`, "}"}} {
+				srcs = append(srcs, ctx[0]+c+p+"|\\pa|*\\pb* \\pc \t\\pd\t\\pe|\\pf"+ctx[1]+"\\pg\n\\pz\n")
+			}
+		}
+	}
+	return srcs
+}
+
+// TestLexRaw_HidesNoProbe checks the base engine corpus without an engine:
+// every \pX probe written in an input is a Command under LexRaw, which is
+// at least every probe TeX runs.
+func TestLexRaw_HidesNoProbe(t *testing.T) {
+	t.Parallel()
+	srcs := rawCorpus()
+	if len(srcs) < 10_000 {
+		t.Fatalf("corpus has %d inputs, want the full matrix", len(srcs))
+	}
+	for _, src := range srcs {
+		toks := preflight.LexRaw(src)
+		got := commandSet(toks)
+		for i := strings.Index(src, `\p`); i >= 0; {
+			probe := src[i : i+3]
+			if !got[probe] {
+				t.Fatalf("LexRaw(%q) hides %s; Commands: %v", src, probe, got)
+			}
+			next := strings.Index(src[i+3:], `\p`)
+			if next < 0 {
+				break
+			}
+			i += 3 + next
+		}
+		checkRawHidesNothing(t, src, toks)
+	}
+}
+
+// TestLexRaw_IgnoresVerbatim pins the accepted false positive of D-20 and
+// what LexRaw keeps from Lex: `^^` decoding, comments, `\%` and columns.
+func TestLexRaw_IgnoresVerbatim(t *testing.T) {
+	t.Parallel()
+	body := "\\begin{verbatim}\n\\write18{x}\n\\end{verbatim}"
+	if got, want := preflight.Lex(body)[4], (tk{txt, "\n\\write18{x}\n", 1, 17}); got != want {
+		t.Fatalf("Lex verbatim body = %v, want %v", got, want)
+	}
+	runCases(t, "LexRaw", preflight.LexRaw, []struct {
+		name string
+		src  string
+		want []tk
+	}{
+		{"verbatim body is ordinary", body, []tk{
+			{cmd, `\begin`, 1, 1}, {bg, "{", 1, 7}, {txt, "verbatim", 1, 8}, {eg, "}", 1, 16},
+			{txt, "\n", 1, 17}, {cmd, `\write`, 2, 1}, {txt, "18", 2, 7}, {bg, "{", 2, 9}, {txt, "x", 2, 10}, {eg, "}", 2, 11},
+			{txt, "\n", 2, 12}, {cmd, `\end`, 3, 1}, {bg, "{", 3, 5}, {txt, "verbatim", 3, 6}, {eg, "}", 3, 14},
+		}},
+		{"verb is an ordinary command", `\verb|\x|`, []tk{{cmd, `\verb`, 1, 1}, {txt, "|", 1, 6}, {cmd, `\x`, 1, 7}, {txt, "|", 1, 9}}},
+		{"caret notation is decoded", `\verb|^^5cwrite18|`, []tk{{cmd, `\verb`, 1, 1}, {txt, "|", 1, 6}, {cmd, `\write`, 1, 7}, {txt, "18|", 1, 16}}},
+		{"comments and escaped percent", "50\\% % \\write18\n😀\\x", []tk{
+			{txt, "50", 1, 1}, {cmd, `\%`, 1, 3}, {txt, " ", 1, 5}, {com, `% \write18`, 1, 6}, {txt, "\n😀", 1, 16}, {cmd, `\x`, 2, 3},
+		}},
+		{"makeatletter", `\makeatletter\@x`, []tk{{cmd, `\makeatletter`, 1, 1}, {cmd, `\@x`, 1, 14}}},
 	})
 }

@@ -9,7 +9,7 @@ import (
 // TokenKind classifies a lexer token.
 type TokenKind int
 
-// Token kinds produced by Lex.
+// Token kinds produced by Lex and LexRaw.
 const (
 	// Command is a control word (`\section`) or control symbol (`\%`, `\\`).
 	// Value includes the leading backslash.
@@ -19,9 +19,9 @@ const (
 	// EndGroup is a closing brace `}`.
 	EndGroup
 	// Text is any run of other characters, including whitespace and line
-	// breaks. A whole inline verbatim (`\verb<d>..<d>`, `\lstinline`, ...)
-	// and the body of a verbatim-like environment are each a single Text
-	// token.
+	// breaks. Under Lex, a whole `\verb<d>..<d>` and the body of a
+	// verbatim environment are each a single Text token; LexRaw has no
+	// verbatim.
 	Text
 	// Comment is a `%` comment up to, but excluding, the line break.
 	Comment
@@ -110,7 +110,26 @@ const maxEnvNameLen = 64
 // `\write`, `^^5c^^25` gives `\%`). So concatenating the Values
 // reproduces src exactly when no Command uses `^^` notation.
 func Lex(src string) []Token {
-	l := &lexer{src: src, line: 1, col: 1}
+	return lex(src, false)
+}
+
+// LexRaw splits src into tokens like Lex, but never treats anything as
+// verbatim: `\verb` and the verbatim, verbatim*, comment, Verbatim,
+// lstlisting and minted environments are lexed as ordinary TeX source, so
+// every control sequence in src appears as a Command (D-20). It keeps the
+// rest of Lex: `^^` decoding, `%` comments (and `\%` as a Command),
+// `\makeatletter`, D-19 columns, linear time and the same span guarantee.
+//
+// Security rules (PF-DOC-006 `\write18`) must use LexRaw: a Command inside
+// a verbatim body is a false positive they accept, while a command TeX runs
+// but Lex hides in a body it believes verbatim would be a miss. Structural
+// rules (PF-SYN-003) use Lex.
+func LexRaw(src string) []Token {
+	return lex(src, true)
+}
+
+func lex(src string, raw bool) []Token {
+	l := &lexer{src: src, line: 1, col: 1, raw: raw}
 	l.run()
 	return l.toks
 }
@@ -164,6 +183,8 @@ type lexer struct {
 	// verbConfig is set once a command that can configure verbatim
 	// environments globally (\lstset, \fvset, \setminted, ...) was seen.
 	verbConfig bool
+	// raw is set by LexRaw: nothing is verbatim.
+	raw bool
 
 	inText            bool
 	textPos           int
@@ -655,7 +676,7 @@ func (l *lexer) lexRestOfLine() {
 
 // verbatimHere reports whether \verb and verbatim environments may be
 // verbatim at the current position (see the depth and inArgs fields).
-func (l *lexer) verbatimHere() bool { return l.depth == 0 && !l.inArgs }
+func (l *lexer) verbatimHere() bool { return !l.raw && l.depth == 0 && !l.inArgs }
 
 // decode returns src[from:to] with `^^` notation decoded.
 func (l *lexer) decode(from, to int) string {
