@@ -17,12 +17,12 @@ PF-ORD-002 warning|error CustomTeX:hyperref loaded before geometry,setspace,titl
 PF-SYN-003 error CustomTeX:{} balance,\begin/\end pairs;ignore % comments+verbatim(uses Lex)
 PF-AST-004 error Project/CustomTeX:files in bookImage,\includegraphics,\input,\include,\addbibresource exist AND inside project dir
 PF-REF-005 error|warning Composition+TeX:anchorId/\label unique in composition;every crossRef/\ref/\pageref target exists in compiled scope
-PF-DOC-006 error CustomTeX:no \begin{document}/\end{document} in injectable preamble;no \write18(uses LexRaw:nothing hidden,false positives inside verbatim accepted)(D-20)
+PF-DOC-006 error CustomTeX:no \begin{document}/\end{document} in injectable preamble;no \write18(uses LexRaw:nothing hidden,false positives inside verbatim and % comments accepted)(D-20);catcode/indirection(\catcode,\csname..\endcsname,\scantokens,\directlua,\luaexec,\let/\def aliases of \write,\immediate,\openout)=>warning(D-20)
 PF-LNK-007 error AST:externalLink.url scheme must be https|http|mailto(case-insens,after trim);run:(PDF /Launch),file:,javascript:,data:,other schemes,scheme-less/relative(/GoToR)=>error naming node+block;URL with >1 "#"=>warning(tail lost)(D-17)
 ```go
 type DiagnosticSeverity string // "error"|"warning"|"hint"
 // Line 1-based; Column 1-based in UTF-16 code units (D-19)
-// preflight lexer: Lex(src) []Token treats verbatim envs as opaque (structural rules);LexRaw(src) []Token never treats anything as verbatim,only ^^ decoding+% comments (security rules) (D-20)
+// preflight lexer: Lex(src) []Token treats verbatim envs as opaque (structural rules);LexRaw(src) []Token hides nothing:no verbatim,% is a 1-char token not a comment,@ never a letter;keeps ^^ decoding (security rules) (D-20)
 type PreFlightDiagnostic struct{RuleCode string `json:"ruleCode"`;Severity DiagnosticSeverity `json:"severity"`;FilePath string `json:"filePath"`;Line int `json:"line,omitempty"`;Column int `json:"column,omitempty"`;Message string `json:"message"`;Suggestion string `json:"suggestion,omitempty"`}
 ```
 BLOCK_POLICY:any error=>stop THAT profile before TeX;other profiles in batch continue

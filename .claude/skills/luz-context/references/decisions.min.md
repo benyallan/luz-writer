@@ -18,7 +18,7 @@ D-14 APPLIED:plugin frontend assets served via Wails AssetServer handler path /p
 D-17 APPLIED(architect 2026-12-06):preflight rule PF-LNK-007 restricts externalLink schemes to https/http/mailto
 D-18 APPLIED(architect 2026-12-06):author text prints exactly as typed;EscapeTeX neutralises TeX ligatures and babel shorthands ("=>\textquotedbl{},'=>\textquotesingle{},`=>\textasciigrave{},<<,>>,,,,--,!`,?` broken with {});typographic quotes/dashes come from the editor as Unicode
 D-19 APPLIED(architect 2026-12-06):PreFlightDiagnostic.line is 1-based;column is 1-based in UTF-16 code units (matches JS strings/editor);Go lexer computes it, frontend uses it as-is
-D-20 APPLIED(architect 2026-12-07):preflight lexer has two modes;Lex keeps verbatim handling for structural rules(PF-SYN-003);LexRaw never hides text(no verbatim,keeps ^^ decoding,% comments,D-19 columns) and is the only input of security rules(PF-DOC-006 \write18);false positives inside verbatim are accepted,misses are not
+D-20 APPLIED(architect 2026-12-07,amended 2026-12-07):preflight lexer has two modes;Lex keeps verbatim handling and % comments for structural rules(PF-SYN-003);LexRaw hides nothing(no verbatim,% emitted as a 1-char token and the rest of the line lexed normally,@ never a letter;keeps ^^ decoding,D-19 columns) and is the only input of security rules(PF-DOC-006 \write18);false positives inside verbatim and % comments are accepted,misses are not;catcode changes and control-sequence indirection,which no lexer can follow,are reported by PF-DOC-006 as warning
 D-16 APPLIED:ADR-0001 Accepted:license token=PASETO v4.public;PDF pageCount=own parser;TipTap v2.27.3
 D-15 APPLIED:card IDs LW-NNN;branch card/LW-NNN-<slug>;Conventional Commits "feat(<module>): ... [LW-NNN]"
 
