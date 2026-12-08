@@ -113,6 +113,11 @@ func inlineCases() []inlineCase {
 		}},
 		{name: "hardbreak", nodes: []ast.Node{txt("line one", bold), hardBreak(), txt("line two", bold)}},
 		{name: "hardbreak-bracket", nodes: []ast.Node{txt("a"), hardBreak(), txt("[b]"), hardBreak(), txt("*c")}},
+		{name: "hardbreak-at-start", nodes: []ast.Node{hardBreak(), txt("after")}},
+		{name: "hardbreak-after-anchor", nodes: []ast.Node{anchorNode("a0"), hardBreak(), txt("after")}},
+		{name: "hardbreak-double", nodes: []ast.Node{txt("a"), hardBreak(), hardBreak(), txt("b")}},
+		{name: "heading-hardbreak", heading: true, nodes: []ast.Node{txt("Part one"), hardBreak(), txt("[the beginning]")}},
+		{name: "heading-hardbreak-at-start", heading: true, nodes: []ast.Node{hardBreak(), txt("Title")}},
 		{name: "annotation-anchor", nodes: []ast.Node{txt("before ", italic), anchorNode("a1"), txt("after", italic)}},
 		{name: "heading-link", heading: true, nodes: []ast.Node{txt("Chapter on "), txt("the_web", link("https://example.com/x"))}},
 		{name: "heading-crossref", heading: true, nodes: []ast.Node{
@@ -354,9 +359,38 @@ func TestEmitInline_Hook(t *testing.T) {
 		t.Error("hook features must be recorded")
 	}
 
-	failing := Emitter{inlineHook: func(ast.Node) (string, FeatureSet, error) { return "", nil, ErrUnsupportedNode }}
-	if err := failing.EmitInline([]ast.Node{{Type: ast.NodeFootnote}}); !errors.Is(err, ErrUnsupportedNode) {
-		t.Errorf("hook error not returned: %v", err)
+	hookErr := errors.New("footnote body invalid")
+	failing := Emitter{inlineHook: func(ast.Node) (string, FeatureSet, error) { return "", nil, hookErr }}
+	err := failing.EmitInline([]ast.Node{txt("a"), {Type: ast.NodeFootnote}})
+	var ie *InlineError
+	if !errors.Is(err, hookErr) || !errors.As(err, &ie) || ie.Index != 1 || ie.NodeType != ast.NodeFootnote {
+		t.Errorf("hook error must be wrapped in *InlineError at index 1: %#v", err)
+	}
+
+	falseFS := Emitter{inlineHook: func(ast.Node) (string, FeatureSet, error) {
+		return `\footnote{x}`, FeatureSet{FeatureXcolor: false, FeatureUlem: true}, nil
+	}}
+	if err := falseFS.EmitInline([]ast.Node{{Type: ast.NodeFootnote}}); err != nil {
+		t.Fatal(err)
+	}
+	if fs := falseFS.Features(); len(fs) != 1 || !fs[FeatureUlem] {
+		t.Errorf("only true hook features may be merged, got %v", fs)
+	}
+
+	// A margin note from an anchor is not visible text: a following break still needs \leavevmode.
+	marginFirst := Emitter{inlineHook: func(ast.Node) (string, FeatureSet, error) { return `\marginnote{m}`, nil, nil }}
+	if err := marginFirst.EmitInline([]ast.Node{anchorNode("m"), hardBreak(), txt("x")}); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := marginFirst.String(), `\marginnote{m}\leavevmode\\x`; got != want {
+		t.Errorf("got %q want %q", got, want)
+	}
+	footFirst := Emitter{inlineHook: func(ast.Node) (string, FeatureSet, error) { return `\footnote{f}`, nil, nil }}
+	if err := footFirst.EmitInline([]ast.Node{{Type: ast.NodeFootnote}, hardBreak(), txt("x")}); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := footFirst.String(), `\footnote{f}\\x`; got != want {
+		t.Errorf("got %q want %q", got, want)
 	}
 }
 

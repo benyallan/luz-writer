@@ -52,7 +52,8 @@ var (
 )
 
 // InlineError reports which inline node (and mark, if any) could not be
-// emitted. It unwraps to ErrUnsupportedNode or ErrInvalidMark.
+// emitted. It unwraps to ErrUnsupportedNode, ErrInvalidMark or, for a node
+// handed to the inline hook, the error that hook returned.
 type InlineError struct {
 	Index    int    // index of the node in the slice given to the emitter
 	NodeType string // type of that node
@@ -125,8 +126,9 @@ func (e *Emitter) Features() FeatureSet {
 //   - A semanticSpan anchorId is emitted once, at the start of the span; the
 //     same anchorId on adjacent sibling nodes is one span (as in ast.Validate).
 //   - hardBreak becomes \\ (\\{} when the next output starts with [ or *, so
-//     the text is not read as an argument of \\); it closes every open
-//     wrapper.
+//     the text is not read as an argument of \\; \leavevmode\\ when nothing
+//     visible precedes it, since \\ needs a line to end); it closes every
+//     open wrapper.
 //   - annotationAnchor emits nothing (D-31) unless the LW-027 hook does.
 //
 // On error nothing is appended and no feature is recorded.
@@ -137,6 +139,10 @@ func (e *Emitter) EmitInline(nodes []ast.Node) error {
 // EmitHeadingInline is EmitInline for the content of a heading or sectioning
 // command. Every externalLink and crossRef is wrapped in
 // \texorpdfstring{<tex>}{<plain text>} so PDF bookmarks get plain text.
+// A hardBreak becomes \texorpdfstring{\\}{ }. For the numeric crossRef
+// modes (page-number, section-number) and target-title the bookmark branch is
+// the author's placeholder text of the reference, since the generated number
+// or title is not known when the PDF string is written.
 // Running heads still typeset the TeX branch; the block emitter (LW-025)
 // should pass PlainText of the same nodes as the optional short title
 // (\section[short]{…}) when the content holds links.
@@ -213,11 +219,21 @@ type run struct {
 func (e *Emitter) inlineTeX(nodes []ast.Node, heading bool) (string, FeatureSet, error) {
 	r := renderer{heading: heading, fs: FeatureSet{}}
 	var pieces []string
+	var bareBreak []bool // pieces[i] is a bare \\ that the [ / * guard applies to
 	var seg []run
+	// inLine is true once something visible has been emitted, so a \\ has a
+	// line to end. Text and footnote markers are visible; an annotationAnchor
+	// (even one whose hook emits a margin note) is not.
+	inLine := false
+	add := func(p string, bare bool) {
+		pieces = append(pieces, p)
+		bareBreak = append(bareBreak, bare)
+	}
 	flush := func() {
 		if len(seg) > 0 {
-			pieces = append(pieces, r.group(seg, 0))
+			add(r.group(seg, 0), false)
 			seg = nil
+			inLine = true
 		}
 	}
 	prevAnchor := ""
@@ -238,7 +254,19 @@ func (e *Emitter) inlineTeX(nodes []ast.Node, heading bool) (string, FeatureSet,
 			seg = append(seg, run{keys: keys, tex: EscapeTeX(n.Text), anchorStart: start})
 		case ast.NodeHardBreak:
 			flush()
-			pieces = append(pieces, `\\`)
+			br := `\\`
+			if !inLine {
+				// Nothing visible precedes the break: \\ alone would fail with
+				// "There's no line here to end".
+				br = `\leavevmode\\`
+			}
+			inLine = true
+			if r.heading {
+				// Bookmarks get a space instead of the line break.
+				add(`\texorpdfstring{`+br+`}{ }`, false)
+			} else {
+				add(br, true)
+			}
 		case ast.NodeFootnote, ast.NodeAnnotationAnchor:
 			if e.inlineHook == nil {
 				if n.Type == ast.NodeAnnotationAnchor {
@@ -248,14 +276,21 @@ func (e *Emitter) inlineTeX(nodes []ast.Node, heading bool) (string, FeatureSet,
 			}
 			tex, fs, err := e.inlineHook(n)
 			if err != nil {
-				return "", nil, err
+				return "", nil, &InlineError{Index: i, NodeType: n.Type, Detail: "inline hook failed", Err: err}
 			}
 			if tex == "" && n.Type == ast.NodeAnnotationAnchor {
 				continue
 			}
 			flush()
-			pieces = append(pieces, tex)
-			maps.Copy(r.fs, fs)
+			add(tex, false)
+			if n.Type == ast.NodeFootnote {
+				inLine = true
+			}
+			for k, v := range fs {
+				if v {
+					r.fs[k] = true
+				}
+			}
 		default:
 			return "", nil, &InlineError{Index: i, NodeType: n.Type, Detail: "not an inline node", Err: ErrUnsupportedNode}
 		}
@@ -265,7 +300,7 @@ func (e *Emitter) inlineTeX(nodes []ast.Node, heading bool) (string, FeatureSet,
 	var b strings.Builder
 	for i, p := range pieces {
 		b.WriteString(p)
-		if p == `\\` && i+1 < len(pieces) {
+		if bareBreak[i] && i+1 < len(pieces) {
 			next := strings.TrimLeft(pieces[i+1], " ")
 			if strings.HasPrefix(next, "[") || strings.HasPrefix(next, "*") {
 				b.WriteString("{}")
@@ -457,6 +492,10 @@ func (r *renderer) crossRef(runs []run, key string) string {
 			}
 		}
 	}
+	// In heading content the bookmark branch is the author's text of the
+	// stretch. For target-title, page-number and section-number that text
+	// is only a placeholder (the real title or number exists after the TeX
+	// run), so the PDF bookmark shows the placeholder.
 	return r.pdfString(tex, runs)
 }
 
