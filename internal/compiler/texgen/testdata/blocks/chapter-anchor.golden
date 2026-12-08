@@ -1,0 +1,5 @@
+% features: hyperref
+\chapter{The Title}\label{cap-01}
+
+See chapter \ref{cap-01}.
+

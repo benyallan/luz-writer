@@ -1,0 +1,9 @@
+% features: none
+\begin{quote}
+Outer.
+
+\begin{quote}
+Inner.
+\end{quote}
+\end{quote}
+

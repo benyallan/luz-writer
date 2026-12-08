@@ -1,0 +1,3 @@
+% features: hyperref
+\chapter[Visit the site now]{Visit \texorpdfstring{\href{https://example.com/a_b}{the site}}{the site} now}
+

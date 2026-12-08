@@ -1,0 +1,3 @@
+% features: hyperref,xcolor
+\chapter*{\texorpdfstring{\textcolor[HTML]{00FF00}{The Title}}{The Title}}
+

@@ -1,0 +1,5 @@
+% features: xcolor
+\begingroup\color[HTML]{123456}
+Tinted.
+\par\endgroup
+

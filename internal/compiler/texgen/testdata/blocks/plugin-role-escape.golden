@@ -1,0 +1,5 @@
+% features: none
+\begin{luzblock}{my\_role}
+Escaped role.
+\end{luzblock}
+

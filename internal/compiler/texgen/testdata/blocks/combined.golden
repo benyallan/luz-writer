@@ -1,0 +1,7 @@
+% features: hyperref,xcolor
+\begin{center}
+\begin{luzepigraph}
+\phantomsection\label{ep-all}\addcontentsline{toc}{section}{Opening}\textcolor[HTML]{336699}{All attrs \textbf{at once}}
+\end{luzepigraph}
+\end{center}
+

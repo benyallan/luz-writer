@@ -1,0 +1,3 @@
+% features: hyperref
+\chapter[Line one line two]{Line one\texorpdfstring{\\{}}{ }line two}
+

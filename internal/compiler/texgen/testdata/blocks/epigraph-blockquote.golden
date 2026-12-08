@@ -1,0 +1,9 @@
+% features: none
+\begin{luzepigraph}
+Quoted epigraph.
+
+\begin{flushright}
+— Author
+\end{flushright}
+\end{luzepigraph}
+

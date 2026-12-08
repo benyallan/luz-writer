@@ -1,0 +1,5 @@
+% features: hyperref
+\chapter{First}\label{cap-1}
+
+\section[Back to chapter one]{Back to \texorpdfstring{\hyperref[cap-1]{chapter one}}{chapter one}}
+
