@@ -1,0 +1,543 @@
+package workspace
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"reflect"
+	"runtime"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/benyallan/luz-writer/internal/compiler/ast"
+	"github.com/benyallan/luz-writer/internal/domain/workspace"
+	"github.com/benyallan/luz-writer/internal/platform/fsutil"
+)
+
+const (
+	dsNodeA = "01JD000000000000000000DS0A"
+	dsNodeB = "01JD000000000000000000DS0B"
+)
+
+func newTestDocStore(t *testing.T, roles ast.RoleCatalog) (*DocStore, *NodeLockRegistry, string) {
+	t.Helper()
+	root := t.TempDir()
+	locks := NewNodeLockRegistry()
+	return NewDocStore(root, locks, roles), locks, root
+}
+
+func dsNodeFile(root, id string) string {
+	return filepath.Join(root, "nodes", id+".ast.json")
+}
+
+// docWithText returns a valid document for id with one paragraph holding text.
+func docWithText(id, text string) ast.NodeDocument {
+	doc := ast.NewEmptyDocument(id)
+	doc.Doc.Content = []ast.Node{{
+		Type:    ast.NodeParagraph,
+		Content: []ast.Node{{Type: ast.NodeText, Text: text}},
+	}}
+	return doc
+}
+
+func readFile(t *testing.T, path string) []byte {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read %s: %v", path, err)
+	}
+	return data
+}
+
+func TestDocStore_CreateThenLoadReturnsEmptyDocument(t *testing.T) {
+	t.Parallel()
+	s, _, root := newTestDocStore(t, nil)
+
+	if err := s.Create(dsNodeA); err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	if _, err := os.Stat(dsNodeFile(root, dsNodeA)); err != nil {
+		t.Fatalf("node file not at nodes/<id>.ast.json: %v", err)
+	}
+	got, err := s.Load(dsNodeA)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if want := ast.NewEmptyDocument(dsNodeA); !reflect.DeepEqual(got, want) {
+		t.Fatalf("Load after Create = %+v, want %+v", got, want)
+	}
+	if r := s.Revision(dsNodeA); r != 0 {
+		t.Fatalf("Revision after Create = %d, want 0", r)
+	}
+}
+
+func TestDocStore_CreateRefusesExistingFile(t *testing.T) {
+	t.Parallel()
+	s, _, root := newTestDocStore(t, nil)
+
+	if _, err := s.Save(docWithText(dsNodeA, "keep me")); err != nil {
+		t.Fatalf("Save: %v", err)
+	}
+	before := readFile(t, dsNodeFile(root, dsNodeA))
+
+	err := s.Create(dsNodeA)
+	if !errors.Is(err, ErrNodeFileExists) || !errors.Is(err, fs.ErrExist) {
+		t.Fatalf("Create on existing file: err = %v, want ErrNodeFileExists", err)
+	}
+	if after := readFile(t, dsNodeFile(root, dsNodeA)); !bytes.Equal(before, after) {
+		t.Fatal("Create overwrote an existing document")
+	}
+}
+
+func TestDocStore_SaveLoadRoundTripAndRevisions(t *testing.T) {
+	t.Parallel()
+	s, _, root := newTestDocStore(t, nil)
+
+	doc := docWithText(dsNodeA, `100% <sure> & "quoted"`)
+	doc.PluginData = workspace.PluginDataMap{"com.example.unknown": {"n": json.Number("12345678901234567890"), "keep": []any{json.Number("1"), "two"}}}
+	doc.Doc.Content[0].Attrs = map[string]any{
+		"role":       "chapter",
+		"pluginData": map[string]any{"org.example.p": map[string]any{"x": json.Number("9007199254740993")}},
+	}
+
+	for want := uint64(1); want <= 3; want++ {
+		rev, err := s.Save(doc)
+		if err != nil {
+			t.Fatalf("Save #%d: %v", want, err)
+		}
+		if rev != want {
+			t.Fatalf("Save #%d returned revision %d", want, rev)
+		}
+		if got := s.Revision(dsNodeA); got != want {
+			t.Fatalf("Revision after save #%d = %d", want, got)
+		}
+	}
+	if got := s.Revision(dsNodeB); got != 0 {
+		t.Fatalf("Revision of an untouched node = %d, want 0", got)
+	}
+
+	got, err := s.Load(dsNodeA)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	wantJSON, _ := json.Marshal(doc)
+	gotJSON, _ := json.Marshal(got)
+	if !bytes.Equal(gotJSON, wantJSON) {
+		t.Fatalf("round trip changed the document\n got: %s\nwant: %s", gotJSON, wantJSON)
+	}
+
+	// A second save of the loaded document is byte-identical on disk (determinism).
+	first := readFile(t, dsNodeFile(root, dsNodeA))
+	if _, err := s.Save(got); err != nil {
+		t.Fatalf("re-Save: %v", err)
+	}
+	if second := readFile(t, dsNodeFile(root, dsNodeA)); !bytes.Equal(first, second) {
+		t.Fatalf("re-saving a loaded document changed the file\nfirst:  %s\nsecond: %s", first, second)
+	}
+}
+
+func TestDocStore_SaveRejectsInvalidDocumentAndLeavesFileUntouched(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name   string
+		mutate func(*ast.NodeDocument)
+	}{
+		{"unknown node type", func(d *ast.NodeDocument) { d.Doc.Content = append(d.Doc.Content, ast.Node{Type: "script"}) }},
+		{"unknown block role", func(d *ast.NodeDocument) {
+			d.Doc.Content[0].Attrs = map[string]any{"role": "org.example.unregistered"}
+		}},
+		{"root is not doc", func(d *ast.NodeDocument) { d.Doc.Type = ast.NodeParagraph }},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			s, _, root := newTestDocStore(t, nil)
+			if _, err := s.Save(docWithText(dsNodeA, "original")); err != nil {
+				t.Fatalf("Save valid: %v", err)
+			}
+			before := readFile(t, dsNodeFile(root, dsNodeA))
+
+			bad := docWithText(dsNodeA, "replacement")
+			tc.mutate(&bad)
+			rev, err := s.Save(bad)
+			if !errors.Is(err, ast.ErrValidationFailed) {
+				t.Fatalf("Save invalid: err = %v, want ErrValidationFailed", err)
+			}
+			if rev != 0 {
+				t.Fatalf("Save invalid returned revision %d, want 0", rev)
+			}
+			if after := readFile(t, dsNodeFile(root, dsNodeA)); !bytes.Equal(before, after) {
+				t.Fatal("invalid save modified the file")
+			}
+			if r := s.Revision(dsNodeA); r != 1 {
+				t.Fatalf("Revision after rejected save = %d, want 1", r)
+			}
+			assertNoTempFiles(t, root)
+		})
+	}
+}
+
+func TestDocStore_SaveUsesInjectedRoleCatalog(t *testing.T) {
+	t.Parallel()
+	doc := docWithText(dsNodeA, "x")
+	doc.Doc.Content[0].Attrs = map[string]any{"role": "org.example.scripture"}
+
+	core, _, _ := newTestDocStore(t, ast.CoreRoles{})
+	if _, err := core.Save(doc); !errors.Is(err, ast.ErrValidationFailed) {
+		t.Fatalf("core catalog accepted a plugin role: err = %v", err)
+	}
+	withPlugin, _, _ := newTestDocStore(t, extraRoles{block: "org.example.scripture"})
+	if _, err := withPlugin.Save(doc); err != nil {
+		t.Fatalf("catalog with plugin role rejected it: %v", err)
+	}
+}
+
+type extraRoles struct{ block string }
+
+func (r extraRoles) IsBlockRole(s string) bool { return s == r.block || ast.CoreRoles{}.IsBlockRole(s) }
+func (extraRoles) IsSpanRole(string) bool      { return false }
+
+func TestDocStore_RejectsInvalidNodeIDs(t *testing.T) {
+	t.Parallel()
+
+	badIDs := []string{
+		"",
+		"../evil",
+		"../../etc/passwd",
+		"/etc/passwd",
+		`..\evil`,
+		"nodes/01JD000000000000000000DS0A",
+		"01JD000000000000000000DS0A/../../x",
+		"01jd000000000000000000ds0a", // lowercase is not canonical
+		"01JD000000000000000000DS0",  // 25 chars
+		"01JD000000000000000000DS0AA",
+		"81JD000000000000000000DS0A", // overflows 128 bits
+		"01JD000000000000000000DS0I", // I is not Crockford
+	}
+	for _, id := range badIDs {
+		t.Run(fmt.Sprintf("%q", id), func(t *testing.T) {
+			t.Parallel()
+			s, _, root := newTestDocStore(t, nil)
+
+			check := func(op string, err error) {
+				t.Helper()
+				if !errors.Is(err, ErrInvalidNodeID) || !errors.Is(err, fsutil.ErrPathTraversal) {
+					t.Fatalf("%s(%q): err = %v, want ErrInvalidNodeID wrapping ErrPathTraversal", op, id, err)
+				}
+			}
+			_, err := s.Load(id)
+			check("Load", err)
+			_, err = s.Save(docWithText(id, "x"))
+			check("Save", err)
+			check("Create", s.Create(id))
+			check("Delete", s.Delete(id))
+
+			entries, err := os.ReadDir(root)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(entries) != 0 {
+				t.Fatalf("rejected id %q still wrote %d entries under root", id, len(entries))
+			}
+		})
+	}
+}
+
+func TestDocStore_SaveRefusesNodesSymlinkOutsideRoot(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("symlinks need privileges on Windows")
+	}
+	t.Parallel()
+	s, _, root := newTestDocStore(t, nil)
+	outside := t.TempDir()
+	if err := os.Symlink(outside, filepath.Join(root, "nodes")); err != nil {
+		t.Fatalf("symlink: %v", err)
+	}
+
+	if _, err := s.Save(docWithText(dsNodeA, "x")); !errors.Is(err, fsutil.ErrPathTraversal) {
+		t.Fatalf("Save through escaping symlink: err = %v, want ErrPathTraversal", err)
+	}
+	if err := s.Create(dsNodeA); !errors.Is(err, fsutil.ErrPathTraversal) {
+		t.Fatalf("Create through escaping symlink: err = %v, want ErrPathTraversal", err)
+	}
+	if entries, _ := os.ReadDir(outside); len(entries) != 0 {
+		t.Fatalf("wrote %d entries outside the project root", len(entries))
+	}
+}
+
+func TestDocStore_LoadRejectsMismatchingNodeID(t *testing.T) {
+	t.Parallel()
+	s, _, root := newTestDocStore(t, nil)
+
+	// The file of node A claims to be node B.
+	if err := os.MkdirAll(filepath.Join(root, "nodes"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := fsutil.WriteJSONAtomic(dsNodeFile(root, dsNodeA), docWithText(dsNodeB, "x")); err != nil {
+		t.Fatal(err)
+	}
+
+	_, err := s.Load(dsNodeA)
+	if !errors.Is(err, ErrNodeIDMismatch) || !errors.Is(err, ast.ErrValidationFailed) {
+		t.Fatalf("Load mismatching file: err = %v, want ErrNodeIDMismatch", err)
+	}
+}
+
+func TestDocStore_SaveWritesToFileNamedByDocNodeID(t *testing.T) {
+	t.Parallel()
+	s, _, root := newTestDocStore(t, nil)
+
+	if _, err := s.Save(docWithText(dsNodeB, "b")); err != nil {
+		t.Fatalf("Save: %v", err)
+	}
+	if _, err := os.Stat(dsNodeFile(root, dsNodeA)); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("node A file should not exist: %v", err)
+	}
+	got, err := s.Load(dsNodeB)
+	if err != nil || got.NodeID != dsNodeB {
+		t.Fatalf("Load(B) = %+v, %v", got, err)
+	}
+}
+
+func TestDocStore_LoadRejectsCorruptFile(t *testing.T) {
+	t.Parallel()
+	s, _, root := newTestDocStore(t, nil)
+	if err := os.MkdirAll(filepath.Join(root, "nodes"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(dsNodeFile(root, dsNodeA), []byte(`{"nodeId":`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Load(dsNodeA); err == nil {
+		t.Fatal("Load of a truncated file succeeded")
+	}
+}
+
+func TestDocStore_MissingFile(t *testing.T) {
+	t.Parallel()
+	s, locks, _ := newTestDocStore(t, nil)
+
+	_, err := s.Load(dsNodeA)
+	if !errors.Is(err, ErrNodeFileMissing) || !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("Load missing: err = %v, want ErrNodeFileMissing", err)
+	}
+	if err := s.Delete(dsNodeA); !errors.Is(err, ErrNodeFileMissing) {
+		t.Fatalf("Delete missing: err = %v, want ErrNodeFileMissing", err)
+	}
+	if n := locks.entryCount(); n != 0 {
+		t.Fatalf("lookups of an absent node left %d lock entries, want 0", n)
+	}
+}
+
+func TestDocStore_DeleteRemovesFileRevisionAndLockEntry(t *testing.T) {
+	t.Parallel()
+	s, locks, root := newTestDocStore(t, nil)
+
+	if _, err := s.Save(docWithText(dsNodeA, "a")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Save(docWithText(dsNodeB, "b")); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Delete(dsNodeA); err != nil {
+		t.Fatalf("Delete: %v", err)
+	}
+
+	if _, err := os.Stat(dsNodeFile(root, dsNodeA)); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("file still present after Delete: %v", err)
+	}
+	if _, err := s.Load(dsNodeA); !errors.Is(err, ErrNodeFileMissing) {
+		t.Fatalf("Load after Delete: err = %v, want ErrNodeFileMissing", err)
+	}
+	if r := s.Revision(dsNodeA); r != 0 {
+		t.Fatalf("Revision after Delete = %d, want 0", r)
+	}
+	if r := s.Revision(dsNodeB); r != 1 {
+		t.Fatalf("Delete of A changed B's revision to %d", r)
+	}
+	// A's entry is gone (Delete and the missing Load both Forget it); B's is idle but kept.
+	locks.Forget(dsNodeB)
+	if n := locks.entryCount(); n != 0 {
+		t.Fatalf("lock registry holds %d entries after Delete+Forget, want 0", n)
+	}
+}
+
+func TestDocStore_SaveWaitsForReadersOfSameNodeOnly(t *testing.T) {
+	t.Parallel()
+	s, locks, _ := newTestDocStore(t, nil)
+	if _, err := s.Save(docWithText(dsNodeB, "b")); err != nil {
+		t.Fatal(err)
+	}
+
+	// An exporter holds a read lock on A.
+	unlock := locks.RLock(dsNodeA)
+
+	done := make(chan error, 1)
+	go func() {
+		_, err := s.Save(docWithText(dsNodeA, "a"))
+		done <- err
+	}()
+
+	// A save of B and a load of B are not blocked by the read lock on A.
+	if _, err := s.Save(docWithText(dsNodeB, "b2")); err != nil {
+		t.Fatalf("Save(B) while A is read-locked: %v", err)
+	}
+	if _, err := s.Load(dsNodeB); err != nil {
+		t.Fatalf("Load(B) while A is read-locked: %v", err)
+	}
+
+	select {
+	case err := <-done:
+		t.Fatalf("Save(A) finished while A was read-locked (err=%v)", err)
+	case <-time.After(50 * time.Millisecond):
+	}
+	unlock()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("Save(A): %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("Save(A) did not finish after the read lock was released")
+	}
+}
+
+func TestDocStore_ConcurrentSavesOnSameNode(t *testing.T) {
+	t.Parallel()
+	s, _, root := newTestDocStore(t, nil)
+
+	const writers, perWriter = 8, 25
+	revs := make(chan uint64, writers*perWriter)
+	var wg sync.WaitGroup
+	for w := 0; w < writers; w++ {
+		wg.Add(1)
+		go func(w int) {
+			defer wg.Done()
+			for i := 0; i < perWriter; i++ {
+				rev, err := s.Save(docWithText(dsNodeA, fmt.Sprintf("w%d-%d", w, i)))
+				if err != nil {
+					t.Errorf("Save: %v", err)
+					return
+				}
+				revs <- rev
+			}
+		}(w)
+	}
+	wg.Wait()
+	close(revs)
+
+	seen := map[uint64]bool{}
+	for r := range revs {
+		if seen[r] {
+			t.Fatalf("revision %d returned twice", r)
+		}
+		seen[r] = true
+	}
+	const total = writers * perWriter
+	for r := uint64(1); r <= total; r++ {
+		if !seen[r] {
+			t.Fatalf("revision %d never returned", r)
+		}
+	}
+	if got := s.Revision(dsNodeA); got != total {
+		t.Fatalf("final revision = %d, want %d", got, total)
+	}
+	if _, err := s.Load(dsNodeA); err != nil {
+		t.Fatalf("Load after concurrent saves: %v", err)
+	}
+	assertNoTempFiles(t, root)
+}
+
+// TestDocStore_ConcurrentSavesAndLoadsOnTenNodes runs writers and readers on 10 nodes at once.
+// Every Load must decode a complete document of the right node: never a partial file.
+func TestDocStore_ConcurrentSavesAndLoadsOnTenNodes(t *testing.T) {
+	t.Parallel()
+	s, _, root := newTestDocStore(t, nil)
+
+	const nodes, writersPerNode, savesPerWriter, readersPerNode, loadsPerReader = 10, 3, 15, 3, 30
+	nodeIDs := make([]string, nodes)
+	for i := range nodeIDs {
+		nodeIDs[i] = fmt.Sprintf("01JD0000000000000000DS%04d", i)
+		if err := s.Create(nodeIDs[i]); err != nil {
+			t.Fatalf("Create %s: %v", nodeIDs[i], err)
+		}
+	}
+
+	var wg sync.WaitGroup
+	for _, id := range nodeIDs {
+		for w := 0; w < writersPerNode; w++ {
+			wg.Add(1)
+			go func(id string, w int) {
+				defer wg.Done()
+				for i := 0; i < savesPerWriter; i++ {
+					// Large enough that a torn write would be visible to readers.
+					text := strings.Repeat(fmt.Sprintf("%s-w%d-%d ", id, w, i), 200)
+					if _, err := s.Save(docWithText(id, text)); err != nil {
+						t.Errorf("Save %s: %v", id, err)
+						return
+					}
+				}
+			}(id, w)
+		}
+		for r := 0; r < readersPerNode; r++ {
+			wg.Add(1)
+			go func(id string) {
+				defer wg.Done()
+				for i := 0; i < loadsPerReader; i++ {
+					doc, err := s.Load(id)
+					if err != nil {
+						t.Errorf("Load %s: %v", id, err)
+						return
+					}
+					if doc.NodeID != id {
+						t.Errorf("Load %s returned node %s", id, doc.NodeID)
+						return
+					}
+					if err := ast.Validate(doc, nil); err != nil {
+						t.Errorf("Load %s returned an invalid document: %v", id, err)
+						return
+					}
+					_ = s.Revision(id)
+				}
+			}(id)
+		}
+	}
+	wg.Wait()
+
+	for _, id := range nodeIDs {
+		if got, want := s.Revision(id), uint64(writersPerNode*savesPerWriter); got != want {
+			t.Fatalf("revision of %s = %d, want %d", id, got, want)
+		}
+		doc, err := s.Load(id)
+		if err != nil {
+			t.Fatalf("final Load %s: %v", id, err)
+		}
+		if text := doc.Doc.Content[0].Content[0].Text; !strings.HasPrefix(text, id+"-w") {
+			t.Fatalf("final document of %s holds another node's text: %.40q", id, text)
+		}
+	}
+	assertNoTempFiles(t, root)
+}
+
+func assertNoTempFiles(t *testing.T, root string) {
+	t.Helper()
+	entries, err := os.ReadDir(filepath.Join(root, "nodes"))
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return
+		}
+		t.Fatal(err)
+	}
+	for _, e := range entries {
+		if strings.Contains(e.Name(), ".tmp.") {
+			t.Fatalf("leftover temp file %s", e.Name())
+		}
+	}
+}
