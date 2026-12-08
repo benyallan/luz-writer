@@ -1,0 +1,390 @@
+package plugins_test
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/benyallan/luz-writer/internal/compiler/ast"
+	"github.com/benyallan/luz-writer/internal/compiler/solver"
+	"github.com/benyallan/luz-writer/internal/domain/workspace"
+	"github.com/benyallan/luz-writer/internal/plugins"
+)
+
+func readFixture(t *testing.T, name string) []byte {
+	t.Helper()
+	b, err := os.ReadFile(filepath.Join("testdata", "manifests", name))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
+func parseValid(t *testing.T) plugins.PluginManifest {
+	t.Helper()
+	m, err := plugins.ParseManifest(readFixture(t, "valid.json"))
+	if err != nil {
+		t.Fatalf("valid.json: %v", err)
+	}
+	return m
+}
+
+func TestParseManifest_ValidFixtureRoundTripsByteStable(t *testing.T) {
+	t.Parallel()
+	raw := readFixture(t, "valid.json")
+	m, err := plugins.ParseManifest(raw)
+	if err != nil {
+		t.Fatalf("ParseManifest: %v", err)
+	}
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	enc.SetIndent("", "  ")
+	if err := enc.Encode(m); err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(buf.Bytes(), raw) {
+		t.Fatalf("round trip differs:\n got: %s\nwant: %s", buf.Bytes(), raw)
+	}
+	// A second pass is stable too.
+	m2, err := plugins.ParseManifest(buf.Bytes())
+	if err != nil {
+		t.Fatalf("re-parse: %v", err)
+	}
+	if m2.Contributes.ExportPresets[0].PluginData["com.example.cover-studio"]["spine"] != "auto" {
+		t.Fatalf("pluginData not preserved: %#v", m2.Contributes.ExportPresets[0].PluginData)
+	}
+	if m.Pricing.OfflineGraceDays != 14 {
+		t.Fatalf("explicit offlineGraceDays = %d, want 14", m.Pricing.OfflineGraceDays)
+	}
+}
+
+func TestParseManifest_OfflineGraceDaysDefaultsTo30(t *testing.T) {
+	t.Parallel()
+	m, err := plugins.ParseManifest(readFixture(t, "default-grace.json"))
+	if err != nil {
+		t.Fatalf("ParseManifest: %v", err)
+	}
+	if m.Pricing.OfflineGraceDays != plugins.DefaultOfflineGraceDays || plugins.DefaultOfflineGraceDays != 30 {
+		t.Fatalf("offlineGraceDays = %d, want 30", m.Pricing.OfflineGraceDays)
+	}
+}
+
+func TestParseManifest_RejectsInvalidFixtures(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		file string
+		want string
+	}{
+		{"unknown-field.json", `unknown field "email"`},
+		{"bad-id.json", "id: must be reverse-DNS"},
+		{"non-semver.json", "version: must be SemVer"},
+		{"unknown-permission.json", `permissions[1]: unknown permission "fs:write-anywhere"`},
+		{"entrypoint-dotdot.json", `entrypoints.backend: must not contain ".."`},
+		{"foreign-namespace.json", "contributes.structuralRoles[0]: must be \"org.example.minimal.\""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.file, func(t *testing.T) {
+			t.Parallel()
+			_, err := plugins.ParseManifest(readFixture(t, tc.file))
+			assertInvalid(t, err, tc.want)
+		})
+	}
+}
+
+func TestParseManifest_RejectsMalformedInput(t *testing.T) {
+	t.Parallel()
+	valid := readFixture(t, "default-grace.json")
+	cases := map[string][]byte{
+		"empty":         nil,
+		"not an object": []byte(`[]`),
+		"truncated":     valid[:len(valid)/2],
+		"trailing data": append(append([]byte{}, valid...), []byte(`{}`)...),
+		"wrong type":    bytes.Replace(valid, []byte(`"permissions": []`), []byte(`"permissions": "workspace:read"`), 1),
+		"unknown nested field in preset": []byte(strings.Replace(string(readFixture(t, "valid.json")),
+			`"slug": "a5-novel",`, `"slug": "a5-novel", "colour": "red",`, 1)),
+	}
+	for name, b := range cases {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			if _, err := plugins.ParseManifest(b); !errors.Is(err, plugins.ErrInvalidManifest) {
+				t.Fatalf("err = %v, want ErrInvalidManifest", err)
+			}
+		})
+	}
+}
+
+func assertInvalid(t *testing.T, err error, want string) {
+	t.Helper()
+	if err == nil {
+		t.Fatalf("expected an error containing %q", want)
+	}
+	if !errors.Is(err, plugins.ErrInvalidManifest) {
+		t.Fatalf("err %v does not wrap ErrInvalidManifest", err)
+	}
+	if !strings.Contains(err.Error(), want) {
+		t.Fatalf("err = %v\nwant substring %q", err, want)
+	}
+}
+
+func TestValidateManifest_ValidFixturePasses(t *testing.T) {
+	t.Parallel()
+	if err := plugins.ValidateManifest(parseValid(t)); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestValidateManifest_Rules(t *testing.T) {
+	t.Parallel()
+	const ns = "com.example.cover-studio"
+	cases := []struct {
+		name string
+		mut  func(m *plugins.PluginManifest)
+		want string // empty means valid
+	}{
+		// schemaVersion
+		{"schema version", func(m *plugins.PluginManifest) { m.SchemaVersion = "2.0.0" }, "schemaVersion: must be"},
+
+		// id (D-25)
+		{"id single segment", func(m *plugins.PluginManifest) { m.ID = "coverstudio" }, "id: must be reverse-DNS"},
+		{"id core", func(m *plugins.PluginManifest) { m.ID = "core" }, "id: must be reverse-DNS"},
+		{"id uppercase", func(m *plugins.PluginManifest) { m.ID = "com.Example.cover" }, "id: must be reverse-DNS"},
+		{"id underscore", func(m *plugins.PluginManifest) { m.ID = "com.example.cover_studio" }, "id: must be reverse-DNS"},
+		{"id empty segment", func(m *plugins.PluginManifest) { m.ID = "com..cover" }, "id: must be reverse-DNS"},
+		{"id trailing dot", func(m *plugins.PluginManifest) { m.ID = "com.example." }, "id: must be reverse-DNS"},
+		{"id empty", func(m *plugins.PluginManifest) { m.ID = "" }, "id: must be reverse-DNS"},
+
+		// text fields
+		{"name empty", func(m *plugins.PluginManifest) { m.Name = " " }, "name: must not be empty"},
+		{"description empty", func(m *plugins.PluginManifest) { m.Description = "" }, "description: must not be empty"},
+
+		// version
+		{"version two parts", func(m *plugins.PluginManifest) { m.Version = "1.2" }, "version: must be SemVer"},
+		{"version v prefix", func(m *plugins.PluginManifest) { m.Version = "v1.2.3" }, "version: must be SemVer"},
+		{"version leading zero", func(m *plugins.PluginManifest) { m.Version = "01.2.3" }, "version: must be SemVer"},
+		{"version prerelease ok", func(m *plugins.PluginManifest) { m.Version = "1.0.0-rc.1" }, ""},
+
+		// publisher
+		{"publisher id", func(m *plugins.PluginManifest) { m.Publisher.ID = "" }, "publisher.id: must not be empty"},
+		{"publisher name", func(m *plugins.PluginManifest) { m.Publisher.Name = "" }, "publisher.name: must not be empty"},
+		{"fingerprint prefix", func(m *plugins.PluginManifest) {
+			m.Publisher.PublicKeyFingerprint = strings.Replace(m.Publisher.PublicKeyFingerprint, "sha256:", "md5:", 1)
+		}, "publisher.publicKeyFingerprint"},
+		{"fingerprint short", func(m *plugins.PluginManifest) { m.Publisher.PublicKeyFingerprint = "sha256:9f86d0" }, "publisher.publicKeyFingerprint"},
+		{"fingerprint uppercase", func(m *plugins.PluginManifest) {
+			m.Publisher.PublicKeyFingerprint = strings.ToUpper(m.Publisher.PublicKeyFingerprint)
+		}, "publisher.publicKeyFingerprint"},
+
+		// pricing
+		{"pricing model", func(m *plugins.PluginManifest) { m.Pricing.Model = "subscription" }, "pricing.model: must be"},
+		{"pricing free", func(m *plugins.PluginManifest) { m.Pricing.Model = "free"; m.Pricing.SKU = "" }, ""},
+		{"pricing freemium", func(m *plugins.PluginManifest) { m.Pricing.Model = "freemium" }, ""},
+		{"grace negative", func(m *plugins.PluginManifest) { m.Pricing.OfflineGraceDays = -1 }, "pricing.offlineGraceDays: must be positive"},
+		{"grace zero after parse", func(m *plugins.PluginManifest) { m.Pricing.OfflineGraceDays = 0 }, "pricing.offlineGraceDays: must be positive"},
+
+		// permissions
+		{"permission unknown", func(m *plugins.PluginManifest) { m.Permissions = append(m.Permissions, "fs:read") }, `unknown permission "fs:read"`},
+		{"permission duplicate", func(m *plugins.PluginManifest) {
+			m.Permissions = append(m.Permissions, plugins.PermWorkspaceRead)
+		}, `permissions[3]: duplicate permission "workspace:read"`},
+		{"permissions all six", func(m *plugins.PluginManifest) { m.Permissions = plugins.KnownPermissions() }, ""},
+		{"permissions none", func(m *plugins.PluginManifest) { m.Permissions = nil }, ""},
+
+		// entrypoints
+		{"entry dotdot", func(m *plugins.PluginManifest) { m.Entrypoints.Backend = "../backend.js" }, `entrypoints.backend: must not contain ".."`},
+		{"entry dotdot only", func(m *plugins.PluginManifest) { m.Entrypoints.Backend = ".." }, `entrypoints.backend: must not contain ".."`},
+		{"entry absolute", func(m *plugins.PluginManifest) { m.Entrypoints.Backend = "/etc/passwd" }, "entrypoints.backend: must be relative"},
+		{"entry drive letter", func(m *plugins.PluginManifest) { m.Entrypoints.Frontend = "C:/panel.html" }, "entrypoints.frontend: must be relative"},
+		{"entry drive relative", func(m *plugins.PluginManifest) { m.Entrypoints.Frontend = "c:panel.html" }, "entrypoints.frontend: must be relative"},
+		{"entry backslash", func(m *plugins.PluginManifest) { m.Entrypoints.Frontend = `dist\panel.html` }, "entrypoints.frontend: must use forward slashes"},
+		{"entry backslash dotdot", func(m *plugins.PluginManifest) { m.Entrypoints.Frontend = `..\..\x.html` }, "entrypoints.frontend: must use forward slashes"},
+		{"entry unclean", func(m *plugins.PluginManifest) { m.Entrypoints.Backend = "./dist/backend.js" }, "entrypoints.backend: must be a clean relative file path"},
+		{"entry double slash", func(m *plugins.PluginManifest) { m.Entrypoints.Backend = "dist//backend.js" }, "entrypoints.backend: must be a clean relative file path"},
+		{"entry dot", func(m *plugins.PluginManifest) { m.Entrypoints.Backend = "." }, "entrypoints.backend: must be a clean relative file path"},
+		{"entry trailing slash", func(m *plugins.PluginManifest) { m.Entrypoints.Backend = "dist/" }, "entrypoints.backend: must be a clean relative file path"},
+		{"entry NUL", func(m *plugins.PluginManifest) { m.Entrypoints.Backend = "dist/a\x00.js" }, "entrypoints.backend: must not contain NUL"},
+		{"entry dots in name ok", func(m *plugins.PluginManifest) { m.Entrypoints.Backend = "dist/..backend.js" }, ""},
+		{"entries absent", func(m *plugins.PluginManifest) {
+			m.Entrypoints = plugins.Entrypoints{}
+			m.Contributes.Panels = nil
+		}, ""},
+		{"panels need frontend", func(m *plugins.PluginManifest) { m.Entrypoints.Frontend = "" }, "entrypoints.frontend: must be set when contributes.panels"},
+
+		// export presets
+		{"preset foreign id", func(m *plugins.PluginManifest) {
+			m.Contributes.ExportPresets[0].ID = "com.other.a5-novel"
+		}, "contributes.exportPresets[0].id: must be"},
+		{"preset ULID id", func(m *plugins.PluginManifest) {
+			m.Contributes.ExportPresets[0].ID = "01HZX5Y6Z7A8B9C0D1E2F3G4H5"
+		}, "contributes.exportPresets[0].id: must be"},
+		{"preset nested id", func(m *plugins.PluginManifest) {
+			m.Contributes.ExportPresets[0].ID = ns + ".a.b"
+		}, "contributes.exportPresets[0].id: must be"},
+		{"preset prefix trick", func(m *plugins.PluginManifest) {
+			m.Contributes.ExportPresets[0].ID = ns + "-evil.a5"
+		}, "contributes.exportPresets[0].id: must be"},
+		{"preset duplicate", func(m *plugins.PluginManifest) {
+			m.Contributes.ExportPresets = append(m.Contributes.ExportPresets, m.Contributes.ExportPresets[0])
+		}, "contributes.exportPresets[1].id: duplicate"},
+		{"preset name", func(m *plugins.PluginManifest) { m.Contributes.ExportPresets[0].Name = "" }, "contributes.exportPresets[0].name: must not be empty"},
+		{"preset format", func(m *plugins.PluginManifest) { m.Contributes.ExportPresets[0].TargetFormat = "docx" }, "contributes.exportPresets[0].targetFormat"},
+		{"preset custom file", func(m *plugins.PluginManifest) {
+			m.Contributes.ExportPresets[0].PreambleSource = workspace.PreambleSourceCustomFile
+			m.Contributes.ExportPresets[0].CustomPreamblePath = "preambles/x.tex"
+		}, "contributes.exportPresets[0].preambleSource"},
+		{"preset custom path", func(m *plugins.PluginManifest) {
+			m.Contributes.ExportPresets[0].CustomPreamblePath = "preambles/x.tex"
+		}, "contributes.exportPresets[0].customPreamblePath: must be empty"},
+		{"preset solver source ok", func(m *plugins.PluginManifest) {
+			m.Contributes.ExportPresets[0].PreambleSource = workspace.PreambleSourceSolver
+		}, ""},
+		{"preset bad geometry", func(m *plugins.PluginManifest) {
+			m.Contributes.ExportPresets[0].PageGeometry.TrimWidthMm = 0
+		}, "contributes.exportPresets[0].pageGeometry"},
+		{"preset epub zero geometry ok (D-23)", func(m *plugins.PluginManifest) {
+			m.Contributes.ExportPresets[0].TargetFormat = workspace.FormatEPUB
+			m.Contributes.ExportPresets[0].PageGeometry = workspace.PageGeometry{}
+		}, ""},
+
+		// structural roles
+		{"role foreign", func(m *plugins.PluginManifest) { m.Contributes.StructuralRoles = []string{"verse"} }, "contributes.structuralRoles[0]: must be"},
+		{"role uppercase", func(m *plugins.PluginManifest) { m.Contributes.StructuralRoles = []string{ns + ".Verse"} }, "contributes.structuralRoles[0]: must be"},
+		{"role bare id", func(m *plugins.PluginManifest) { m.Contributes.StructuralRoles = []string{ns} }, "contributes.structuralRoles[0]: must be"},
+		{"role duplicate", func(m *plugins.PluginManifest) {
+			m.Contributes.StructuralRoles = []string{ns + ".verse", ns + ".verse"}
+		}, "contributes.structuralRoles[1]: duplicate"},
+
+		// property schemas
+		{"descriptor foreign namespace", func(m *plugins.PluginManifest) {
+			m.Contributes.PropertySchemas[0].Namespace = "com.other.plugin"
+		}, "contributes.propertySchemas[0].namespace: must be the plugin id"},
+		{"descriptor core namespace", func(m *plugins.PluginManifest) {
+			m.Contributes.PropertySchemas[0].Namespace = "core"
+		}, "contributes.propertySchemas[0].namespace: must be the plugin id"},
+		{"descriptor invalid", func(m *plugins.PluginManifest) {
+			m.Contributes.PropertySchemas[0].Control = "slider"
+		}, "contributes.propertySchemas[0]: ast: invalid property descriptor"},
+		{"descriptor duplicate", func(m *plugins.PluginManifest) {
+			m.Contributes.PropertySchemas = append(m.Contributes.PropertySchemas, m.Contributes.PropertySchemas[0])
+		}, "contributes.propertySchemas[1].key: duplicate block property"},
+		{"descriptor same key other target ok", func(m *plugins.PluginManifest) {
+			d := m.Contributes.PropertySchemas[0]
+			d.Target = "span"
+			m.Contributes.PropertySchemas = append(m.Contributes.PropertySchemas, d)
+		}, ""},
+
+		// preamble options
+		{"option foreign namespace", func(m *plugins.PluginManifest) {
+			m.Contributes.PreambleOptions[0].Namespace = "com.other.plugin"
+			m.Contributes.PreambleOptions[0].ID = "com.other.plugin.drop-caps"
+		}, "contributes.preambleOptions[0].namespace: must be the plugin id"},
+		{"option id outside namespace", func(m *plugins.PluginManifest) {
+			m.Contributes.PreambleOptions[0].ID = "com.other.plugin.drop-caps"
+		}, "contributes.preambleOptions[0]: solver: invalid preamble option"},
+		{"option invalid weight", func(m *plugins.PluginManifest) {
+			m.Contributes.PreambleOptions[0].Weight = 5
+		}, "contributes.preambleOptions[0]: solver: invalid preamble option"},
+		{"option duplicate", func(m *plugins.PluginManifest) {
+			m.Contributes.PreambleOptions = append(m.Contributes.PreambleOptions, m.Contributes.PreambleOptions[0])
+		}, "contributes.preambleOptions[1].id: duplicate"},
+
+		// panels
+		{"panel foreign", func(m *plugins.PluginManifest) { m.Contributes.Panels[0].ID = "cover" }, "contributes.panels[0].id: must be"},
+		{"panel title", func(m *plugins.PluginManifest) { m.Contributes.Panels[0].Title = "" }, "contributes.panels[0].title: must not be empty"},
+		{"panel duplicate", func(m *plugins.PluginManifest) {
+			m.Contributes.Panels = append(m.Contributes.Panels, m.Contributes.Panels[0])
+		}, "contributes.panels[1].id: duplicate"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			m := parseValid(t)
+			tc.mut(&m)
+			err := plugins.ValidateManifest(m)
+			if tc.want == "" {
+				if err != nil {
+					t.Fatalf("unexpected error: %v", err)
+				}
+				return
+			}
+			assertInvalid(t, err, tc.want)
+		})
+	}
+}
+
+func TestValidateManifest_WrapsUnderlyingErrors(t *testing.T) {
+	t.Parallel()
+	m := parseValid(t)
+	m.Contributes.PropertySchemas[0].Control = "slider"
+	m.Contributes.PreambleOptions[0].Weight = 5
+	m.Contributes.ExportPresets[0].PageGeometry.TrimWidthMm = -1
+	err := plugins.ValidateManifest(m)
+	for _, target := range []error{plugins.ErrInvalidManifest, ast.ErrInvalidDescriptor, solver.ErrInvalidOption, workspace.ErrInvalidPageGeometry} {
+		if !errors.Is(err, target) {
+			t.Errorf("err does not wrap %v: %v", target, err)
+		}
+	}
+}
+
+func TestValidateManifest_ReportsEveryViolation(t *testing.T) {
+	t.Parallel()
+	m := parseValid(t)
+	m.SchemaVersion = ""
+	m.Version = "x"
+	m.Pricing.Model = ""
+	err := plugins.ValidateManifest(m)
+	for _, want := range []string{"schemaVersion:", "version:", "pricing.model:"} {
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("missing %q in %v", want, err)
+		}
+	}
+}
+
+func TestValidateManifest_BadIDSkipsNamespaceChecks(t *testing.T) {
+	t.Parallel()
+	m := parseValid(t)
+	m.ID = "Bad"
+	err := plugins.ValidateManifest(m)
+	assertInvalid(t, err, "id: must be reverse-DNS")
+	if strings.Contains(err.Error(), "contributes.") {
+		t.Fatalf("namespace errors should not cascade from a bad id: %v", err)
+	}
+}
+
+func TestPluginPermission_IsKnown(t *testing.T) {
+	t.Parallel()
+	if got := len(plugins.KnownPermissions()); got != 6 {
+		t.Fatalf("KnownPermissions has %d entries, want 6", got)
+	}
+	for _, p := range plugins.KnownPermissions() {
+		if !p.IsKnown() {
+			t.Errorf("%q not known", p)
+		}
+	}
+	for _, p := range []plugins.PluginPermission{"", "workspace:*", "WORKSPACE:READ", "network:http"} {
+		if p.IsKnown() {
+			t.Errorf("%q should be unknown", p)
+		}
+	}
+}
+
+func TestParseManifest_ConcurrentUse(t *testing.T) {
+	t.Parallel()
+	raw := readFixture(t, "valid.json")
+	done := make(chan error, 32)
+	for range 32 {
+		go func() {
+			_, err := plugins.ParseManifest(raw)
+			done <- err
+		}()
+	}
+	for range 32 {
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+	}
+}

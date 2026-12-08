@@ -1,0 +1,24 @@
+{
+  "schemaVersion": "1.0.0",
+  "id": "org.example.minimal",
+  "name": "Minimal",
+  "version": "1.0",
+  "description": "Smallest valid manifest.",
+  "publisher": {
+    "id": "example",
+    "name": "Example",
+    "publicKeyFingerprint": "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+  },
+  "pricing": {
+    "model": "free"
+  },
+  "permissions": [],
+  "contributes": {
+    "exportPresets": [],
+    "structuralRoles": [],
+    "propertySchemas": [],
+    "preambleOptions": [],
+    "panels": []
+  },
+  "entrypoints": {}
+}

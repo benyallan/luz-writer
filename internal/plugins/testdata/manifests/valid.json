@@ -1,0 +1,110 @@
+{
+  "schemaVersion": "1.0.0",
+  "id": "com.example.cover-studio",
+  "name": "Cover Studio",
+  "version": "1.2.0-beta.1+build.7",
+  "description": "Cover and spine generator.",
+  "publisher": {
+    "id": "example",
+    "name": "Example Publishing",
+    "publicKeyFingerprint": "sha256:9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"
+  },
+  "pricing": {
+    "model": "paid",
+    "sku": "cover-studio-v1",
+    "offlineGraceDays": 14
+  },
+  "permissions": [
+    "workspace:read",
+    "build:postprocess",
+    "fs:export-write"
+  ],
+  "contributes": {
+    "exportPresets": [
+      {
+        "id": "com.example.cover-studio.a5-novel",
+        "name": "A5 novel",
+        "slug": "a5-novel",
+        "enabledInBatch": false,
+        "compositionId": "",
+        "targetFormat": "pdf",
+        "outputPattern": "{projectSlug}-a5.pdf",
+        "engineId": "lualatex",
+        "preambleSource": "plugin_preset",
+        "pageGeometry": {
+          "trimWidthMm": 148,
+          "trimHeightMm": 210,
+          "bleedMm": 3,
+          "marginTopMm": 20,
+          "marginBottomMm": 20,
+          "marginInnerMm": 22,
+          "marginOuterMm": 15,
+          "mirrorMargins": true
+        },
+        "preambleValues": {
+          "com.example.cover-studio.drop-caps": true
+        },
+        "pluginData": {
+          "com.example.cover-studio": {
+            "spine": "auto"
+          }
+        }
+      }
+    ],
+    "structuralRoles": [
+      "com.example.cover-studio.epigraph"
+    ],
+    "propertySchemas": [
+      {
+        "key": "dropCapLines",
+        "namespace": "com.example.cover-studio",
+        "target": "block",
+        "group": "Typography",
+        "label": "Drop cap lines",
+        "control": "select",
+        "defaultValue": 2,
+        "options": [
+          {
+            "value": "2",
+            "label": "Two"
+          },
+          {
+            "value": "3",
+            "label": "Three"
+          }
+        ],
+        "visibleWhen": {
+          "key": "dropCap",
+          "equals": true
+        }
+      }
+    ],
+    "preambleOptions": [
+      {
+        "id": "com.example.cover-studio.drop-caps",
+        "namespace": "com.example.cover-studio",
+        "category": "typography",
+        "label": "Drop caps",
+        "control": "toggle",
+        "defaultValue": false,
+        "weight": 500,
+        "requires": [
+          "core.fontspec"
+        ],
+        "emitByEngine": {
+          "*": "\\usepackage{lettrine}"
+        }
+      }
+    ],
+    "panels": [
+      {
+        "id": "com.example.cover-studio.cover",
+        "title": "Cover"
+      }
+    ]
+  },
+  "entrypoints": {
+    "backend": "dist/backend.js",
+    "frontend": "dist/panel.html"
+  }
+}
