@@ -68,16 +68,18 @@ type PropertyDescriptor struct {
 // ValidateDescriptor checks the shape of d. Every failure wraps ErrInvalidDescriptor.
 //
 // Rules:
-//   - key is an identifier [A-Za-z][A-Za-z0-9_]* and is not "pluginData";
-//   - namespace is "core" or reverse-DNS (two or more dot-separated segments of
-//     [A-Za-z0-9_-]); a "core" key must be a core attr of its target;
+//   - key is an identifier [A-Za-z][A-Za-z0-9_]* and is not "pluginData" (D-28);
+//   - namespace is "core" or reverse-DNS: two or more dot-separated segments of [a-z0-9-]+,
+//     lowercase only (D-25); a "core" key must be a core attr of its target;
 //   - target is block or span; control is one of the PropertyControlKind values;
 //   - group and label are non-empty;
 //   - select has at least one option; options have non-empty, unique values and non-empty
-//     labels; only select may have options;
-//   - visibleWhen, when set, names another valid key.
+//     labels; only select may have options (D-28);
+//   - visibleWhen, when set, names another valid key, meaning another property of the same
+//     target and namespace (D-28).
 //
-// Plugin namespace ownership (a plugin may only use its own id) is checked by LW-070.
+// Plugin namespace ownership (a plugin may only use its own id) and the existence of the
+// visibleWhen key are checked by LW-070.
 func ValidateDescriptor(d PropertyDescriptor) error {
 	if !validPropertyKey(d.Key) {
 		return invalidDescriptor("key %q must match [A-Za-z][A-Za-z0-9_]*", d.Key)
@@ -162,10 +164,11 @@ func validPropertyKey(k string) bool {
 	return true
 }
 
-// validReverseDNS reports whether ns has at least two dot-separated segments of [A-Za-z0-9_-],
-// e.g. "com.example.plugin". This mirrors the segment rule of solver's (unexported) namespace
-// check, but also requires a dot: ast must not import solver, and a single segment is not
-// reverse-DNS.
+// validReverseDNS reports whether ns is a reverse-DNS namespace per D-25: two or more
+// dot-separated segments, each [a-z0-9-]+ (lowercase only), e.g. "com.example.my-plugin". "core"
+// is the only single-segment namespace and is handled by the caller. This check is a deliberate
+// duplicate of the solver's namespace rule (ast must not import solver); a follow-up card makes
+// both packages share one validator.
 func validReverseDNS(ns string) bool {
 	segs := strings.Split(ns, ".")
 	if len(segs) < 2 {
@@ -177,7 +180,7 @@ func validReverseDNS(ns string) bool {
 		}
 		for _, r := range s {
 			switch {
-			case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9', r == '_', r == '-':
+			case r >= 'a' && r <= 'z', r >= '0' && r <= '9', r == '-':
 			default:
 				return false
 			}

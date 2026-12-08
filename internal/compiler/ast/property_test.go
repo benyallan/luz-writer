@@ -30,7 +30,6 @@ func TestCoreProperties_ExactCatalog(t *testing.T) {
 		{"block", "textColor", "Appearance", "color", nil, nil, nil},
 		{"block", "textAlign", "Appearance", "select", "inherit", []string{"inherit", "left", "center", "right", "justify"}, nil},
 		{"span", "textColor", "Appearance", "color", nil, nil, nil},
-		{"span", "role", "Structure", "text", nil, nil, nil},
 		{"span", "anchorId", "Links", "text", nil, nil, nil},
 	}
 	got := ast.CoreProperties()
@@ -69,7 +68,7 @@ func TestCoreProperties_KeysMatchAttrConstants(t *testing.T) {
 	t.Parallel()
 	blockKeys := []string{ast.AttrRole, ast.AttrIncludeInToc, ast.AttrTocLevel, ast.AttrTocTitle,
 		ast.AttrAnchorID, ast.AttrTextColor, ast.AttrTextAlign}
-	spanKeys := []string{ast.AttrTextColor, ast.AttrRole, ast.AttrAnchorID}
+	spanKeys := []string{ast.AttrTextColor, ast.AttrAnchorID} // no span role (D-27)
 	var gotBlock, gotSpan []string
 	for _, d := range ast.CoreProperties() {
 		if d.Target == ast.TargetBlock {
@@ -241,7 +240,7 @@ func TestValidateDescriptor_Accepts(t *testing.T) {
 	cases := map[string]func(*ast.PropertyDescriptor){
 		"plugin select":         func(*ast.PropertyDescriptor) {},
 		"two-segment namespace": func(d *ast.PropertyDescriptor) { d.Namespace = "io.luz" },
-		"hyphen and underscore": func(d *ast.PropertyDescriptor) { d.Namespace = "com.my-co.my_plugin" },
+		"hyphen and digits":     func(d *ast.PropertyDescriptor) { d.Namespace = "com.my-co.plugin2" },
 		"block target":          func(d *ast.PropertyDescriptor) { d.Target = ast.TargetBlock },
 		"no visibleWhen":        func(d *ast.PropertyDescriptor) { d.VisibleWhen = nil },
 		"core key in plugin ns": func(d *ast.PropertyDescriptor) { d.Key = ast.AttrRole },
@@ -271,7 +270,10 @@ func TestValidateDescriptor_Rejects(t *testing.T) {
 		"trailing dot":             func(d *ast.PropertyDescriptor) { d.Namespace = "com.bible." },
 		"slash in namespace":       func(d *ast.PropertyDescriptor) { d.Namespace = "com/bible.x" },
 		"space in namespace":       func(d *ast.PropertyDescriptor) { d.Namespace = "com.bi ble" },
+		"uppercase namespace":      func(d *ast.PropertyDescriptor) { d.Namespace = "com.Example.bible" },
+		"underscore in namespace":  func(d *ast.PropertyDescriptor) { d.Namespace = "com.example.my_plugin" },
 		"core unknown key":         func(d *ast.PropertyDescriptor) { d.Namespace = "core" },
+		"core span role (D-27)":    func(d *ast.PropertyDescriptor) { d.Namespace, d.Key = "core", ast.AttrRole },
 		"core block-only on span":  func(d *ast.PropertyDescriptor) { d.Namespace, d.Key = "core", ast.AttrTextAlign },
 		"empty key":                func(d *ast.PropertyDescriptor) { d.Key = "" },
 		"key with dot":             func(d *ast.PropertyDescriptor) { d.Key = "a.b" },
