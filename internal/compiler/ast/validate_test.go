@@ -646,3 +646,85 @@ func TestValidate_EmptyPluginDataNamespace_Rejected(t *testing.T) {
 	d.Doc.Content[0].Attrs["pluginData"] = map[string]any{"": map[string]any{}}
 	wantOne(t, ast.Validate(d, testRoles{}), "doc.content[0].attrs.pluginData", "namespace must not be empty")
 }
+
+func TestValidate_SuggestionFields(t *testing.T) {
+	t.Parallel()
+	suggestion := func(a *ast.Annotation) {
+		a.Kind = ast.KindSuggestion
+		a.OriginalText = "Hello"
+		a.ProposedText = "Hi"
+		a.Rationale = "shorter"
+	}
+	cases := []struct {
+		name   string
+		edit   func(a *ast.Annotation)
+		path   string
+		msg    string
+		wantOK bool
+	}{
+		{"suggestion-without-proposal-fields", func(a *ast.Annotation) { a.Kind = ast.KindSuggestion }, "", "", true},
+		{"suggestion-pending", func(a *ast.Annotation) { suggestion(a); a.Status = ast.StatusPending }, "", "", true},
+		{"suggestion-accepted", func(a *ast.Annotation) { suggestion(a); a.Status = ast.StatusAccepted }, "", "", true},
+		{"suggestion-rejected", func(a *ast.Annotation) { suggestion(a); a.Status = ast.StatusRejected }, "", "", true},
+		{"suggestion-status-unknown", func(a *ast.Annotation) { suggestion(a); a.Status = "applied" },
+			"annotations[0].status", `must be one of pending|accepted|rejected, got "applied"`, false},
+		{"comment-original-text", func(a *ast.Annotation) { a.OriginalText = "x" },
+			"annotations[0].originalText", "is allowed only when kind is suggestion", false},
+		{"comment-proposed-text", func(a *ast.Annotation) { a.ProposedText = "x" },
+			"annotations[0].proposedText", "is allowed only when kind is suggestion", false},
+		{"comment-rationale", func(a *ast.Annotation) { a.Rationale = "x" },
+			"annotations[0].rationale", "is allowed only when kind is suggestion", false},
+		{"comment-status", func(a *ast.Annotation) { a.Status = ast.StatusPending },
+			"annotations[0].status", "is allowed only when kind is suggestion", false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			d := baseDoc(t)
+			tc.edit(&d.Annotations[0])
+			err := ast.Validate(d, testRoles{})
+			if tc.wantOK {
+				if err != nil {
+					t.Fatalf("Validate = %v, want nil", err)
+				}
+				return
+			}
+			wantOne(t, err, tc.path, tc.msg)
+		})
+	}
+}
+
+func TestAnnotation_SuggestionFieldsJSON(t *testing.T) {
+	t.Parallel()
+	// A pre-D-31 annotation carries none of the new keys after a round trip.
+	b, err := json.Marshal(baseDoc(t).Annotations[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, k := range []string{"originalText", "proposedText", "rationale", "status"} {
+		if strings.Contains(string(b), `"`+k+`"`) {
+			t.Errorf("comment annotation JSON %s must omit %q", b, k)
+		}
+	}
+	// A suggestion keeps every field.
+	in := ast.Annotation{
+		ID: "ann-2", Layer: "plugin:com.example.style", AnchorID: "anc-1", AuthorType: ast.AuthorTypePlugin,
+		AuthorID: "com.example.style", Kind: ast.KindSuggestion, OriginalText: "Hello", ProposedText: "Hi",
+		Rationale: "shorter", Status: ast.StatusPending,
+	}
+	b, err = json.Marshal(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out ast.Annotation
+	if err := json.Unmarshal(b, &out); err != nil {
+		t.Fatal(err)
+	}
+	in.PluginData = out.PluginData // nil marshals as {} and decodes as an empty map
+	if !reflect.DeepEqual(in, out) {
+		t.Fatalf("round trip\n got %+v\nwant %+v", out, in)
+	}
+	if len(out.PluginData) != 0 {
+		t.Fatalf("pluginData = %v, want empty", out.PluginData)
+	}
+}

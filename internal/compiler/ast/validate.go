@@ -83,6 +83,7 @@ var (
 	displayModes  = []string{"selection", "target-title", "page-number", "section-number"}
 	authorTypes   = []string{AuthorTypeUser, AuthorTypePlugin}
 	annotKinds    = []string{KindComment, KindSuggestion}
+	annotStatuses = []string{StatusPending, StatusAccepted, StatusRejected}
 	linkSchemes   = []string{"http", "https", "mailto"}
 	assetsPrefix  = "assets/"
 	maxAnchorSize = 128
@@ -125,6 +126,8 @@ var (
 //     one span split by other marks and counts once.
 //   - annotations[]: id is non-empty and unique; anchorId names an annotationAnchor of doc;
 //     authorType is user|plugin; kind is comment|suggestion; layer and authorId are non-empty.
+//     originalText, proposedText, rationale and status are set only when kind is suggestion,
+//     and status, when set, is pending|accepted|rejected (D-31).
 //
 // A safe anchor is 1..128 ASCII characters from [A-Za-z0-9._:-] starting with a letter or
 // digit, so it can be emitted inside \label{} and \ref{} as is.
@@ -663,6 +666,25 @@ func (v *validator) annotations(as []Annotation) {
 		if _, ok := a.PluginData[""]; ok {
 			v.fail(p+".pluginData", "namespace must not be empty")
 		}
+		v.suggestionFields(a, p)
+	}
+}
+
+// suggestionFields checks the D-31 proposal fields of annotation a at path p.
+func (v *validator) suggestionFields(a Annotation, p string) {
+	if a.Kind != KindSuggestion {
+		for _, f := range []struct{ key, val string }{
+			{"originalText", a.OriginalText}, {"proposedText", a.ProposedText},
+			{"rationale", a.Rationale}, {"status", a.Status},
+		} {
+			if f.val != "" {
+				v.fail(p+"."+f.key, "is allowed only when kind is %s", KindSuggestion)
+			}
+		}
+		return
+	}
+	if a.Status != "" && !contains(annotStatuses, a.Status) {
+		v.fail(p+".status", "must be one of %s, got %q", strings.Join(annotStatuses, "|"), a.Status)
 	}
 }
 
