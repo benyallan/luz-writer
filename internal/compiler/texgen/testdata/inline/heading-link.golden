@@ -1,0 +1,2 @@
+% features: hyperref
+Chapter on \texorpdfstring{\href{https://example.com/x}{the\_web}}{the\_web}
