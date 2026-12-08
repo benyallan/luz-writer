@@ -1,0 +1,13 @@
+% features: none
+\chapter*{Level 1}
+
+\section*{Level 2}
+
+\subsection*{Level 3}
+
+\subsubsection*{Level 4}
+
+\paragraph*{Level 5}
+
+\subparagraph*{Level 6}
+

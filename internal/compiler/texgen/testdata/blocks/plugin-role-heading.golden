@@ -1,0 +1,5 @@
+% features: none
+\begin{luzblock}{com.example.sidebar-title}
+Sidebar
+\end{luzblock}
+

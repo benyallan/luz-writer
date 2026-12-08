@@ -1,0 +1,5 @@
+% features: hyperref
+\begin{luzepigraph}
+\phantomsection\label{ep-1}Anchored epigraph.
+\end{luzepigraph}
+

@@ -1,0 +1,6 @@
+% features: hyperref
+\begin{quote}
+\phantomsection\label{q-1}
+Anchored quote.
+\end{quote}
+

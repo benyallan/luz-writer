@@ -1,0 +1,3 @@
+% features: hyperref
+\phantomsection\addcontentsline{toc}{section}{Entry \& more}Body text \href{https://example.com}{with link}
+

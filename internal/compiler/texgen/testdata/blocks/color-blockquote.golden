@@ -1,0 +1,9 @@
+% features: xcolor
+\begin{quote}
+\begingroup\color[HTML]{0000FF}
+Blue one.
+
+Blue two.
+\par\endgroup
+\end{quote}
+

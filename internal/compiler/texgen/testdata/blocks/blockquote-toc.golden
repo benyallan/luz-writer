@@ -1,0 +1,8 @@
+% features: hyperref
+\begin{quote}
+\phantomsection\addcontentsline{toc}{subsection}{Quote title}
+Quote title
+
+Quote body.
+\end{quote}
+

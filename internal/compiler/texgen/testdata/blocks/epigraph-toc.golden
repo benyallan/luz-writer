@@ -1,0 +1,5 @@
+% features: hyperref
+\begin{luzepigraph}
+\phantomsection\addcontentsline{toc}{section}{Listed epigraph.}Listed epigraph.
+\end{luzepigraph}
+

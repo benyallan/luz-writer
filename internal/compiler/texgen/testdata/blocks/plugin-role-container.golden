@@ -1,0 +1,5 @@
+% features: none
+\begin{luzblock}{com.example.box}
+Inside the box.
+\end{luzblock}
+
