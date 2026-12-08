@@ -1,0 +1,8 @@
+% features: booktabs,tabularx
+\begin{tabularx}{\linewidth}{XX}
+\toprule
+{[a] after toprule} & {b} \\
+{*c} & {} \\
+\bottomrule
+\end{tabularx}
+

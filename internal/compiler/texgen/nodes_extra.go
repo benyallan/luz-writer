@@ -246,7 +246,10 @@ func assetPathTeX(p string) (string, error) {
 //	\end{itemize}
 //
 // Every block of an item goes through the block emitter, so nested lists,
-// quotes and block attrs work at any depth. An item whose content starts
+// quotes and block attrs work inside items. Nesting is bounded by LaTeX, not
+// checked here: at most 4 itemize and 4 enumerate levels, and 6 list levels
+// in total, quote environments included ("Too deeply nested" beyond that;
+// limits are left to a preflight/texgen follow-up). An item whose content starts
 // with '[' gets \item{} so the text is not read as \item's optional label.
 // orderedList.start (an integer, default 1) other than 1 sets the counter of
 // the current enumerate level. A list with no listItem, or a child that is
@@ -312,7 +315,9 @@ func listTeX(e *Emitter, n ast.Node) (string, FeatureSet, error) {
 // with empty cells. The leading rows made only of tableHeader cells are the
 // header, followed by \midrule when body rows follow; a tableHeader cell in
 // a later row (a row header) is an ordinary cell. Cells are emitted by
-// cellTeX. colspan and rowspan other than 1 are not supported
+// cellTeX, each as one {…} group, so every row starts with '{': a first cell
+// whose text starts with '[' or '*' can never be read as the optional
+// argument of \toprule, \midrule or the \\ ending the previous row. colspan and rowspan other than 1 are not supported
 // (ErrInvalidBlockAttr).
 func tableTeX(e *Emitter, n ast.Node) (string, FeatureSet, error) {
 	if len(n.Content) == 0 {
@@ -362,7 +367,7 @@ func tableTeX(e *Emitter, n ast.Node) (string, FeatureSet, error) {
 			b.WriteString("\\midrule\n")
 		}
 		for len(cells) < cols {
-			cells = append(cells, "")
+			cells = append(cells, "{}")
 		}
 		b.WriteString(strings.Join(cells, " & ") + ` \\` + "\n")
 	}
@@ -376,7 +381,13 @@ func tableTeX(e *Emitter, n ast.Node) (string, FeatureSet, error) {
 // \textbackslash{}, so author text can never end a cell or a row); several
 // blocks are separated by \par. A hard break becomes \newline{} instead of \\,
 // which would end the table row. A bookImage (a float) cannot sit in a cell
-// and is rejected. An empty cell is empty.
+// and is rejected.
+//
+// The cell content is wrapped in a {…} group (an empty cell is {}). tabularx
+// reads its whole body as a macro argument, so a raw & in an \href URL (which
+// EscapeURL keeps literal) would otherwise already be an alignment tab when
+// \href splits its URL; inside the group it stays part of the URL. The group
+// also guards the row start (see tableTeX).
 func cellTeX(e *Emitter, cell ast.Node, path string, fs FeatureSet) (string, error) {
 	for _, key := range []string{"colspan", "rowspan"} {
 		if v, present := cell.Attrs[key]; present && v != nil {
@@ -395,7 +406,7 @@ func cellTeX(e *Emitter, cell ast.Node, path string, fs FeatureSet) (string, err
 	// Every \\ in emitted TeX is a line break: EscapeTeX writes a literal
 	// backslash as \textbackslash{} and EscapeURL never writes one before
 	// another, so this rewrite cannot touch author text.
-	return strings.ReplaceAll(tex, `\\`, `\newline{}`), nil
+	return "{" + strings.ReplaceAll(tex, `\\`, `\newline{}`) + "}", nil
 }
 
 // rejectFloats fails when a bookImage sits anywhere below n.

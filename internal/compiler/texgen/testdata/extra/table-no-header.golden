@@ -1,8 +1,8 @@
 % features: booktabs,tabularx
 \begin{tabularx}{\linewidth}{XX}
 \toprule
-A & B \\
-C & D \\
+{A} & {B} \\
+{C} & {D} \\
 \bottomrule
 \end{tabularx}
 

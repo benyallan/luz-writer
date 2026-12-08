@@ -18,7 +18,7 @@
 
 \begin{tabularx}{\linewidth}{XX}
 \toprule
-H & C \\
+{H} & {C} \\
 \bottomrule
 \end{tabularx}
 

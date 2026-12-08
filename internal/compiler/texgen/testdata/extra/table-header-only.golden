@@ -1,7 +1,7 @@
 % features: booktabs,tabularx
 \begin{tabularx}{\linewidth}{XX}
 \toprule
-Only & Header \\
+{Only} & {Header} \\
 \bottomrule
 \end{tabularx}
 
