@@ -1,0 +1,3 @@
+% features: hyperref
+Text\footnote{Plain, \emph{italic} and \href{https://example.com/a?b=1&c=50\%}{\textbf{a bold link}}, see \hyperref[cap-01]{chapter one} or page \pageref{cap-01}; code \texttt{a\&b\textbackslash{}c\{\}}\\second line 100\% \#1 \textasciitilde{} \$x\textasciicircum{}2\_y\$.} continues.
+

@@ -1,0 +1,16 @@
+% features: none
+\begin{itemize}
+\item One
+\item Two
+
+\begin{enumerate}
+\item Two-a
+\item Two-b
+
+\begin{itemize}
+\item Deep
+\end{itemize}
+\end{enumerate}
+\item Three
+\end{itemize}
+

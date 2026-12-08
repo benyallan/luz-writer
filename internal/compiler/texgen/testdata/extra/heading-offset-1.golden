@@ -1,0 +1,17 @@
+% features: none
+\section{Chapter}\label{c1}
+
+\subsubsection*{Sub}
+
+\section*{Level one}
+
+\subparagraph*{Level six}
+
+\begin{quote}
+\subsection{Quoted heading}
+\end{quote}
+
+\begin{luzepigraph}
+Not sectioning.
+\end{luzepigraph}
+

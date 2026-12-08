@@ -1,0 +1,8 @@
+% features: booktabs,tabularx
+\begin{tabularx}{\linewidth}{XX}
+\toprule
+H & C \\
+H2 & C2 \\
+\bottomrule
+\end{tabularx}
+

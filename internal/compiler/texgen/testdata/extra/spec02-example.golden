@@ -1,0 +1,24 @@
+% features: booktabs,graphicx,hyperref,tabularx,xcolor
+\chapter{Capítulo I — O Princípio}\label{cap-01}
+
+\textcolor[HTML]{AA3300}{Era uma vez\footnote{Texto comum da nota de rodapé, com suporte a \emph{itálico}, links e referências cruzadas.}\\\phantomsection\label{span-1}\hyperref[cap-01]{\textcolor[HTML]{112233}{\luzspan{thought}{\textbf{ver capítulo}}}}\href{https://example.com/?a=1&b=2}{link}}
+
+\luzscenebreak{asterism}
+
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=0.8\linewidth]{assets/fig.png}
+\caption{Figura}
+\label{fig-1}
+\end{figure}
+
+\begin{itemize}
+\item item
+\end{itemize}
+
+\begin{tabularx}{\linewidth}{XX}
+\toprule
+H & C \\
+\bottomrule
+\end{tabularx}
+

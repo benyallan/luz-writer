@@ -1,0 +1,7 @@
+% features: graphicx
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=\linewidth]{assets/sub/ação.png}
+\caption{Acentos}
+\end{figure}
+
