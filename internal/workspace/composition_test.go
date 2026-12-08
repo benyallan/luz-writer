@@ -314,8 +314,13 @@ func openService(t *testing.T, m workspace.ProjectManifest) (*Service, string) {
 	if err := os.WriteFile(path, data, 0o644); err != nil {
 		t.Fatal(err)
 	}
+	fsys, err := os.OpenRoot(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = fsys.Close() })
 	mm := m
-	return &Service{root: root, manifest: &mm}, path
+	return &Service{root: root, manifest: &mm, fsys: fsys}, path
 }
 
 func readManifest(t *testing.T, path string) workspace.ProjectManifest {
@@ -464,8 +469,8 @@ func TestSaveCompositions_RejectsInvalidWithoutTouchingDisk(t *testing.T) {
 func TestSaveCompositions_NoProjectOpen(t *testing.T) {
 	t.Parallel()
 	var s Service
-	if err := s.SaveCompositions([]workspace.BuildComposition{comp(workspace.ModeMerged, workspace.StrategyAll, false)}); !errors.Is(err, errNoProject) {
-		t.Fatalf("err = %v, want errNoProject", err)
+	if err := s.SaveCompositions([]workspace.BuildComposition{comp(workspace.ModeMerged, workspace.StrategyAll, false)}); !errors.Is(err, ErrProjectNotOpen) {
+		t.Fatalf("err = %v, want ErrProjectNotOpen", err)
 	}
 }
 
