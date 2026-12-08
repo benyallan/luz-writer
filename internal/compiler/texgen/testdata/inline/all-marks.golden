@@ -1,0 +1,2 @@
+% features: hyperref,ulem,xcolor
+\phantomsection\label{span-1}\href{https://example.com/a\%20b\#frag}{\hyperref[sec:intro]{\textcolor[HTML]{A1B2C3}{\luzspan{aside}{\sout{\uline{\textbf{\emph{\textsubscript{\textsuperscript{\texttt{all \{marks\}}}}}}}}}}}}

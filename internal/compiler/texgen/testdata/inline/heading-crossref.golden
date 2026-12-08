@@ -1,0 +1,2 @@
+% features: hyperref
+See \texorpdfstring{\hyperref[sec:intro]{Intro}}{Intro} p. \texorpdfstring{\pageref{sec:intro}}{0}

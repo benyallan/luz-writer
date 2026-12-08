@@ -1,0 +1,2 @@
+% features: hyperref
+\phantomsection\label{s1}one \textbf{two} three

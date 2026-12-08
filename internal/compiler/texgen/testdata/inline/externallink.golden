@@ -1,0 +1,2 @@
+% features: hyperref
+Visit \href{https://example.com/p?q=1&r=50\%\#top}{the site}

@@ -1,0 +1,2 @@
+% features: hyperref
+\textbf{\pageref{fig.1}}

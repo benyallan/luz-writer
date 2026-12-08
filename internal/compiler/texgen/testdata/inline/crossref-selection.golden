@@ -1,0 +1,2 @@
+% features: hyperref
+see \hyperref[sec:intro]{the intro}

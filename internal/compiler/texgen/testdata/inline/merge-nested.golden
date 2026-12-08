@@ -1,0 +1,2 @@
+% features: hyperref
+\href{https://example.com}{link \textbf{bold} end}\href{https://example.org}{ other}
