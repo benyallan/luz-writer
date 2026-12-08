@@ -1,0 +1,36 @@
+\documentclass{report}
+\usepackage[paperwidth=148mm,paperheight=210mm,top=20mm,bottom=25mm,inner=22mm,outer=18mm,twoside]{geometry}
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage[english]{babel}
+\usepackage{csquotes}
+\usepackage[protrusion=true,expansion=true]{microtype}
+\usepackage{setspace}
+\onehalfspacing
+\usepackage{parskip}
+\usepackage[HTML]{xcolor}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{tabularx}
+\usepackage[normalem]{ulem}
+\providecommand{\luzspan}[2]{#2}
+\newenvironment{luzepigraph}{\par\begin{flushright}\small\itshape}{\end{flushright}\par}
+\newenvironment{luzverse}{\begin{verse}}{\end{verse}}
+\newenvironment{luzblock}[1]{\par}{\par}
+\expandafter\newcommand\csname luz@sb@asterism\endcsname{\begingroup\centering *\quad*\quad*\par\endgroup}
+\expandafter\newcommand\csname luz@sb@blank\endcsname{}
+\expandafter\newcommand\csname luz@sb@line\endcsname{\begingroup\centering\rule{0.3\linewidth}{0.4pt}\par\endgroup}
+\newcommand{\luzscenebreak}[1]{\par\bigskip\csname luz@sb@#1\endcsname\bigskip\par}
+\AtBeginDocument{%
+\ifdefined\endnote\else\def\endnote#1{\footnote{#1}}\fi%
+\providecommand{\theendnotes}{}%
+\providecommand{\marginnote}[1]{\marginpar{#1}}%
+\providecommand{\phantomsection}{}%
+\providecommand{\texorpdfstring}[2]{#1}%
+}
+\usepackage{fancyhdr}
+\pagestyle{fancy}
+\usepackage{titlesec}
+\setcounter{tocdepth}{1}
+\usepackage[hidelinks]{hyperref}
+\usepackage{bookmark}
