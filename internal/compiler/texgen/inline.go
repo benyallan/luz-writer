@@ -139,7 +139,7 @@ func (e *Emitter) EmitInline(nodes []ast.Node) error {
 // EmitHeadingInline is EmitInline for the content of a heading or sectioning
 // command. Every externalLink and crossRef is wrapped in
 // \texorpdfstring{<tex>}{<plain text>} so PDF bookmarks get plain text.
-// A hardBreak becomes \texorpdfstring{\\}{ }. For the numeric crossRef
+// A hardBreak becomes \texorpdfstring{\\{}}{ }. For the numeric crossRef
 // modes (page-number, section-number) and target-title the bookmark branch is
 // the author's placeholder text of the reference, since the generated number
 // or title is not known when the PDF string is written.
@@ -213,6 +213,19 @@ type run struct {
 	keys        [numLevels]string
 	tex         string // EscapeTeX(text)
 	anchorStart bool   // the span anchorId starts at this node
+	visible     bool   // the text has a rune other than whitespace and controls
+}
+
+// hasVisibleRune reports whether s has a rune that typesets something: not
+// an ASCII space, a line break or tab, nor a control EscapeTeX strips.
+// Whitespace-only text does not give a following \\ a line to end.
+func hasVisibleRune(s string) bool {
+	for _, r := range s {
+		if r > ' ' && r != 0x7f {
+			return true
+		}
+	}
+	return false
 }
 
 // inlineTeX renders nodes without touching the emitter's buffer.
@@ -232,8 +245,13 @@ func (e *Emitter) inlineTeX(nodes []ast.Node, heading bool) (string, FeatureSet,
 	flush := func() {
 		if len(seg) > 0 {
 			add(r.group(seg, 0), false)
+			for _, x := range seg {
+				if x.visible {
+					inLine = true
+					break
+				}
+			}
 			seg = nil
-			inLine = true
 		}
 	}
 	prevAnchor := ""
@@ -251,7 +269,7 @@ func (e *Emitter) inlineTeX(nodes []ast.Node, heading bool) (string, FeatureSet,
 			if n.Text == "" {
 				continue
 			}
-			seg = append(seg, run{keys: keys, tex: EscapeTeX(n.Text), anchorStart: start})
+			seg = append(seg, run{keys: keys, tex: EscapeTeX(n.Text), anchorStart: start, visible: hasVisibleRune(n.Text)})
 		case ast.NodeHardBreak:
 			flush()
 			br := `\\`
@@ -263,7 +281,10 @@ func (e *Emitter) inlineTeX(nodes []ast.Node, heading bool) (string, FeatureSet,
 			inLine = true
 			if r.heading {
 				// Bookmarks get a space instead of the line break.
-				add(`\texorpdfstring{`+br+`}{ }`, false)
+				// \texorpdfstring drops the braces of its argument, so the
+				// break carries its own {} to stop \\ from reading a
+				// following [ or * as its argument.
+				add(`\texorpdfstring{`+br+`{}}{ }`, false)
 			} else {
 				add(br, true)
 			}
