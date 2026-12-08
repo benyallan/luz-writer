@@ -5,7 +5,7 @@ PHILOSOPHY:JSON AST(git-friendly) under hood;Godot-4-style Inspector driven by d
 ## FILE nodes/<id>.ast.json (§2)
 NodeDocument{schemaVersion:"1.0.0",nodeId,doc:{type:"doc",content:[Block]},annotations:[Annotation],pluginData}
 Block(TipTap JSON){type,attrs?,content?,marks?,text?}
-Annotation{id,layer,anchorId(=annotationAnchor.id),authorType:"user"|"plugin",authorId,kind:"comment"|"suggestion",body,resolved,pluginData}
+Annotation{id,layer,anchorId(=annotationAnchor.id),authorType:"user"|"plugin",authorId,kind:"comment"|"suggestion",body,resolved,pluginData,originalText?,proposedText?,rationale?,status?:"pending"|"accepted"|"rejected"}(suggestion fields only for kind=suggestion,D-31)
 
 ## PropertyDescriptor (§3)
 ```ts
