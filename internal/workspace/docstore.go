@@ -1,0 +1,262 @@
+package workspace
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"sync"
+
+	"github.com/benyallan/luz-writer/internal/compiler/ast"
+	"github.com/benyallan/luz-writer/internal/platform/fsutil"
+	"github.com/benyallan/luz-writer/internal/platform/ids"
+)
+
+// nodesDir is the project subdirectory that holds node documents (I-02, I-WS-03).
+const nodesDir = "nodes"
+
+// nodeFileSuffix completes a node file name: nodes/<nodeID>.ast.json.
+const nodeFileSuffix = ".ast.json"
+
+// ErrNodeFileMissing is returned when nodes/<id>.ast.json does not exist. It also wraps
+// fs.ErrNotExist, so errors.Is(err, fs.ErrNotExist) holds as well.
+var ErrNodeFileMissing = fmt.Errorf("workspace: node file missing: %w", fs.ErrNotExist)
+
+// ErrNodeFileExists is returned by Create when the node file is already on disk.
+var ErrNodeFileExists = fmt.Errorf("workspace: node file already exists: %w", fs.ErrExist)
+
+// ErrInvalidNodeID is returned when a node id is not a canonical ULID. Node ids name files, so a
+// non-ULID id (such as "../evil") is treated as a path injection attempt: the error wraps
+// fsutil.ErrPathTraversal and the bridge maps it to ERR_PATH_TRAVERSAL.
+var ErrInvalidNodeID = fmt.Errorf("workspace: invalid node id: %w", fsutil.ErrPathTraversal)
+
+// ErrNodeFileCorrupt is returned by Load when the node file is not a decodable node document. The
+// decode error is joined to it, so both remain visible to errors.Is and errors.As.
+var ErrNodeFileCorrupt = errors.New("workspace: node file is corrupt")
+
+// ErrNodeIDMismatch is returned when doc.NodeID differs from the id of the file it is stored in.
+// It wraps ast.ErrValidationFailed, so the bridge maps it to ERR_VALIDATION_FAILED.
+var ErrNodeIDMismatch = fmt.Errorf("workspace: document nodeId does not match its file: %w", ast.ErrValidationFailed)
+
+// DocStore is the only component that reads and writes nodes/<id>.ast.json (I-WS-03).
+//
+// Every access to a node file goes through the per-node locks of a NodeLockRegistry
+// (specs/06 §5): Load takes RLock on that node, Save, Create and Delete take Lock on that node
+// only, so documents of different nodes are read and written in parallel. Writes use
+// fsutil.WriteJSONAtomic, so readers always see a complete file.
+//
+// A DocStore never holds more than one node lock at a time and never re-enters a lock it holds.
+//
+// Revisions are kept in memory, per node, for the lifetime of the store: they start at 0 and
+// every successful Save increments them by one. They are not persisted. Publishing
+// document:updated with the revision is the bridge's job (LW-078), not the store's.
+type DocStore struct {
+	root  string
+	locks *NodeLockRegistry
+	roles ast.RoleCatalog
+
+	mu        sync.Mutex // guards revisions
+	revisions map[string]uint64
+}
+
+// NewDocStore returns a store for the project at root. locks must be the registry shared by every
+// reader and writer of the project. A nil roles validates against ast.CoreRoles.
+func NewDocStore(root string, locks *NodeLockRegistry, roles ast.RoleCatalog) *DocStore {
+	if roles == nil {
+		roles = ast.CoreRoles{}
+	}
+	return &DocStore{
+		root:      root,
+		locks:     locks,
+		roles:     roles,
+		revisions: make(map[string]uint64),
+	}
+}
+
+// Load reads and decodes nodes/<nodeID>.ast.json under a shared lock on nodeID, released before
+// decoding. It returns an error wrapping ErrNodeFileMissing when the file does not exist, ErrInvalidNodeID when nodeID is
+// not a ULID, ErrNodeFileCorrupt when the file does not decode and ErrNodeIDMismatch when the stored nodeId differs from nodeID. Load does not run
+// the schema validator: a document that was valid when saved may name a plugin role that is not
+// loaded now, and it must still open.
+func (s *DocStore) Load(nodeID string) (ast.NodeDocument, error) {
+	if err := checkNodeID(nodeID); err != nil {
+		return ast.NodeDocument{}, err
+	}
+
+	unlock := s.locks.RLock(nodeID)
+	data, err := s.readNode(nodeID)
+	unlock()
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			// No such node: drop the lock entry this call created so lookups of absent ids
+			// do not grow the registry. Forget defers if anyone else holds or awaits it.
+			s.locks.Forget(nodeID)
+		}
+		return ast.NodeDocument{}, missingOr(nodeID, "read", err)
+	}
+
+	var doc ast.NodeDocument
+	if err := json.Unmarshal(data, &doc); err != nil {
+		return ast.NodeDocument{}, fmt.Errorf("workspace: decode node %s: %w", nodeID, errors.Join(ErrNodeFileCorrupt, err))
+	}
+	if doc.NodeID != nodeID {
+		return ast.NodeDocument{}, fmt.Errorf("workspace: node file %s holds nodeId %q: %w", nodeID, doc.NodeID, ErrNodeIDMismatch)
+	}
+	return doc, nil
+}
+
+// Save validates doc, then writes it atomically to nodes/<doc.NodeID>.ast.json under an exclusive
+// lock on that node only, and returns the node's new revision. The file name comes from
+// doc.NodeID, which must be a ULID. A document that fails validation is rejected before any lock
+// is taken and the file on disk is left untouched; the error wraps ast.ErrValidationFailed.
+// Save creates the file if it does not exist yet.
+func (s *DocStore) Save(doc ast.NodeDocument) (revision uint64, err error) {
+	if err := checkNodeID(doc.NodeID); err != nil {
+		return 0, err
+	}
+	if err := ast.Validate(doc, s.roles); err != nil {
+		return 0, fmt.Errorf("workspace: save node %s: %w", doc.NodeID, err)
+	}
+
+	unlock := s.locks.Lock(doc.NodeID)
+	defer unlock()
+
+	if err := s.ensureNodesDir(); err != nil {
+		return 0, err
+	}
+	path, err := s.nodePath(doc.NodeID)
+	if err != nil {
+		return 0, err
+	}
+	if err := fsutil.WriteJSONAtomic(path, doc); err != nil {
+		return 0, fmt.Errorf("workspace: save node %s: %w", doc.NodeID, err)
+	}
+
+	s.mu.Lock()
+	s.revisions[doc.NodeID]++
+	revision = s.revisions[doc.NodeID]
+	s.mu.Unlock()
+	return revision, nil
+}
+
+// Create writes ast.NewEmptyDocument(nodeID) to a new nodes/<nodeID>.ast.json under an exclusive
+// lock on nodeID. It fails with ErrNodeFileExists rather than overwrite an existing document.
+// Create does not change the node's revision.
+func (s *DocStore) Create(nodeID string) error {
+	if err := checkNodeID(nodeID); err != nil {
+		return err
+	}
+
+	unlock := s.locks.Lock(nodeID)
+	defer unlock()
+
+	path, err := s.nodePath(nodeID)
+	if err != nil {
+		return err
+	}
+	if _, err := os.Lstat(path); err == nil {
+		return fmt.Errorf("workspace: create node %s: %w", nodeID, ErrNodeFileExists)
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return fmt.Errorf("workspace: create node %s: %w", nodeID, err)
+	}
+	if err := s.ensureNodesDir(); err != nil {
+		return err
+	}
+	if err := fsutil.WriteJSONAtomic(path, ast.NewEmptyDocument(nodeID)); err != nil {
+		return fmt.Errorf("workspace: create node %s: %w", nodeID, err)
+	}
+	return nil
+}
+
+// Delete removes nodes/<nodeID>.ast.json under an exclusive lock on nodeID, drops the node's
+// revision and then forgets the node's lock entry (the registry defers the removal until the last
+// holder or waiter releases it). It returns an error wrapping ErrNodeFileMissing when the file
+// does not exist.
+func (s *DocStore) Delete(nodeID string) error {
+	if err := checkNodeID(nodeID); err != nil {
+		return err
+	}
+
+	unlock := s.locks.Lock(nodeID)
+	defer unlock()
+
+	path, err := s.nodePath(nodeID)
+	if err != nil {
+		return err
+	}
+	if err := os.Remove(path); err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			s.locks.Forget(nodeID)
+		}
+		return missingOr(nodeID, "delete", err)
+	}
+
+	s.mu.Lock()
+	delete(s.revisions, nodeID)
+	s.mu.Unlock()
+
+	s.locks.Forget(nodeID)
+	return nil
+}
+
+// Revision returns the number of successful saves of nodeID since the store was created (or since
+// the node was last deleted). Unknown ids report 0.
+func (s *DocStore) Revision(nodeID string) uint64 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.revisions[nodeID]
+}
+
+// checkNodeID rejects a nodeID that is not a canonical ULID. It touches no file and takes no lock,
+// so every method calls it first.
+func checkNodeID(nodeID string) error {
+	if !ids.IsValid(nodeID) {
+		return fmt.Errorf("workspace: node id %q: %w", nodeID, ErrInvalidNodeID)
+	}
+	return nil
+}
+
+// nodePath returns <root>/nodes/<nodeID>.ast.json, resolved through fsutil.SafeJoin as a second
+// guard after checkNodeID (it also rejects a nodes/ symlink that leaves root).
+//
+// The caller must hold the node's lock (RLock or Lock). SafeJoin inspects the file and resolves
+// symlinks in several steps, so a concurrent Delete of the same node between those steps would
+// make it fail with a bare lstat error; holding the lock rules that out.
+func (s *DocStore) nodePath(nodeID string) (string, error) {
+	path, err := fsutil.SafeJoin(s.root, filepath.Join(nodesDir, nodeID+nodeFileSuffix))
+	if err != nil {
+		return "", fmt.Errorf("workspace: node %s: %w", nodeID, err)
+	}
+	return path, nil
+}
+
+// readNode resolves and reads the node file. The caller must hold at least RLock on nodeID.
+func (s *DocStore) readNode(nodeID string) ([]byte, error) {
+	path, err := s.nodePath(nodeID)
+	if err != nil {
+		return nil, err
+	}
+	return os.ReadFile(path)
+}
+
+// ensureNodesDir creates <root>/nodes if it is missing.
+func (s *DocStore) ensureNodesDir() error {
+	dir, err := fsutil.SafeJoin(s.root, nodesDir)
+	if err != nil {
+		return fmt.Errorf("workspace: nodes dir: %w", err)
+	}
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return fmt.Errorf("workspace: nodes dir: %w", err)
+	}
+	return nil
+}
+
+// missingOr maps a not-exist error to ErrNodeFileMissing and wraps any other error as is.
+func missingOr(nodeID, op string, err error) error {
+	if errors.Is(err, fs.ErrNotExist) {
+		return fmt.Errorf("workspace: %s node %s: %w", op, nodeID, ErrNodeFileMissing)
+	}
+	return fmt.Errorf("workspace: %s node %s: %w", op, nodeID, err)
+}
