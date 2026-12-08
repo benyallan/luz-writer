@@ -4,9 +4,11 @@ import (
 	"cmp"
 	"context"
 	"fmt"
+	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -14,6 +16,7 @@ import (
 	"time"
 
 	"github.com/benyallan/luz-writer/internal/compiler/engines"
+	"github.com/benyallan/luz-writer/internal/compiler/texgen"
 )
 
 // coreBPartAIDs are the option IDs that CoreOptionsA declares (LW-035 card
@@ -63,10 +66,61 @@ var coreBWant = map[string]struct {
 	CoreBookmark:       {coreBBandPostLoad, false},
 }
 
-// coreBRender renders the TeX of o for engine with value, the way the LW-038
-// renderer is proposed to: EmitByEngine[engine], else the "*" fallback,
-// executed as a text/template with {Value: value}.
-func coreBRender(o PreambleOption, engine string, value any) (string, error) {
+// coreBDimension matches a TeX dimension such as "12pt", "-1.5mm" or ".5em".
+var coreBDimension = regexp.MustCompile(`^-?(\d+(\.\d*)?|\.\d+)(pt|mm|cm|in|bp|pc|dd|cc|sp|em|ex)$`)
+
+// coreBNormalizeForTest applies the D-33 normalisation of a value by control:
+// toggle→bool, select→a choice value, text/font-picker→EscapeTeX'd string,
+// number→finite float64, dimension→validated TeX dimension string.
+func coreBNormalizeForTest(o PreambleOption, value any) (any, error) {
+	switch o.Control {
+	case ControlToggle:
+		b, ok := value.(bool)
+		if !ok {
+			return nil, fmt.Errorf("%s: toggle value %#v is not a bool", o.ID, value)
+		}
+		return b, nil
+	case ControlSelect:
+		s, ok := value.(string)
+		if !ok || !slices.ContainsFunc(o.Choices, func(c OptionChoice) bool { return c.Value == s }) {
+			return nil, fmt.Errorf("%s: %#v is not a choice", o.ID, value)
+		}
+		return s, nil
+	case ControlText, ControlFontPicker:
+		s, ok := value.(string)
+		if !ok {
+			return nil, fmt.Errorf("%s: %#v is not a string", o.ID, value)
+		}
+		return texgen.EscapeTeX(s), nil
+	case ControlNumber:
+		var f float64
+		switch n := value.(type) {
+		case int:
+			f = float64(n)
+		case float64:
+			f = n
+		default:
+			return nil, fmt.Errorf("%s: %#v is not a number", o.ID, value)
+		}
+		if math.IsNaN(f) || math.IsInf(f, 0) {
+			return nil, fmt.Errorf("%s: %v is not finite", o.ID, f)
+		}
+		return f, nil
+	case ControlDimension:
+		s, ok := value.(string)
+		if !ok || !coreBDimension.MatchString(s) {
+			return nil, fmt.Errorf("%s: %#v is not a TeX dimension", o.ID, value)
+		}
+		return s, nil
+	}
+	return nil, fmt.Errorf("%s: unknown control %q", o.ID, o.Control)
+}
+
+// coreBRenderForTest renders the TeX of o for engine with value as D-33
+// specifies for the LW-038 renderer: EmitByEngine[engine], else the "*"
+// fallback; a string without "{{" verbatim; otherwise a text/template with
+// missingkey=error, no FuncMap, executed with {Value: <normalised value>}.
+func coreBRenderForTest(o PreambleOption, engine string, value any) (string, error) {
 	src, ok := o.EmitByEngine[engine]
 	if !ok {
 		src, ok = o.EmitByEngine[EmitFallbackEngine]
@@ -74,6 +128,14 @@ func coreBRender(o PreambleOption, engine string, value any) (string, error) {
 	if !ok {
 		return "", fmt.Errorf("%s: no emission for %s", o.ID, engine)
 	}
+	if !strings.Contains(src, "{{") {
+		return src, nil
+	}
+	v, err := coreBNormalizeForTest(o, value)
+	if err != nil {
+		return "", err
+	}
+	value = v
 	tpl, err := template.New(o.ID).Option("missingkey=error").Parse(src)
 	if err != nil {
 		return "", err
@@ -116,7 +178,7 @@ func coreBPreamble(t *testing.T, engine string, values map[string]any, only []st
 		if !ok {
 			v = byID[id].DefaultValue
 		}
-		tex, err := coreBRender(byID[id], engine, v)
+		tex, err := coreBRenderForTest(byID[id], engine, v)
 		if err != nil {
 			t.Fatalf("render %s: %v", id, err)
 		}
@@ -250,7 +312,7 @@ func TestCoreOptionsB_MicrotypeGolden(t *testing.T) {
 		engines.EngineXeLaTeX:  `\usepackage[protrusion=true,expansion=false]{microtype}`,
 		"unknown-engine":       `\usepackage[protrusion=true,expansion=false]{microtype}`,
 	} {
-		got, err := coreBRender(mt, engine, true)
+		got, err := coreBRenderForTest(mt, engine, true)
 		if err != nil || got != want {
 			t.Errorf("microtype on %s = %q, %v; want %q", engine, got, err, want)
 		}
@@ -418,7 +480,7 @@ func TestCoreOptionsB_ValueTemplates(t *testing.T) {
 		{CoreTocdepth, 0, `\setcounter{tocdepth}{0}`},
 	}
 	for _, c := range cases {
-		got, err := coreBRender(byID[c.id], engines.EngineLuaLaTeX, c.value)
+		got, err := coreBRenderForTest(byID[c.id], engines.EngineLuaLaTeX, c.value)
 		if err != nil || got != c.want {
 			t.Errorf("%s(%v) = %q, %v; want %q", c.id, c.value, got, err, c.want)
 		}
@@ -430,7 +492,7 @@ func TestCoreOptionsB_ValueTemplates(t *testing.T) {
 		}
 		seen := map[string]string{}
 		for _, ch := range o.Choices {
-			got, err := coreBRender(o, engines.EngineLuaLaTeX, ch.Value)
+			got, err := coreBRenderForTest(o, engines.EngineLuaLaTeX, ch.Value)
 			if err != nil {
 				t.Errorf("%s choice %s: %v", o.ID, ch.Value, err)
 			}
@@ -590,6 +652,70 @@ func TestCoreOptionsB_TeXSmoke(t *testing.T) {
 				}
 				t.Logf("%s %s: exit 0", eng.Binary, v.name)
 			})
+		}
+	}
+}
+
+// TestCoreOptionsB_TemplatesRenderPerEngine checks the D-33 rule: every
+// template parses and renders for DefaultValue and for every choice, on every
+// built-in engine and on an engine that only has the "*" fallback.
+func TestCoreOptionsB_TemplatesRenderPerEngine(t *testing.T) {
+	t.Parallel()
+	targets := []string{"unknown-engine"}
+	for _, eng := range engines.DefaultRegistry().All() {
+		targets = append(targets, eng.ID)
+	}
+	for _, o := range CoreOptionsB() {
+		values := []any{o.DefaultValue}
+		for _, ch := range o.Choices {
+			values = append(values, ch.Value)
+		}
+		for _, engine := range targets {
+			for _, v := range values {
+				got, err := coreBRenderForTest(o, engine, v)
+				if err != nil {
+					t.Errorf("%s on %s with %#v: %v", o.ID, engine, v, err)
+					continue
+				}
+				if got == "" || strings.Contains(got, "{{") || strings.Contains(got, "<no value>") {
+					t.Errorf("%s on %s with %#v rendered %q", o.ID, engine, v, got)
+				}
+			}
+		}
+	}
+}
+
+func TestCoreOptionsB_RenderRejectsValuesOutsideTheControl(t *testing.T) {
+	t.Parallel()
+	byID := map[string]PreambleOption{}
+	for _, o := range CoreOptionsB() {
+		byID[o.ID] = o
+	}
+	for _, c := range []struct {
+		id    string
+		value any
+	}{
+		{CoreSetspace, "triple"},
+		{CoreSetspace, 1},
+		{CoreParagraphStyle, nil},
+		{CoreTocdepth, "2"},
+		{CoreTocdepth, math.NaN()},
+		{CoreTocdepth, math.Inf(1)},
+	} {
+		if got, err := coreBRenderForTest(byID[c.id], engines.EngineLuaLaTeX, c.value); err == nil {
+			t.Errorf("%s(%#v) = %q, want an error", c.id, c.value, got)
+		}
+	}
+	// The helper's text and dimension normalisation, used by part A and
+	// plugin options rendered through the same rule.
+	text := PreambleOption{ID: "core.x", Control: ControlText}
+	if v, err := coreBNormalizeForTest(text, `50% & $`); err != nil || v != `50\% \& \$` {
+		t.Errorf("text normalisation = %#v, %v", v, err)
+	}
+	dim := PreambleOption{ID: "core.x", Control: ControlDimension}
+	for s, ok := range map[string]bool{"12pt": true, "-1.5mm": true, ".5em": true, "12": false, "1pt}": false, `\relax`: false} {
+		if _, err := coreBNormalizeForTest(dim, s); (err == nil) != ok {
+			t.Errorf("dimension %q accepted=%v, want %v", s, err == nil, ok)
 		}
 	}
 }

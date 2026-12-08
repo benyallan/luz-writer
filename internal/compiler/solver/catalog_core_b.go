@@ -81,10 +81,14 @@ const coreBLuzMacros = `\providecommand{\luzspan}[2]{#2}
 // the AST detector (LW-037) or through Requires. core.luz_macros is the
 // exception: it defaults to true because every body may use its macros.
 //
-// Value-bearing options (core.setspace, core.paragraph_style, core.tocdepth)
-// emit a text/template executed with {Value: <resolved value>}. Every other
-// EmitByEngine string has no template action and renders verbatim. The
-// renderer is LW-038.
+// EmitByEngine strings follow D-33. A string containing "{{" is a Go
+// text/template (default delimiters, builtins only, missingkey=error), and
+// the renderer (LW-038) executes it with {Value: <value normalised by
+// control>}. Any other string renders verbatim. Because "{{" always starts an
+// action, a literal TeX "{{" must not appear: write it as {{"{{"}} or avoid
+// it (e.g. `{ {{- .Value -}} }`, or \begingroup...\endgroup instead of an
+// extra brace group). Only core.setspace, core.paragraph_style and
+// core.tocdepth are templates; every other option here renders verbatim.
 //
 // Each call returns fresh values, so callers may modify the result.
 func CoreOptionsB() []PreambleOption {
