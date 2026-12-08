@@ -15,7 +15,7 @@ interface PropertyDescriptor{key:string;namespace:'core'|string/*reverse-DNS*/;t
 STORAGE:namespace core=>attrs[key];plugin=>attrs.pluginData[ns][key]
 
 ## BLOCK ATTRS core (§4.1) on paragraph|heading|blockquote|semanticContainer
-role:string="none"(select:none,chapter,section,subsection,epigraph,verse,+plugin roles)
+role:string="none"(select:none,chapter,section,subsection,epigraph,verse,+plugin roles)(chapter/section/subsection only on paragraph|heading,D-32)
 includeInToc:bool=false(toggle)
 tocLevel:1..4=1(select:chapter,section,subsection,subsubsection)
 tocTitle:string|null=null(text;null=>block text)
