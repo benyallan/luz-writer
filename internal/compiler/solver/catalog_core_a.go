@@ -3,12 +3,10 @@ package solver
 import (
 	"fmt"
 	"math"
-	"slices"
 	"strconv"
 	"strings"
 
 	"github.com/benyallan/luz-writer/internal/compiler/engines"
-	"github.com/benyallan/luz-writer/internal/compiler/texgen"
 	"github.com/benyallan/luz-writer/internal/domain/workspace"
 )
 
@@ -24,30 +22,20 @@ const (
 	CoreCsquotesID       = "core.csquotes"
 )
 
-// Placeholders used in the EmitByEngine templates of CoreOptionsA. They are
-// replaced by EmitCoreOptionA; a template without placeholders is emitted as
-// is.
-const (
-	// CoreAPlaceholderValue is the option value: a select choice (validated
-	// against Choices) or free text (passed through texgen.EscapeTeX).
-	CoreAPlaceholderValue = "{{value}}"
-	// CoreAPlaceholderOptions is the \documentclass option list, derived from
-	// the page geometry (twoside when margins are mirrored, else oneside).
-	CoreAPlaceholderOptions = "{{options}}"
-	// CoreAPlaceholderGeometry is the geometry package key list, derived from
-	// the page geometry (paper size, layout for bleed, margins).
-	CoreAPlaceholderGeometry = "{{geometry}}"
-)
-
 const coreANamespace = "core"
 
 // CoreOptionsA returns the core preamble options for document class, page
 // geometry, encoding, fonts and language (specs/03 §2.2, §3.1 bands
 // 100-249). Each call returns fresh values that the caller may modify.
 //
-// EmitByEngine entries are templates: they may hold the CoreAPlaceholder*
-// placeholders, which EmitCoreOptionA expands for a given value and page
-// geometry.
+// EmitByEngine values are Go text/template templates over {Value} (D-33);
+// the renderer (LW-038) normalises Value by control before executing them.
+//
+// core.geometry is a hidden text option whose value is not edited by the
+// user: the exporter (or LW-038) sets UserValues[CoreGeometryID] to
+// CoreAGeometryValue(profile.PageGeometry). Its empty DefaultValue keeps it
+// inactive until that value is supplied. Two-sided layout comes from the
+// geometry keys (twoside / twoside=false), not from \documentclass options.
 func CoreOptionsA() []PreambleOption {
 	pdfOnlyNote := "Not needed on %s: it reads UTF-8 natively and loads fonts with fontspec. " +
 		"inputenc/fontenc are only emitted for pdflatex."
@@ -60,7 +48,7 @@ func CoreOptionsA() []PreambleOption {
 			Namespace:    coreANamespace,
 			Category:     "document",
 			Label:        "Document class",
-			Description:  "LaTeX class of the document. Two-sided layout follows the mirrored margins of the export profile.",
+			Description:  "LaTeX class of the document.",
 			Control:      ControlSelect,
 			DefaultValue: "book",
 			Choices: []OptionChoice{
@@ -71,7 +59,7 @@ func CoreOptionsA() []PreambleOption {
 			},
 			Weight: 100,
 			EmitByEngine: map[string]string{
-				EmitFallbackEngine: `\documentclass[` + CoreAPlaceholderOptions + `]{` + CoreAPlaceholderValue + `}`,
+				EmitFallbackEngine: `\documentclass{ {{- .Value -}} }`,
 			},
 		},
 		{
@@ -79,12 +67,13 @@ func CoreOptionsA() []PreambleOption {
 			Namespace:    coreANamespace,
 			Category:     "page",
 			Label:        "Page geometry",
-			Description:  "Sets paper size, trim, bleed and margins from the export profile page geometry.",
-			Control:      ControlToggle,
-			DefaultValue: true,
+			Description:  "Paper size, trim, bleed and margins, taken from the export profile page geometry.",
+			Control:      ControlText,
+			DefaultValue: "",
+			Hidden:       true,
 			Weight:       150,
 			EmitByEngine: map[string]string{
-				EmitFallbackEngine: `\usepackage[` + CoreAPlaceholderGeometry + `]{geometry}`,
+				EmitFallbackEngine: `\usepackage[{{.Value}}]{geometry}`,
 			},
 		},
 		{
@@ -133,7 +122,7 @@ func CoreOptionsA() []PreambleOption {
 			Weight:               220,
 			Requires:             []string{CoreFontspecID},
 			EmitByEngine: map[string]string{
-				EmitFallbackEngine: `\setmainfont{` + CoreAPlaceholderValue + `}`,
+				EmitFallbackEngine: `\setmainfont{ {{- .Value -}} }`,
 			},
 		},
 		{
@@ -155,7 +144,7 @@ func CoreOptionsA() []PreambleOption {
 			},
 			Weight: 230,
 			EmitByEngine: map[string]string{
-				EmitFallbackEngine: `\usepackage[` + CoreAPlaceholderValue + `]{babel}`,
+				EmitFallbackEngine: `\usepackage[{{.Value}}]{babel}`,
 			},
 		},
 		{
@@ -175,88 +164,59 @@ func CoreOptionsA() []PreambleOption {
 	}
 }
 
-// EmitCoreOptionA returns the TeX that option o (one of CoreOptionsA) emits on
-// engineID for value and page geometry g. It picks EmitByEngine[engineID],
-// else the "*" fallback, and expands the CoreAPlaceholder* placeholders:
-//   - select values must be one of o.Choices;
-//   - free-text values (main font) are trimmed and passed through
-//     texgen.EscapeTeX (invariant I-03);
-//   - {{options}} and {{geometry}} come from g, which must pass
-//     g.Validate().
+// coreAMaxTeXMm is the largest dimension TeX accepts (\maxdimen,
+// 16383.99999pt), in millimetres, rounded down.
+const coreAMaxTeXMm = 5758
+
+// coreAGeometryForbidden are the characters that would break the geometry
+// key=value list or escape the \usepackage[...] argument.
+const coreAGeometryForbidden = `[]{}\%#$&^_~"`
+
+// CoreAGeometryValue returns the value of core.geometry for page geometry g:
+// the geometry package key list, in a fixed order. The exporter (or LW-038)
+// puts it into UserValues[CoreGeometryID]; the text normalisation of D-33
+// (EscapeTeX) leaves it unchanged.
 //
-// Errors wrap ErrInvalidOption (bad option, engine or value) or
-// workspace.ErrInvalidPageGeometry. Callers only emit active, enabled options.
-func EmitCoreOptionA(o PreambleOption, engineID string, value any, g workspace.PageGeometry) (string, error) {
-	tmpl, ok := o.EmitByEngine[engineID]
-	if !ok {
-		tmpl, ok = o.EmitByEngine[EmitFallbackEngine]
+//   - paperwidth/paperheight are the trim plus bleed on every side;
+//   - with bleed, layoutwidth/layoutheight are the trim and
+//     layouthoffset/layoutvoffset the bleed, so margins are measured from
+//     the trim edges;
+//   - top/bottom, then inner/outer when margins are mirrored, else
+//     left/right;
+//   - twoside when margins are mirrored, else twoside=false (geometry has
+//     no oneside key).
+//
+// Millimetres are rounded to 0.001 mm. g must pass g.Validate(), every
+// dimension must fit in a TeX dimension and the trim must stay positive
+// after rounding; failures wrap workspace.ErrInvalidPageGeometry.
+func CoreAGeometryValue(g workspace.PageGeometry) (string, error) {
+	if err := g.Validate(); err != nil {
+		return "", fmt.Errorf("solver: %s: %w", CoreGeometryID, err)
 	}
-	if !ok {
-		return "", fmt.Errorf("solver: %w %q: no emission for engine %q", ErrInvalidOption, o.ID, engineID)
+	dims := []struct {
+		key string
+		mm  float64
+	}{
+		{"paperwidth", g.PaperWidthMm()},
+		{"paperheight", g.PaperHeightMm()},
+		{"layoutwidth", g.TrimWidthMm},
+		{"layoutheight", g.TrimHeightMm},
+		{"bleed", g.BleedMm},
+		{"top", g.MarginTopMm},
+		{"bottom", g.MarginBottomMm},
+		{"inner", g.MarginInnerMm},
+		{"outer", g.MarginOuterMm},
+	}
+	for _, d := range dims {
+		if d.mm > coreAMaxTeXMm {
+			return "", fmt.Errorf("solver: %s: %w: %s %gmm exceeds the TeX maximum of %dmm",
+				CoreGeometryID, workspace.ErrInvalidPageGeometry, d.key, d.mm, coreAMaxTeXMm)
+		}
+	}
+	if coreAMm(g.TrimWidthMm) == "0mm" || coreAMm(g.TrimHeightMm) == "0mm" {
+		return "", fmt.Errorf("solver: %s: %w: trim rounds to 0mm", CoreGeometryID, workspace.ErrInvalidPageGeometry)
 	}
 
-	var pairs []string
-	switch o.ID {
-	case CoreDocumentClassID:
-		v, err := coreAChoiceValue(o, value)
-		if err != nil {
-			return "", err
-		}
-		if err := g.Validate(); err != nil {
-			return "", fmt.Errorf("solver: %s: %w", o.ID, err)
-		}
-		pairs = []string{CoreAPlaceholderValue, v, CoreAPlaceholderOptions, coreAClassOptions(g)}
-	case CoreGeometryID:
-		if err := g.Validate(); err != nil {
-			return "", fmt.Errorf("solver: %s: %w", o.ID, err)
-		}
-		pairs = []string{CoreAPlaceholderGeometry, coreAGeometryKeys(g)}
-	case CoreMainFontID:
-		s, ok := value.(string)
-		if !ok || strings.TrimSpace(s) == "" {
-			return "", fmt.Errorf("solver: %w %q: value must be a non-empty font name, got %#v", ErrInvalidOption, o.ID, value)
-		}
-		pairs = []string{CoreAPlaceholderValue, texgen.EscapeTeX(strings.TrimSpace(s))}
-	case CoreBabelID:
-		v, err := coreAChoiceValue(o, value)
-		if err != nil {
-			return "", err
-		}
-		pairs = []string{CoreAPlaceholderValue, v}
-	case CoreLegacyEncodingID, CoreFontspecID, CoreCsquotesID:
-		// Fixed emission, no placeholders.
-	default:
-		return "", fmt.Errorf("solver: %w %q: not a core part A option", ErrInvalidOption, o.ID)
-	}
-	if len(pairs) == 0 {
-		return tmpl, nil
-	}
-	return strings.NewReplacer(pairs...).Replace(tmpl), nil
-}
-
-// coreAChoiceValue returns value as a string if it is one of o.Choices (D-26:
-// select values are strings).
-func coreAChoiceValue(o PreambleOption, value any) (string, error) {
-	s, ok := value.(string)
-	if ok && slices.ContainsFunc(o.Choices, func(c OptionChoice) bool { return c.Value == s }) {
-		return s, nil
-	}
-	return "", fmt.Errorf("solver: %w %q: value %#v is not one of its choices", ErrInvalidOption, o.ID, value)
-}
-
-// coreAClassOptions returns the \documentclass options derived from g.
-func coreAClassOptions(g workspace.PageGeometry) string {
-	if g.MirrorMargins {
-		return "twoside"
-	}
-	return "oneside"
-}
-
-// coreAGeometryKeys returns the geometry package keys for g, in a fixed order.
-// The paper is the trim plus bleed on every side; with bleed the trimmed page
-// is the layout, centred on the paper, and margins are measured from the
-// layout (trim) edges. Mirrored margins use inner/outer, otherwise left/right.
-func coreAGeometryKeys(g workspace.PageGeometry) string {
 	keys := []string{
 		"paperwidth=" + coreAMm(g.PaperWidthMm()),
 		"paperheight=" + coreAMm(g.PaperHeightMm()),
@@ -274,11 +234,17 @@ func coreAGeometryKeys(g workspace.PageGeometry) string {
 		"bottom="+coreAMm(g.MarginBottomMm),
 	)
 	if g.MirrorMargins {
-		keys = append(keys, "inner="+coreAMm(g.MarginInnerMm), "outer="+coreAMm(g.MarginOuterMm))
+		keys = append(keys, "inner="+coreAMm(g.MarginInnerMm), "outer="+coreAMm(g.MarginOuterMm), "twoside")
 	} else {
-		keys = append(keys, "left="+coreAMm(g.MarginInnerMm), "right="+coreAMm(g.MarginOuterMm))
+		keys = append(keys, "left="+coreAMm(g.MarginInnerMm), "right="+coreAMm(g.MarginOuterMm), "twoside=false")
 	}
-	return strings.Join(keys, ",")
+	v := strings.Join(keys, ",")
+	// Defensive: formatted numbers never contain these, but the value is
+	// spliced into \usepackage[...] and must not break out of it.
+	if strings.ContainsAny(v, coreAGeometryForbidden) {
+		return "", fmt.Errorf("solver: %s: %w: unsafe key list %q", CoreGeometryID, workspace.ErrInvalidPageGeometry, v)
+	}
+	return v, nil
 }
 
 // coreAMm formats millimetres as a TeX dimension rounded to 0.001 mm, without
