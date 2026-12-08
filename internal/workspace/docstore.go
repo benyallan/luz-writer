@@ -32,6 +32,10 @@ var ErrNodeFileExists = fmt.Errorf("workspace: node file already exists: %w", fs
 // fsutil.ErrPathTraversal and the bridge maps it to ERR_PATH_TRAVERSAL.
 var ErrInvalidNodeID = fmt.Errorf("workspace: invalid node id: %w", fsutil.ErrPathTraversal)
 
+// ErrNodeFileCorrupt is returned by Load when the node file is not a decodable node document. The
+// decode error is joined to it, so both remain visible to errors.Is and errors.As.
+var ErrNodeFileCorrupt = errors.New("workspace: node file is corrupt")
+
 // ErrNodeIDMismatch is returned when doc.NodeID differs from the id of the file it is stored in.
 // It wraps ast.ErrValidationFailed, so the bridge maps it to ERR_VALIDATION_FAILED.
 var ErrNodeIDMismatch = fmt.Errorf("workspace: document nodeId does not match its file: %w", ast.ErrValidationFailed)
@@ -73,17 +77,16 @@ func NewDocStore(root string, locks *NodeLockRegistry, roles ast.RoleCatalog) *D
 
 // Load reads and decodes nodes/<nodeID>.ast.json under a shared lock on nodeID, released before
 // decoding. It returns an error wrapping ErrNodeFileMissing when the file does not exist, ErrInvalidNodeID when nodeID is
-// not a ULID and ErrNodeIDMismatch when the stored nodeId differs from nodeID. Load does not run
+// not a ULID, ErrNodeFileCorrupt when the file does not decode and ErrNodeIDMismatch when the stored nodeId differs from nodeID. Load does not run
 // the schema validator: a document that was valid when saved may name a plugin role that is not
 // loaded now, and it must still open.
 func (s *DocStore) Load(nodeID string) (ast.NodeDocument, error) {
-	path, err := s.nodePath(nodeID)
-	if err != nil {
+	if err := checkNodeID(nodeID); err != nil {
 		return ast.NodeDocument{}, err
 	}
 
 	unlock := s.locks.RLock(nodeID)
-	data, err := os.ReadFile(path)
+	data, err := s.readNode(nodeID)
 	unlock()
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
@@ -96,7 +99,7 @@ func (s *DocStore) Load(nodeID string) (ast.NodeDocument, error) {
 
 	var doc ast.NodeDocument
 	if err := json.Unmarshal(data, &doc); err != nil {
-		return ast.NodeDocument{}, fmt.Errorf("workspace: decode node %s: %w", nodeID, err)
+		return ast.NodeDocument{}, fmt.Errorf("workspace: decode node %s: %w", nodeID, errors.Join(ErrNodeFileCorrupt, err))
 	}
 	if doc.NodeID != nodeID {
 		return ast.NodeDocument{}, fmt.Errorf("workspace: node file %s holds nodeId %q: %w", nodeID, doc.NodeID, ErrNodeIDMismatch)
@@ -110,8 +113,7 @@ func (s *DocStore) Load(nodeID string) (ast.NodeDocument, error) {
 // is taken and the file on disk is left untouched; the error wraps ast.ErrValidationFailed.
 // Save creates the file if it does not exist yet.
 func (s *DocStore) Save(doc ast.NodeDocument) (revision uint64, err error) {
-	path, err := s.nodePath(doc.NodeID)
-	if err != nil {
+	if err := checkNodeID(doc.NodeID); err != nil {
 		return 0, err
 	}
 	if err := ast.Validate(doc, s.roles); err != nil {
@@ -122,6 +124,10 @@ func (s *DocStore) Save(doc ast.NodeDocument) (revision uint64, err error) {
 	defer unlock()
 
 	if err := s.ensureNodesDir(); err != nil {
+		return 0, err
+	}
+	path, err := s.nodePath(doc.NodeID)
+	if err != nil {
 		return 0, err
 	}
 	if err := fsutil.WriteJSONAtomic(path, doc); err != nil {
@@ -139,14 +145,17 @@ func (s *DocStore) Save(doc ast.NodeDocument) (revision uint64, err error) {
 // lock on nodeID. It fails with ErrNodeFileExists rather than overwrite an existing document.
 // Create does not change the node's revision.
 func (s *DocStore) Create(nodeID string) error {
-	path, err := s.nodePath(nodeID)
-	if err != nil {
+	if err := checkNodeID(nodeID); err != nil {
 		return err
 	}
 
 	unlock := s.locks.Lock(nodeID)
 	defer unlock()
 
+	path, err := s.nodePath(nodeID)
+	if err != nil {
+		return err
+	}
 	if _, err := os.Lstat(path); err == nil {
 		return fmt.Errorf("workspace: create node %s: %w", nodeID, ErrNodeFileExists)
 	} else if !errors.Is(err, fs.ErrNotExist) {
@@ -166,14 +175,17 @@ func (s *DocStore) Create(nodeID string) error {
 // holder or waiter releases it). It returns an error wrapping ErrNodeFileMissing when the file
 // does not exist.
 func (s *DocStore) Delete(nodeID string) error {
-	path, err := s.nodePath(nodeID)
-	if err != nil {
+	if err := checkNodeID(nodeID); err != nil {
 		return err
 	}
 
 	unlock := s.locks.Lock(nodeID)
 	defer unlock()
 
+	path, err := s.nodePath(nodeID)
+	if err != nil {
+		return err
+	}
 	if err := os.Remove(path); err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
 			s.locks.Forget(nodeID)
@@ -197,17 +209,36 @@ func (s *DocStore) Revision(nodeID string) uint64 {
 	return s.revisions[nodeID]
 }
 
-// nodePath checks that nodeID is a ULID and returns <root>/nodes/<nodeID>.ast.json, resolved
-// through fsutil.SafeJoin as a second guard (it also rejects a nodes/ symlink that leaves root).
-func (s *DocStore) nodePath(nodeID string) (string, error) {
+// checkNodeID rejects a nodeID that is not a canonical ULID. It touches no file and takes no lock,
+// so every method calls it first.
+func checkNodeID(nodeID string) error {
 	if !ids.IsValid(nodeID) {
-		return "", fmt.Errorf("workspace: node id %q: %w", nodeID, ErrInvalidNodeID)
+		return fmt.Errorf("workspace: node id %q: %w", nodeID, ErrInvalidNodeID)
 	}
+	return nil
+}
+
+// nodePath returns <root>/nodes/<nodeID>.ast.json, resolved through fsutil.SafeJoin as a second
+// guard after checkNodeID (it also rejects a nodes/ symlink that leaves root).
+//
+// The caller must hold the node's lock (RLock or Lock). SafeJoin inspects the file and resolves
+// symlinks in several steps, so a concurrent Delete of the same node between those steps would
+// make it fail with a bare lstat error; holding the lock rules that out.
+func (s *DocStore) nodePath(nodeID string) (string, error) {
 	path, err := fsutil.SafeJoin(s.root, filepath.Join(nodesDir, nodeID+nodeFileSuffix))
 	if err != nil {
 		return "", fmt.Errorf("workspace: node %s: %w", nodeID, err)
 	}
 	return path, nil
+}
+
+// readNode resolves and reads the node file. The caller must hold at least RLock on nodeID.
+func (s *DocStore) readNode(nodeID string) ([]byte, error) {
+	path, err := s.nodePath(nodeID)
+	if err != nil {
+		return nil, err
+	}
+	return os.ReadFile(path)
 }
 
 // ensureNodesDir creates <root>/nodes if it is missing.

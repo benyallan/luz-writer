@@ -315,8 +315,16 @@ func TestDocStore_LoadRejectsCorruptFile(t *testing.T) {
 	if err := os.WriteFile(dsNodeFile(root, dsNodeA), []byte(`{"nodeId":`), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.Load(dsNodeA); err == nil {
-		t.Fatal("Load of a truncated file succeeded")
+	_, err := s.Load(dsNodeA)
+	if !errors.Is(err, ErrNodeFileCorrupt) {
+		t.Fatalf("Load of a truncated file: err = %v, want ErrNodeFileCorrupt", err)
+	}
+	var syntaxErr *json.SyntaxError
+	if !errors.As(err, &syntaxErr) && !strings.Contains(err.Error(), "unexpected end of JSON input") {
+		t.Fatalf("Load of a truncated file lost the decode error: %v", err)
+	}
+	if errors.Is(err, ErrNodeFileMissing) {
+		t.Fatalf("corrupt file reported as missing: %v", err)
 	}
 }
 
@@ -524,6 +532,84 @@ func TestDocStore_ConcurrentSavesAndLoadsOnTenNodes(t *testing.T) {
 		}
 	}
 	assertNoTempFiles(t, root)
+}
+
+// TestDocStore_DeleteInterleavedWithSaveLoadCreate races Delete against every other operation on
+// the same few nodes. Each call must succeed or fail with a documented sentinel only: a file that
+// vanishes between path resolution and use must never surface as a bare filesystem error.
+func TestDocStore_DeleteInterleavedWithSaveLoadCreate(t *testing.T) {
+	t.Parallel()
+	s, locks, root := newTestDocStore(t, nil)
+
+	nodeIDs := []string{
+		"01JD000000000000000000DR01",
+		"01JD000000000000000000DR02",
+		"01JD000000000000000000DR03",
+	}
+	const goroutines, opsPerGoroutine = 12, 200
+
+	allowed := func(err error, sentinels ...error) bool {
+		if err == nil {
+			return true
+		}
+		for _, s := range sentinels {
+			if errors.Is(err, s) {
+				return true
+			}
+		}
+		return false
+	}
+
+	var wg sync.WaitGroup
+	for g := 0; g < goroutines; g++ {
+		wg.Add(1)
+		go func(g int) {
+			defer wg.Done()
+			for i := 0; i < opsPerGoroutine; i++ {
+				id := nodeIDs[(g+i)%len(nodeIDs)]
+				switch (g*7 + i) % 4 {
+				case 0:
+					if _, err := s.Save(docWithText(id, fmt.Sprintf("g%d-%d", g, i))); err != nil {
+						t.Errorf("Save %s: unexpected error %v", id, err)
+						return
+					}
+				case 1:
+					doc, err := s.Load(id)
+					if !allowed(err, ErrNodeFileMissing) {
+						t.Errorf("Load %s: unexpected error %v", id, err)
+						return
+					}
+					if err == nil && doc.NodeID != id {
+						t.Errorf("Load %s returned node %s", id, doc.NodeID)
+						return
+					}
+				case 2:
+					if err := s.Create(id); !allowed(err, ErrNodeFileExists) {
+						t.Errorf("Create %s: unexpected error %v", id, err)
+						return
+					}
+				case 3:
+					if err := s.Delete(id); !allowed(err, ErrNodeFileMissing) {
+						t.Errorf("Delete %s: unexpected error %v", id, err)
+						return
+					}
+				}
+			}
+		}(g)
+	}
+	wg.Wait()
+
+	// Every id ends either present and loadable or absent; nothing else is left behind.
+	for _, id := range nodeIDs {
+		if _, err := s.Load(id); !allowed(err, ErrNodeFileMissing) {
+			t.Fatalf("final Load %s: %v", id, err)
+		}
+		_ = s.Delete(id)
+	}
+	assertNoTempFiles(t, root)
+	if n := locks.entryCount(); n != 0 {
+		t.Fatalf("lock registry holds %d entries after deleting every node, want 0", n)
+	}
 }
 
 func assertNoTempFiles(t *testing.T, root string) {
