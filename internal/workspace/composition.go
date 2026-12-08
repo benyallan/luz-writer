@@ -3,10 +3,8 @@ package workspace
 import (
 	"errors"
 	"fmt"
-	"sync"
 
 	"github.com/benyallan/luz-writer/internal/domain/workspace"
-	"github.com/benyallan/luz-writer/internal/platform/fsutil"
 )
 
 // ErrCompositionNotFound is returned by ResolveComposition when no composition
@@ -17,24 +15,6 @@ var ErrCompositionNotFound = errors.New("workspace: composition not found")
 // has an unknown mode or strategy, or an explicit node id that is not in the
 // tree.
 var ErrInvalidComposition = errors.New("workspace: invalid composition")
-
-// errNoProject is returned by SaveCompositions when no project is open.
-//
-// LW-016 owns ErrProjectNotOpen (internal/workspace/errors.go); when it lands,
-// SaveCompositions must return that sentinel instead.
-var errNoProject = errors.New("workspace: no project open")
-
-// Service holds the single open project.
-//
-// MINIMAL STUB (LW-019): LW-016 owns this type and its constructor in
-// project.go. It is declared here only because SaveCompositions is a method
-// on it and LW-016 is not merged yet. The field names match LW-016's
-// contract; LW-016 moves the declaration into project.go and deletes it here.
-type Service struct {
-	mu       sync.RWMutex
-	root     string
-	manifest *workspace.ProjectManifest
-}
 
 // SaveCompositions replaces the compositions of the open project and writes
 // project.luz.json atomically.
@@ -48,21 +28,13 @@ func (s *Service) SaveCompositions(c []workspace.BuildComposition) error {
 	defer s.mu.Unlock()
 
 	if s.manifest == nil {
-		return errNoProject
+		return ErrProjectNotOpen
 	}
 
 	next := *s.manifest
 	next.Compositions = cloneCompositions(c)
-	if err := workspace.ValidateManifest(next); err != nil {
+	if err := s.writeManifestLocked(next); err != nil {
 		return err
-	}
-
-	path, err := fsutil.SafeJoin(s.root, "project.luz.json")
-	if err != nil {
-		return err
-	}
-	if err := fsutil.WriteJSONAtomic(path, next); err != nil {
-		return fmt.Errorf("workspace: save compositions: %w", err)
 	}
 	s.manifest = &next
 	return nil
