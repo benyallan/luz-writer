@@ -28,6 +28,9 @@ var dtTexgenToOption = map[string]string{
 	texgen.FeatureXcolor:   dtXcolor,
 	texgen.FeatureUlem:     dtUlem,
 	texgen.FeatureHyperref: dtHyperref,
+	texgen.FeatureGraphicx: dtGraphicx,
+	texgen.FeatureBooktabs: dtBooktabs,
+	texgen.FeatureTabularx: dtTabularx,
 }
 
 type dtAttrs = map[string]any

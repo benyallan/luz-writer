@@ -1,0 +1,7 @@
+% features: graphicx
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=0.3333\linewidth]{assets/fig.png}
+\caption{Third}
+\end{figure}
+

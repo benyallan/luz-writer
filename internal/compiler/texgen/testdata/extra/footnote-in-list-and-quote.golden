@@ -1,0 +1,7 @@
+% features: none
+\begin{quote}
+\begin{itemize}
+\item Quoted item\footnote{\emph{Deep note.}}
+\end{itemize}
+\end{quote}
+

@@ -1,0 +1,3 @@
+% features: hyperref
+\chapter[Title]{Title\footnote{About \href{https://example.com}{this}.}}
+

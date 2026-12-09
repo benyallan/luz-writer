@@ -1,0 +1,7 @@
+% features: graphicx,hyperref
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=0.5\linewidth]{assets/fig.png}
+\phantomsection\label{fig-2}
+\end{figure}
+

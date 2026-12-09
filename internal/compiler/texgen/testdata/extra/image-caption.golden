@@ -1,0 +1,8 @@
+% features: graphicx
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=0.8\linewidth]{assets/fig.png}
+\caption{A figure: 50\% \& \#1 \textbackslash{} x\_y \textasciitilde{}}
+\label{fig-1}
+\end{figure}
+

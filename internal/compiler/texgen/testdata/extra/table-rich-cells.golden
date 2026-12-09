@@ -1,0 +1,12 @@
+% features: booktabs,tabularx
+\begin{tabularx}{\linewidth}{XX}
+\toprule
+{Blocks} & {Inline} \\
+\midrule
+{First.\par Second.\par \begin{itemize}
+\item i
+\item j\newline{}k
+\end{itemize}} & {Noted\footnote{Cell note.}\par \textbf{bold}} \\
+\bottomrule
+\end{tabularx}
+

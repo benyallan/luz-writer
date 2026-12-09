@@ -1,0 +1,6 @@
+% features: graphicx
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=\linewidth]{assets/fig.png}
+\end{figure}
+

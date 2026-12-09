@@ -1,0 +1,16 @@
+% features: none
+\begin{enumerate}
+\setcounter{\csname @enumctr\endcsname}{2}
+\item Third
+\item Fourth
+
+\begin{enumerate}
+\setcounter{\csname @enumctr\endcsname}{1}
+\item b
+\end{enumerate}
+\end{enumerate}
+
+\begin{enumerate}
+\item Plain start
+\end{enumerate}
+

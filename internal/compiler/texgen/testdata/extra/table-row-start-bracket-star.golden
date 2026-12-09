@@ -1,0 +1,11 @@
+% features: booktabs,tabularx
+\begin{tabularx}{\linewidth}{XX}
+\toprule
+{[h] header} & {*h} \\
+\midrule
+{[b] after midrule} & {x} \\
+{*star after a row end} & {y} \\
+{[c] after a row end} & {*z} \\
+\bottomrule
+\end{tabularx}
+

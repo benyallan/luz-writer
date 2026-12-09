@@ -1,0 +1,7 @@
+% features: graphicx
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=0.4\linewidth]{assets/my fig_1.png}
+\caption{Spaced}
+\end{figure}
+
