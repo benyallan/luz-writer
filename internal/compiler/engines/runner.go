@@ -57,7 +57,8 @@ func (ExecRunner) LookPath(name string) (string, error) {
 // Run starts name directly (no shell) and waits for it. name must be an
 // absolute path or a bare program name; a bare name is resolved with
 // LookPath. Output beyond MaxOutputBytes is dropped. When ctx is done the
-// process is killed.
+// process and all of its descendants are killed (see newProcessTree for how
+// each platform does it).
 func (r ExecRunner) Run(ctx context.Context, dir string, name string, args ...string) ([]byte, []byte, error) {
 	if !filepath.IsAbs(name) {
 		if strings.ContainsRune(name, filepath.Separator) || strings.ContainsRune(name, '/') {
@@ -84,7 +85,15 @@ func (r ExecRunner) Run(ctx context.Context, dir string, name string, args ...st
 	// killed, stop waiting for them shortly after.
 	cmd.WaitDelay = time.Second
 
-	err := cmd.Run()
+	// The program and everything it spawns form one process tree. When ctx
+	// is done the whole tree is killed, not only the direct child, and any
+	// descendant still alive once the program has exited is killed too.
+	tree := newProcessTree(cmd)
+	if err := tree.start(); err != nil {
+		return stdout.Bytes(), stderr.Bytes(), err
+	}
+	err := cmd.Wait()
+	tree.release()
 	return stdout.Bytes(), stderr.Bytes(), err
 }
 

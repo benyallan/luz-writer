@@ -1,0 +1,18 @@
+//go:build !unix && !windows
+
+package engines
+
+import "os/exec"
+
+// processTree on platforms without process groups or job objects (js,
+// wasip1, plan9) falls back to exec.Cmd's default: only the direct child is
+// killed when the context is done. Luz Writer does not ship on these.
+type processTree struct {
+	cmd *exec.Cmd
+}
+
+func newProcessTree(cmd *exec.Cmd) *processTree { return &processTree{cmd: cmd} }
+
+func (t *processTree) start() error { return t.cmd.Start() }
+
+func (t *processTree) release() {}
