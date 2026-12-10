@@ -12,7 +12,7 @@ OUTPUT_PATTERN tokens:{projectSlug}{profileSlug}{nodeSlug}(required when split_p
 projectSlug:G-03 open(no manifest field)=>derived slugify(title)
 
 ## PREFLIGHT (§2) pure Go,before any compiler
-PF-ENG-001 error CustomTeX:pkg/cmd incompatible with engine(fontspec,\setmainfont,\directlua on pdflatex;inputenc/fontenc[T1] on lualatex|xelatex)
+PF-ENG-001 error CustomTeX:pkg/cmd incompatible with engine(fontspec,unicode-math,polyglossia,\fontspec,\setmainfont,\newfontfamily,\directlua,luacode on pdflatex;\directlua,luacode on xelatex;inputenc/fontenc[T1] on lualatex|xelatex,D-34)
 PF-ORD-002 warning|error CustomTeX:hyperref loaded before geometry,setspace,titlesec,float,cleveref;ulem without normalem
 PF-SYN-003 error CustomTeX:{} balance,\begin/\end pairs;ignore % comments+verbatim(uses Lex)
 PF-AST-004 error Project/CustomTeX:files in bookImage,\includegraphics,\input,\include,\addbibresource exist AND inside project dir
