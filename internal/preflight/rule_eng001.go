@@ -2,6 +2,7 @@ package preflight
 
 import (
 	"fmt"
+	"strconv"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -22,12 +23,19 @@ import (
 //     CJK characters or emoji, which LaTeX's utf8 input encoding never
 //     sets up, so the export fails before TeX instead of stopping on a
 //     fatal "Unicode character not set up" error. One diagnostic per line,
-//     at the first such character;
+//     at the first such character. The check is skipped when the source
+//     loads CJK or CJKutf8 (which typeset CJK on pdflatex; a stray emoji
+//     outside a CJK environment is then left to TeX), the bodies of `CJK`
+//     and `CJK*` environments are never checked, and characters
+//     the source declares with `\newunicodechar` or
+//     `\DeclareUnicodeCharacter` are exempt everywhere, the declaration
+//     included;
 //   - an unknown engine ID: one error and nothing else. An empty ID selects
 //     the default engine, as the solver does.
 //
 // The source is read with Lex, so matches inside `%` comments are ignored.
-// Verbatim material is still typeset, so its characters are checked.
+// Verbatim material is still typeset, so its characters are checked; the
+// body of a `comment` environment is not typeset, so it is not.
 // Every finding is an error.
 type EngineCompatRule struct{}
 
@@ -78,11 +86,33 @@ func (EngineCompatRule) Check(in Input) []PreFlightDiagnostic {
 	checkChars := !eng.Has(engines.CapNativeUTF8)
 
 	toks := Lex(in.Source)
-	lastCharLine := 0 // last line with a character diagnostic
+	var declared map[rune]bool
+	if checkChars {
+		var cjk bool
+		cjk, declared = unicodeSetup(toks)
+		checkChars = !cjk
+	}
+	lastCharLine := 0  // last line with a character diagnostic
+	inComment := false // inside a `comment` environment body
+	cjkDepth := 0      // nesting of `CJK` / `CJK*` environments
 	for i, t := range toks {
 		switch t.Kind {
 		case Command:
 			switch t.Value {
+			case `\begin`, `\end`:
+				if _, names, ok := packageArgs(toks, i+1); ok && len(names) == 1 {
+					begin := t.Value == `\begin`
+					switch names[0] {
+					case "comment":
+						inComment = begin
+					case "CJK", "CJK*":
+						if begin {
+							cjkDepth++
+						} else if cjkDepth > 0 {
+							cjkDepth--
+						}
+					}
+				}
 			case `\usepackage`, `\RequirePackage`:
 				opts, names, ok := packageArgs(toks, i+1)
 				if !ok {
@@ -118,8 +148,8 @@ func (EngineCompatRule) Check(in Input) []PreFlightDiagnostic {
 				}
 			}
 		case Text:
-			if checkChars {
-				checkUnsetChars(t, eng.ID, &lastCharLine, report)
+			if checkChars && !inComment && cjkDepth == 0 {
+				checkUnsetChars(t, eng.ID, declared, &lastCharLine, report)
 			}
 		}
 	}
@@ -128,6 +158,46 @@ func (EngineCompatRule) Check(in Input) []PreFlightDiagnostic {
 	}
 	SortDiagnostics(out)
 	return out
+}
+
+// unicodeSetup scans toks for the ways a pdflatex source sets up
+// characters beyond the kernel's utf8 definitions: cjk is true when it
+// loads the CJK or CJKutf8 package, and declared holds every character
+// given to `\newunicodechar{<char>}` or `\DeclareUnicodeCharacter{<hex>}`.
+// Order does not matter: a declaration anywhere in the source exempts the
+// character everywhere.
+func unicodeSetup(toks []Token) (cjk bool, declared map[rune]bool) {
+	declared = map[rune]bool{}
+	for i, t := range toks {
+		if t.Kind != Command {
+			continue
+		}
+		switch t.Value {
+		case `\usepackage`, `\RequirePackage`:
+			if _, names, ok := packageArgs(toks, i+1); ok {
+				for _, n := range names {
+					if n == "CJK" || n == "CJKutf8" {
+						cjk = true
+					}
+				}
+			}
+		case `\newunicodechar`:
+			if _, args, ok := packageArgs(toks, i+1); ok {
+				for _, a := range args {
+					for _, r := range a {
+						declared[r] = true
+					}
+				}
+			}
+		case `\DeclareUnicodeCharacter`:
+			if _, args, ok := packageArgs(toks, i+1); ok && len(args) == 1 {
+				if v, err := strconv.ParseUint(args[0], 16, 32); err == nil {
+					declared[rune(v)] = true
+				}
+			}
+		}
+	}
+	return cjk, declared
 }
 
 // packageArgs reads the `[options]{names}` arguments of a package-loading
@@ -267,10 +337,11 @@ func selectsT1(opts string) bool {
 }
 
 // checkUnsetChars reports the first character of each line of the Text
-// token t that pdflatex's utf8 input encoding never sets up. *lastLine is
+// token t that pdflatex's utf8 input encoding never sets up and that is
+// not in declared. *lastLine is
 // the last line already reported, shared across tokens so that each line
 // gets at most one diagnostic.
-func checkUnsetChars(t Token, engineID string, lastLine *int, report func(line, col int, msg, sugg string)) {
+func checkUnsetChars(t Token, engineID string, declared map[rune]bool, lastLine *int, report func(line, col int, msg, sugg string)) {
 	line, col := t.Line, t.Column
 	s := t.Value
 	for k := 0; k < len(s); {
@@ -286,7 +357,7 @@ func checkUnsetChars(t Token, engineID string, lastLine *int, report func(line, 
 			line++
 			col = 1
 		default:
-			if line != *lastLine && r != utf8.RuneError && unsetInPDFLaTeX(r) {
+			if line != *lastLine && r != utf8.RuneError && unsetInPDFLaTeX(r) && !declared[r] {
 				*lastLine = line
 				report(line, col,
 					fmt.Sprintf("character %U %q cannot be typeset by %s", r, r, engineID),
@@ -324,7 +395,9 @@ func unsetInPDFLaTeX(r rune) bool {
 	case unicode.In(r, unicode.Han, unicode.Hiragana, unicode.Katakana, unicode.Hangul, unicode.Bopomofo):
 		return true
 	case r >= 0x2E80 && r <= 0x2FDF, // CJK and Kangxi radicals
-		r >= 0x3000 && r <= 0x303F, // CJK symbols and punctuation
+		// CJK symbols and punctuation, except 〈 〉, which the kernel
+		// defines as \textlangle and \textrangle (utf8enc.dfu, ts1enc.dfu).
+		r >= 0x3000 && r <= 0x303F && r != 0x3008 && r != 0x3009,
 		r >= 0x3190 && r <= 0x31FF, // Kanbun, CJK strokes, Katakana ext.
 		r >= 0x3200 && r <= 0x33FF, // enclosed CJK, CJK compatibility
 		r >= 0xF900 && r <= 0xFAFF, // CJK compatibility ideographs

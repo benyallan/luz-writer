@@ -240,3 +240,85 @@ func TestEngineCompatRule_DeterministicAndConcurrent(t *testing.T) {
 	}
 	wg.Wait()
 }
+
+// cjkutf8Doc and newunicodecharDoc compile with
+// `pdflatex -no-shell-escape -halt-on-error` (review F1 on PR #56).
+const cjkutf8Doc = "\\documentclass{article}\\usepackage{CJKutf8}\n" +
+	"\\begin{document}\\begin{CJK}{UTF8}{gbsn}中文\\end{CJK}\\end{document}\n"
+
+const newunicodecharDoc = "\\documentclass{article}\\usepackage{pifont,newunicodechar}\n" +
+	"\\newunicodechar{★}{\\ding{72}}\n" +
+	"\\DeclareUnicodeCharacter{2764}{\\ding{164}}\n" +
+	"\\begin{document}\n★ and ❤ ok 〈b〉\n\\end{document}\n"
+
+func TestEngineCompatRule_PDFLaTeX_CJKPackagesSkipCharacterCheck(t *testing.T) {
+	t.Parallel()
+	for _, src := range []string{
+		cjkutf8Doc,
+		strings.Replace(cjkutf8Doc, "{CJKutf8}", "{CJK}", 1),
+		strings.Replace(cjkutf8Doc, `\usepackage{CJKutf8}`, `\RequirePackage[ ]{xcolor, CJKutf8}`, 1),
+	} {
+		if got := checkEng("pdflatex", src); got != nil {
+			t.Errorf("got %+v, want nil for %q", got, src)
+		}
+	}
+	// The package skips the check even outside a CJK environment; without
+	// it, or with the load commented out, the text is flagged.
+	bare := "\\begin{document}中文\\end{document}\n"
+	if got := checkEng("pdflatex", "\\usepackage{CJKutf8}\n"+bare); got != nil {
+		t.Errorf("with package: got %+v", got)
+	}
+	assertEng(t, checkEng("pdflatex", bare), []engHit{{1, 17, "U+4E2D"}})
+	assertEng(t, checkEng("pdflatex", "% \\usepackage{CJKutf8}\n"+bare), []engHit{{2, 17, "U+4E2D"}})
+}
+
+// TestEngineCompatRule_PDFLaTeX_CJKEnvironmentBodyExempt covers a body file
+// checked on its own: the CJK environment is exempt even when the package
+// is loaded elsewhere (the preamble), and only its body is.
+func TestEngineCompatRule_PDFLaTeX_CJKEnvironmentBodyExempt(t *testing.T) {
+	t.Parallel()
+	src := "\\begin{CJK}{UTF8}{gbsn}中文\n\\begin{CJK*}{UTF8}{gbsn}日本\\end{CJK*}\nれ\\end{CJK}\n" +
+		"\\end{CJK} after 中\n" // a stray \end does not go negative
+	assertEng(t, checkEng("pdflatex", src), []engHit{{4, 17, "U+4E2D"}})
+}
+
+func TestEngineCompatRule_PDFLaTeX_DeclaredCharactersExempt(t *testing.T) {
+	t.Parallel()
+	if got := checkEng("pdflatex", newunicodecharDoc); got != nil {
+		t.Fatalf("got %+v, want nil", got)
+	}
+	// Only the declared characters are exempt.
+	src := newunicodecharDoc + "★ ⭐\n"
+	assertEng(t, checkEng("pdflatex", src), []engHit{{7, 3, "U+2B50"}})
+	// A declaration after the use still exempts it.
+	late := "★\n\\newunicodechar{★}{x}\n"
+	if got := checkEng("pdflatex", late); got != nil {
+		t.Errorf("late declaration: got %+v", got)
+	}
+	// Malformed declarations exempt nothing.
+	for _, bad := range []string{
+		"\\DeclareUnicodeCharacter{zz}{x} ❤\n",
+		"\\DeclareUnicodeCharacter{\\x}{x} ❤\n",
+		"\\newunicodechar\\x{y} ❤\n",
+	} {
+		if got := checkEng("pdflatex", bad); len(got) != 1 {
+			t.Errorf("%q: got %+v, want one diagnostic", bad, got)
+		}
+	}
+}
+
+func TestEngineCompatRule_PDFLaTeX_KernelAngleBrackets(t *testing.T) {
+	t.Parallel()
+	if got := checkEng("pdflatex", "a 〈b〉 c\n"); got != nil {
+		t.Errorf("got %+v, want nil", got)
+	}
+	assertEng(t, checkEng("pdflatex", "〈「b」〉\n"), []engHit{{1, 2, "U+300C"}})
+}
+
+func TestEngineCompatRule_PDFLaTeX_CommentEnvironmentIgnored(t *testing.T) {
+	t.Parallel()
+	src := "\\begin{comment}\n中文 😀\n\\end{comment}\n" +
+		"\\begin {comment} 中\\end{comment}\n" +
+		"after 中\n"
+	assertEng(t, checkEng("pdflatex", src), []engHit{{5, 7, "U+4E2D"}})
+}
