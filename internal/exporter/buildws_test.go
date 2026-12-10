@@ -317,42 +317,11 @@ func TestBuildWorkspace_WriteFileRejectsSymlinkedDirOutside(t *testing.T) {
 	assertSame(t, "outside", before, snapshot(t, outside))
 }
 
-func TestBuildWorkspace_LinkAssetsSymlink(t *testing.T) {
+func TestBuildWorkspace_LinkAssetsPlacesReadOnlyCopies(t *testing.T) {
 	t.Parallel()
 	project, _ := newProject(t)
 	ws := newWS(t, project, "p")
-	err := ws.LinkAssets(project, []string{"assets/fig/b.png", "assets/a.png", "assets/a.png"})
-	if err != nil {
-		if runtime.GOOS == "windows" {
-			t.Skipf("LinkAssets: %v", err)
-		}
-		t.Fatal(err)
-	}
-	for rel, want := range map[string]string{"assets/a.png": "A", "assets/fig/b.png": "B"} {
-		p := filepath.Join(ws.Dir, filepath.FromSlash(rel))
-		info, err := os.Lstat(p)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if info.Mode()&fs.ModeSymlink == 0 {
-			t.Errorf("%s is %s, want a symlink", rel, info.Mode())
-		}
-		if got, err := os.ReadFile(p); err != nil || string(got) != want {
-			t.Errorf("%s = %q, %v; want %q", rel, got, err, want)
-		}
-	}
-	// Linking the same asset again is an error, not a silent overwrite.
-	if err := ws.LinkAssets(project, []string{"assets/a.png"}); !errors.Is(err, fs.ErrExist) {
-		t.Fatalf("relink = %v; want ErrExist", err)
-	}
-}
-
-func TestBuildWorkspace_LinkAssetsCopyFallback(t *testing.T) {
-	t.Parallel()
-	project, _ := newProject(t)
-	ws := newWS(t, project, "p")
-	ws.symlink = func(*os.Root, string, string) error { return errors.ErrUnsupported }
-	if err := ws.LinkAssets(project, []string{"assets/a.png", "assets/fig/b.png"}); err != nil {
+	if err := ws.LinkAssets(project, []string{"assets/fig/b.png", "assets/a.png", "assets/a.png"}); err != nil {
 		t.Fatal(err)
 	}
 	for rel, want := range map[string]string{"assets/a.png": "A", "assets/fig/b.png": "B"} {
@@ -362,19 +331,65 @@ func TestBuildWorkspace_LinkAssetsCopyFallback(t *testing.T) {
 			t.Fatal(err)
 		}
 		if !info.Mode().IsRegular() {
-			t.Errorf("%s is %s, want a regular file", rel, info.Mode())
+			t.Errorf("%s is %s, want a regular file (never a symlink)", rel, info.Mode())
 		}
-		if runtime.GOOS != "windows" && info.Mode().Perm()&0o222 != 0 {
+		if runtime.GOOS != "windows" && info.Mode().Perm() != 0o444 &&
+			info.Mode().Perm()&0o222 != 0 {
 			t.Errorf("%s mode %s, want read-only", rel, info.Mode())
 		}
 		if got, err := os.ReadFile(p); err != nil || string(got) != want {
 			t.Errorf("%s = %q, %v; want %q", rel, got, err, want)
 		}
 	}
+	// Placing the same asset again is an error, not a silent overwrite.
+	if err := ws.LinkAssets(project, []string{"assets/a.png"}); !errors.Is(err, fs.ErrExist) {
+		t.Fatalf("relink = %v; want ErrExist", err)
+	}
 	if err := ws.Cleanup(); err != nil {
 		t.Fatalf("Cleanup of read-only copies: %v", err)
 	}
 	assertGone(t, ws.Dir)
+}
+
+// TestBuildWorkspace_WriteThroughPlacedAssetKeepsProjectFile reproduces the review finding on
+// PR #55: TeX with openout_any=p may still \openout a relative assets/ path in the build
+// directory. Whatever is written there must never reach the project file.
+func TestBuildWorkspace_WriteThroughPlacedAssetKeepsProjectFile(t *testing.T) {
+	t.Parallel()
+	project, outside := newProject(t)
+	ws := newWS(t, project, "p")
+	if err := ws.LinkAssets(project, []string{"assets/a.png", "assets/fig/b.png"}); err != nil {
+		t.Fatal(err)
+	}
+	projAssets := filepath.Join(project, "assets")
+	projBefore := snapshot(t, projAssets)
+	outBefore := snapshot(t, outside)
+	for _, rel := range []string{"assets/a.png", "assets/fig/b.png"} {
+		placed := filepath.Join(ws.Dir, filepath.FromSlash(rel))
+		src := filepath.Join(project, filepath.FromSlash(rel))
+		if pi, err1 := os.Stat(placed); err1 == nil {
+			if si, err2 := os.Stat(src); err2 == nil && os.SameFile(pi, si) {
+				t.Fatalf("%s in the build dir is the project file itself", rel)
+			}
+		}
+		// Open for writing as TeX would (\openout truncates). As non-root this fails on the
+		// read-only copy; as root it succeeds, so force it and check the project afterwards.
+		if f, err := os.OpenFile(placed, os.O_WRONLY|os.O_TRUNC, 0); err == nil {
+			_, _ = f.WriteString("pwned")
+			_ = f.Close()
+		}
+		if err := os.Chmod(placed, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(placed, []byte("pwned"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if got, _ := os.ReadFile(placed); string(got) != "pwned" {
+			t.Fatalf("write to placed %s did not land: %q", rel, got)
+		}
+	}
+	assertSame(t, "project assets", projBefore, snapshot(t, projAssets))
+	assertSame(t, "outside", outBefore, snapshot(t, outside))
 }
 
 func TestBuildWorkspace_LinkAssetsRejectsEscapes(t *testing.T) {
@@ -433,13 +448,8 @@ func TestBuildWorkspace_LinkAssetsRejectsWorkspaceSymlinkOutside(t *testing.T) {
 	ws := newWS(t, project, "p")
 	symlinkOrSkip(t, outside, filepath.Join(ws.Dir, "assets"))
 	before := snapshot(t, outside)
-	for _, copyMode := range []bool{false, true} {
-		if copyMode {
-			ws.symlink = func(*os.Root, string, string) error { return errors.ErrUnsupported }
-		}
-		if err := ws.LinkAssets(project, []string{"assets/a.png"}); !errors.Is(err, fsutil.ErrPathTraversal) {
-			t.Fatalf("copy=%v: LinkAssets = %v; want ErrPathTraversal", copyMode, err)
-		}
+	if err := ws.LinkAssets(project, []string{"assets/a.png"}); !errors.Is(err, fsutil.ErrPathTraversal) {
+		t.Fatalf("LinkAssets = %v; want ErrPathTraversal", err)
 	}
 	assertSame(t, "outside", before, snapshot(t, outside))
 }
@@ -456,21 +466,18 @@ func TestBuildWorkspace_LinkAssetsSourceErrors(t *testing.T) {
 	}
 }
 
-func TestBuildWorkspace_WriteFileReplacesLinkedAssetNotTarget(t *testing.T) {
+func TestBuildWorkspace_WriteFileReplacesAssetCopy(t *testing.T) {
 	t.Parallel()
 	project, _ := newProject(t)
 	ws := newWS(t, project, "p")
 	if err := ws.LinkAssets(project, []string{"assets/a.png"}); err != nil {
-		if runtime.GOOS == "windows" {
-			t.Skip(err)
-		}
 		t.Fatal(err)
 	}
 	if err := ws.WriteFile("assets/a.png", []byte("new")); err != nil {
 		t.Fatal(err)
 	}
 	if got, _ := os.ReadFile(filepath.Join(project, "assets", "a.png")); string(got) != "A" {
-		t.Fatalf("project asset modified through link: %q", got)
+		t.Fatalf("project asset modified: %q", got)
 	}
 	if got, _ := os.ReadFile(filepath.Join(ws.Dir, "assets", "a.png")); string(got) != "new" {
 		t.Fatalf("workspace file = %q", got)
@@ -580,5 +587,38 @@ func TestNewRunID(t *testing.T) {
 	if other == id {
 		// 1 in 2^24; a repeat on the second draw almost surely means the suffix is not random.
 		t.Fatalf("two run ids for the same instant are equal: %q", id)
+	}
+}
+
+func TestBuildWorkspace_CleanupOnPanic(t *testing.T) {
+	t.Parallel()
+	project, _ := newProject(t)
+	var dir string
+	func() {
+		defer func() {
+			if r := recover(); r != "boom" {
+				t.Fatalf("recover() = %v; want boom", r)
+			}
+		}()
+		ws, err := NewBuildWorkspace(project, "p")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer ws.Cleanup()
+		dir = ws.Dir
+		if err := ws.LinkAssets(project, []string{"assets/a.png"}); err != nil {
+			t.Fatal(err)
+		}
+		if err := ws.WriteFile("main.tex", []byte("x")); err != nil {
+			t.Fatal(err)
+		}
+		panic("boom")
+	}()
+	if dir == "" {
+		t.Fatal("workspace not created")
+	}
+	assertGone(t, dir)
+	if got, _ := os.ReadFile(filepath.Join(project, "assets", "a.png")); string(got) != "A" {
+		t.Fatalf("project asset = %q", got)
 	}
 }

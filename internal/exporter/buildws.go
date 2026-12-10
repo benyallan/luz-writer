@@ -20,7 +20,7 @@ import (
 
 // This file implements step 1 of the pdf pipeline (spec04 §3.1, invariant I-04): every export
 // run gets its own build directory <projectRoot>/build/<profileId>-<runId>/, the referenced
-// project assets are made available under its assets/ subtree, and the generated .tex files
+// project assets are copied read-only under its assets/ subtree, and the generated .tex files
 // are written into it. Nothing is ever written outside that directory.
 //
 // Containment is enforced by *os.Root handles, not only by path checks: the workspace keeps
@@ -45,7 +45,7 @@ const (
 	maxRunIDAttempts = 16
 	// buildFilePerm is the mode of files written with WriteFile.
 	buildFilePerm fs.FileMode = 0o644
-	// copiedAssetPerm is the mode of assets copied (not linked) into the workspace: read-only.
+	// copiedAssetPerm is the mode of assets copied into the workspace: read-only.
 	copiedAssetPerm fs.FileMode = 0o444
 	// buildDirPerm is the mode of directories created inside the workspace.
 	buildDirPerm fs.FileMode = 0o755
@@ -72,9 +72,6 @@ type BuildWorkspace struct {
 	buildRoot *os.Root // <projectRoot>/build; nil after Cleanup
 	root      *os.Root // Dir; nil after Cleanup
 	name      string   // base name of Dir inside buildRoot
-	// symlink creates the link name (relative to root) pointing at target. It is a field so
-	// tests can force the copy fallback used where symlinks are not allowed (Windows).
-	symlink func(root *os.Root, target, name string) error
 }
 
 // NewBuildWorkspace creates <projectRoot>/build/<profileID>-<runID>/ and returns its workspace.
@@ -129,7 +126,6 @@ func NewBuildWorkspace(projectRoot, profileID string) (*BuildWorkspace, error) {
 		buildRoot: buildRoot,
 		root:      root,
 		name:      name,
-		symlink:   (*os.Root).Symlink,
 	}, nil
 }
 
@@ -177,18 +173,22 @@ func checkSegment(s string) error {
 //
 // Each rel is a project-relative path under assets/ (the form of bookImage.assetPath, for
 // example "assets/fig/a.png"); it is placed at the same relative path inside Dir, so the paths
-// that texgen writes into \includegraphics resolve from the build directory unchanged. Each
-// asset is a symlink to the project file; where symlinks cannot be created (Windows without
-// the privilege, some filesystems) the file is copied instead and made read-only (0444).
+// that texgen writes into \includegraphics resolve from the build directory unchanged.
+//
+// Every asset is a read-only (0444) copy, never a symlink: kpathsea's openout_any=p does not
+// stop TeX from opening a relative path such as assets/x.png for writing, so a symlink would
+// let a document overwrite the project file through the build directory (I-04). The source is
+// read through an *os.Root on projectRoot, so it cannot be a file outside the project even if
+// a symlink is swapped in after the checks.
 //
 // rel is validated on both sides: in the project with fsutil.SafeJoin (absolute paths, ".."
-// segments and symlinks resolving outside projectRoot are refused) and in the workspace by the
-// workspace root. A rel that fails either check, or that is not below assets/, returns an
+// segments and symlinks resolving outside projectRoot are refused) and in the workspace by
+// fsutil.SafeJoin on its parent directory and by the workspace root. A rel that fails either check, or that is not below assets/, returns an
 // error wrapping fsutil.ErrPathTraversal. The source must be a regular file. Duplicates in rel
-// are linked once; an asset already present in the workspace is an error.
+// are copied once; an asset already present in the workspace is an error (fs.ErrExist).
 //
 // LinkAssets validates every rel before creating anything, so an invalid entry leaves the
-// workspace untouched. An I/O error part way leaves the assets linked so far in place; Cleanup
+// workspace untouched. An I/O error part way leaves the assets copied so far in place; Cleanup
 // removes them with the rest of the workspace.
 func (b *BuildWorkspace) LinkAssets(projectRoot string, rel []string) error {
 	b.mu.Lock()
@@ -197,7 +197,7 @@ func (b *BuildWorkspace) LinkAssets(projectRoot string, rel []string) error {
 		return ErrWorkspaceClosed
 	}
 
-	type asset struct{ rel, src, dst string }
+	type asset struct{ rel, dst string }
 	names := slices.Clone(rel)
 	slices.Sort(names)
 	names = slices.Compact(names)
@@ -207,16 +207,15 @@ func (b *BuildWorkspace) LinkAssets(projectRoot string, rel []string) error {
 		if err != nil {
 			return fmt.Errorf("exporter: link asset: %w", err)
 		}
-		src, err := fsutil.SafeJoin(projectRoot, r)
-		if err != nil {
+		if _, err := fsutil.SafeJoin(projectRoot, r); err != nil {
 			return fmt.Errorf("exporter: link asset: %w", err)
 		}
-		// The parent directory only: an asset already linked here is a symlink leading out
-		// of Dir by design, and is reported below as fs.ErrExist.
+		// The parent directory only: the final name is created exclusively below, so an
+		// existing entry there (of any kind) is reported as fs.ErrExist, never followed.
 		if _, err := fsutil.SafeJoin(b.Dir, path.Dir(r)); err != nil {
 			return fmt.Errorf("exporter: link asset: %w", err)
 		}
-		assets = append(assets, asset{rel: r, src: src, dst: dst})
+		assets = append(assets, asset{rel: r, dst: dst})
 	}
 
 	projRoot, err := os.OpenRoot(projectRoot)
@@ -225,7 +224,7 @@ func (b *BuildWorkspace) LinkAssets(projectRoot string, rel []string) error {
 	}
 	defer projRoot.Close()
 	for _, a := range assets {
-		if err := b.linkAsset(projRoot, a.rel, a.src, a.dst); err != nil {
+		if err := b.copyAsset(projRoot, a.dst); err != nil {
 			return fmt.Errorf("exporter: link asset %q: %w", a.rel, err)
 		}
 	}
@@ -250,45 +249,26 @@ func assetName(rel string) (string, error) {
 	return filepath.FromSlash(rel), nil
 }
 
-// linkAsset places one asset: a symlink to the fully resolved source file, or a read-only copy
-// read through projRoot when the symlink cannot be created.
-func (b *BuildWorkspace) linkAsset(projRoot *os.Root, rel, src, dst string) error {
-	info, err := projRoot.Stat(filepath.FromSlash(rel))
+// copyAsset copies the regular file name of projRoot to the same name in the workspace,
+// read-only. The source is opened and checked through projRoot and the copy is created
+// exclusively through the workspace root; on failure the partial copy is removed.
+func (b *BuildWorkspace) copyAsset(projRoot *os.Root, name string) (err error) {
+	in, err := projRoot.Open(name)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+	info, err := in.Stat()
 	if err != nil {
 		return err
 	}
 	if !info.Mode().IsRegular() {
 		return fmt.Errorf("not a regular file (mode %s)", info.Mode().Type())
 	}
-	if err := b.root.MkdirAll(filepath.Dir(dst), buildDirPerm); err != nil {
+	if err := b.root.MkdirAll(filepath.Dir(name), buildDirPerm); err != nil {
 		return err
 	}
-	// Link to the resolved file, so the link does not depend on symlinks in the project that
-	// could be swapped after the check.
-	target, err := filepath.EvalSymlinks(src)
-	if err == nil {
-		target, err = filepath.Abs(target)
-	}
-	if err != nil {
-		return err
-	}
-	if err := b.symlink(b.root, target, dst); err == nil {
-		return nil
-	} else if errors.Is(err, fs.ErrExist) {
-		return err
-	}
-	return copyAsset(projRoot, b.root, filepath.FromSlash(rel), dst)
-}
-
-// copyAsset copies the regular file rel of projRoot to dst in root, read-only. The copy is
-// created exclusively; on failure the partial copy is removed.
-func copyAsset(projRoot, root *os.Root, rel, dst string) (err error) {
-	in, err := projRoot.Open(rel)
-	if err != nil {
-		return err
-	}
-	defer in.Close()
-	out, err := root.OpenFile(dst, os.O_WRONLY|os.O_CREATE|os.O_EXCL, copiedAssetPerm)
+	out, err := b.root.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, copiedAssetPerm)
 	if err != nil {
 		return err
 	}
@@ -297,7 +277,7 @@ func copyAsset(projRoot, root *os.Root, rel, dst string) (err error) {
 			err = cerr
 		}
 		if err != nil {
-			_ = root.Remove(dst)
+			_ = b.root.Remove(name)
 		}
 	}()
 	_, err = io.Copy(out, in)
@@ -308,8 +288,8 @@ func copyAsset(projRoot, root *os.Root, rel, dst string) (err error) {
 // parent directories. name is a relative path whose directory is checked with fsutil.SafeJoin
 // against Dir; the file is written with fsutil.AtomicWriteFileInRoot through the workspace root, so it can never land
 // outside Dir; an absolute name, a ".." segment or a symlink leading outside returns an error
-// wrapping fsutil.ErrPathTraversal. A final component that is a symlink (a linked asset) is
-// replaced by the new file, never written through.
+// wrapping fsutil.ErrPathTraversal. A final component that is a symlink is replaced by the new
+// file, never written through.
 func (b *BuildWorkspace) WriteFile(name string, data []byte) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -317,7 +297,7 @@ func (b *BuildWorkspace) WriteFile(name string, data []byte) error {
 		return ErrWorkspaceClosed
 	}
 	// SafeJoin checks the parent directory; the final component is checked by
-	// AtomicWriteFileInRoot, which replaces a symlink (a linked asset) instead of following it.
+	// AtomicWriteFileInRoot, which replaces a symlink instead of following it.
 	dir := filepath.Dir(filepath.FromSlash(name))
 	if _, err := fsutil.SafeJoin(b.Dir, dir); err != nil {
 		return fmt.Errorf("exporter: write build file: %w", err)
@@ -334,7 +314,7 @@ func (b *BuildWorkspace) WriteFile(name string, data []byte) error {
 }
 
 // Cleanup removes the workspace directory and everything in it, and releases its handles.
-// Symlinked assets are removed as links; the project files they point to are not touched.
+// A symlink inside it is removed as a link; whatever it points to is not touched.
 // Removal goes through the root on <projectRoot>/build, so it cannot reach outside it.
 // Cleanup is idempotent: later calls return nil. After Cleanup, LinkAssets and WriteFile
 // return ErrWorkspaceClosed.
