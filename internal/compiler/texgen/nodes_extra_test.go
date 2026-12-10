@@ -244,7 +244,9 @@ func TestEmitDocument_Spec02Example(t *testing.T) {
 	}
 }
 
-// annotationAnchor emits nothing, wherever it sits.
+// An annotationAnchor whose annotations are in an omit layer (explicit, or
+// missing from AnnotationModes) emits nothing, wherever it sits (LW-027:
+// other modes are tested in annotations_test.go).
 func TestEmitDocument_AnnotationAnchorEmitsNothing(t *testing.T) {
 	t.Parallel()
 	with := nodeDoc(
@@ -260,20 +262,25 @@ func TestEmitDocument_AnnotationAnchorEmitsNothing(t *testing.T) {
 		bullets(item(para(nil, txt("item")))),
 		table(row(td(para(nil, txt("cell"))))),
 	)
-	opts := EmitOptions{AnnotationModes: map[string]string{"l": "footnote"}}
-	got, gfs, err := EmitDocument(with, opts)
-	if err != nil {
-		t.Fatal(err)
-	}
-	want, wfs, err := EmitDocument(without, opts)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got != want || !reflect.DeepEqual(gfs, wfs) {
-		t.Errorf("anchors changed the output:\n got %q %v\nwant %q %v", got, gfs, want, wfs)
-	}
-	if strings.Contains(got, "SECRET") {
-		t.Error("annotation body emitted")
+	for _, opts := range []EmitOptions{
+		{AnnotationModes: map[string]string{"l": "omit"}},
+		{AnnotationModes: map[string]string{"other": "footnote"}},
+		{},
+	} {
+		got, gfs, err := EmitDocument(with, opts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want, wfs, err := EmitDocument(without, opts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got != want || !reflect.DeepEqual(gfs, wfs) {
+			t.Errorf("%v: anchors changed the output:\n got %q %v\nwant %q %v", opts.AnnotationModes, got, gfs, want, wfs)
+		}
+		if strings.Contains(got, "SECRET") {
+			t.Errorf("%v: annotation body emitted", opts.AnnotationModes)
+		}
 	}
 	only, fs, err := EmitDocument(nodeDoc(para(nil, anchorNode("A1"))), EmitOptions{})
 	if err != nil || only != "" || len(fs) != 0 || fs == nil {

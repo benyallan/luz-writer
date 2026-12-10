@@ -18,8 +18,8 @@ var ErrInvalidOptions = errors.New("texgen: invalid emit options")
 // EmitOptions tunes EmitDocument.
 type EmitOptions struct {
 	// AnnotationModes maps an annotation layer id to its export mode
-	// (omit|footnote|endnote|margin). It is read by LW-027; until then every
-	// annotationAnchor emits nothing.
+	// (omit|footnote|endnote|margin, ExportProfile.annotationLayers). A layer
+	// missing from the map is omit; any other value is ErrInvalidOptions.
 	AnnotationModes map[string]string
 	// BaseHeadingOffset moves every sectioning command down by this many
 	// levels (0..5), for a node emitted below a parent unit: with offset 1 a
@@ -34,11 +34,14 @@ type EmitOptions struct {
 // \begin{document}) and the features it uses.
 //
 // Every block of doc.content goes through EmitBlock, with the inline hook of
-// this package installed: footnotes become \footnote{…} and annotation
-// anchors emit nothing (D-31; LW-027 adds annotation layers). sceneBreak,
-// bookImage, lists and tables are emitted by nodes_extra.go. Blocks are
-// separated by one blank line and the body ends with a newline (it is empty
-// when nothing is emitted). NodeDocument.annotations never reach the body.
+// this package installed: footnotes become \footnote{…} and each
+// annotationAnchor emits the annotations of doc.Annotations anchored to it,
+// per the mode of their layer in opts.AnnotationModes (annotations.go,
+// LW-027): nothing for omit or a missing layer, \footnote, \endnote or
+// \marginnote otherwise. Resolved annotations and plugin suggestions are
+// never emitted. sceneBreak, bookImage, lists and tables are emitted by
+// nodes_extra.go. Blocks are separated by one blank line and the body ends
+// with a newline (it is empty when nothing is emitted).
 //
 // The input is not modified. Errors are *BlockError values whose Path starts
 // at the doc node ("content[2].content[0]").
@@ -46,12 +49,15 @@ func EmitDocument(doc ast.NodeDocument, opts EmitOptions) (body string, features
 	if opts.BaseHeadingOffset < 0 || opts.BaseHeadingOffset > maxHeadingOffset {
 		return "", nil, fmt.Errorf("%w: BaseHeadingOffset must be in 0..%d, got %d", ErrInvalidOptions, maxHeadingOffset, opts.BaseHeadingOffset)
 	}
+	if err := validateAnnotationModes(opts.AnnotationModes); err != nil {
+		return "", nil, err
+	}
 	root := doc.Doc
 	if root.Type != ast.NodeDoc {
 		return "", nil, &BlockError{NodeType: root.Type, Detail: "document root is not a doc node", Err: ErrUnsupportedBlock}
 	}
 	var e Emitter
-	installHooks(&e, opts)
+	installHooks(&e, opts, doc.Annotations)
 	for i, n := range root.Content {
 		if opts.BaseHeadingOffset > 0 {
 			n = shiftHeadings(n, opts.BaseHeadingOffset)
