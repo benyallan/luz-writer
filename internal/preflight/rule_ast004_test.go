@@ -1,0 +1,386 @@
+package preflight
+
+import (
+	"os"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/benyallan/luz-writer/internal/compiler/ast"
+)
+
+const astTestNode = "01JAAAAAAAAAAAAAAAAAAAAAAA"
+
+// astProject creates a project directory holding files (project-relative,
+// slash separated; a trailing "/" makes a directory) and returns its path.
+func astProject(t *testing.T, files ...string) string {
+	t.Helper()
+	root := t.TempDir()
+	for _, f := range files {
+		p := filepath.Join(root, filepath.FromSlash(f))
+		if strings.HasSuffix(f, "/") {
+			if err := os.MkdirAll(p, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			continue
+		}
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return root
+}
+
+// astSymlink creates the link name (project-relative) to target, skipping
+// the test where symlinks are not available.
+func astSymlink(t *testing.T, root, name, target string) {
+	t.Helper()
+	p := filepath.Join(root, filepath.FromSlash(name))
+	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, p); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+}
+
+// astOutsideFile creates a file outside every project and returns its path.
+func astOutsideFile(t *testing.T) string {
+	t.Helper()
+	p := filepath.Join(t.TempDir(), "secret.png")
+	if err := os.WriteFile(p, []byte("secret"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+// astDoc builds a document whose root holds a paragraph and one bookImage
+// per asset path.
+func astDoc(assets ...string) ast.Document {
+	d := ast.NewEmptyDocument(astTestNode)
+	for _, a := range assets {
+		d.Doc.Content = append(d.Doc.Content, ast.Node{
+			Type:  ast.NodeBookImage,
+			Attrs: map[string]any{"assetPath": a},
+		})
+	}
+	return d
+}
+
+func checkAstTex(root, src string) []PreFlightDiagnostic {
+	return AssetRule{}.Check(Input{EngineID: "lualatex", FilePath: "preambles/custom.tex", Source: src, ProjectRoot: root})
+}
+
+type astHit struct {
+	file      string
+	line, col int
+	msgPart   string
+}
+
+func assertAst(t *testing.T, got []PreFlightDiagnostic, want []astHit) {
+	t.Helper()
+	if len(got) != len(want) {
+		t.Fatalf("got %d diagnostics, want %d: %+v", len(got), len(want), got)
+	}
+	for i, w := range want {
+		g := got[i]
+		if g.RuleCode != "PF-AST-004" || g.Severity != SeverityError {
+			t.Errorf("[%d] header = %q %q", i, g.RuleCode, g.Severity)
+		}
+		if g.FilePath != w.file {
+			t.Errorf("[%d] file = %q, want %q", i, g.FilePath, w.file)
+		}
+		if g.Line != w.line || g.Column != w.col {
+			t.Errorf("[%d] position = %d:%d, want %d:%d (%s)", i, g.Line, g.Column, w.line, w.col, g.Message)
+		}
+		if !strings.Contains(g.Message, w.msgPart) {
+			t.Errorf("[%d] message = %q, want it to contain %q", i, g.Message, w.msgPart)
+		}
+		if g.Suggestion == "" {
+			t.Errorf("[%d] empty suggestion", i)
+		}
+	}
+}
+
+const (
+	astTex  = "preambles/custom.tex"
+	astNode = "nodes/" + astTestNode + ".ast.json"
+)
+
+func TestAssetRule_Code(t *testing.T) {
+	if got := (AssetRule{}).Code(); got != "PF-AST-004" {
+		t.Fatalf("Code() = %q", got)
+	}
+	var _ Rule = AssetRule{}
+}
+
+// Acceptance criterion 1.
+func TestAssetRule_NotFound(t *testing.T) {
+	root := astProject(t, "assets/present.png", "fig.gif")
+	got := AssetRule{}.Check(Input{
+		FilePath:    astTex,
+		Source:      `\includegraphics{fig}`,
+		ProjectRoot: root,
+		Docs:        []ast.Document{astDoc("assets/present.png", "assets/missing.png")},
+	})
+	assertAst(t, got, []astHit{
+		{astNode, 0, 0, `bookImage at doc.content[2] references "assets/missing.png", which is not found`},
+		{astTex, 1, 1, `\includegraphics file "fig" not found (tried "fig.pdf", "fig.png", "fig.jpg")`},
+	})
+}
+
+func TestAssetRule_CleanReferences(t *testing.T) {
+	root := astProject(t,
+		"assets/a.png", "assets/sub/b.jpg",
+		"figs/fig.png", "logo.pdf", "fig.v2.png", "bb.eps",
+		"chapters/one.tex", "two.tex", "notes.cfg", "plain.tex",
+		"refs.bib",
+	)
+	src := strings.Join([]string{
+		`\includegraphics{figs/fig}`,
+		`\includegraphics[width=\linewidth, trim={1 2 3 4}]{logo.pdf}`,
+		`\includegraphics*[0,0][10,10]{bb.eps}`,
+		`\includegraphics{{fig.v2}.png}`,
+		`\includegraphics [scale=2] % note`,
+		`  {logo}`,
+		`\input{chapters/one}`,
+		`\input{two.tex}`,
+		`\input{notes.cfg}`,
+		`\input plain.tex\relax`,
+		`\include{two}`,
+		`\addbibresource[location=local]{refs.bib}`,
+	}, "\n")
+	got := AssetRule{}.Check(Input{
+		FilePath:    astTex,
+		Source:      src,
+		ProjectRoot: root,
+		Docs:        []ast.Document{astDoc("assets/a.png", "assets/sub/b.jpg")},
+	})
+	if got != nil {
+		t.Fatalf("got %+v, want nil", got)
+	}
+}
+
+func TestAssetRule_EmptyInput(t *testing.T) {
+	if got := (AssetRule{}).Check(Input{}); got != nil {
+		t.Fatalf("got %+v", got)
+	}
+	if got := (AssetRule{}).Check(Input{Docs: []ast.Document{ast.NewEmptyDocument(astTestNode)}}); got != nil {
+		t.Fatalf("got %+v", got)
+	}
+}
+
+// Acceptance criterion 2.
+func TestAssetRule_OutsideProject(t *testing.T) {
+	root := astProject(t, "assets/", "x.png")
+	secret := astOutsideFile(t)
+	astSymlink(t, root, "assets/link.png", secret)
+	astSymlink(t, root, "link.png", secret)
+	astSymlink(t, root, "dangling.png", filepath.Join(filepath.Dir(secret), "nope.png"))
+	astSymlink(t, root, "escape", filepath.Dir(secret))
+
+	src := strings.Join([]string{
+		`\includegraphics{../secret.png}`,
+		`\input{/etc/passwd}`,
+		`\includegraphics{link.png}`,
+		`\includegraphics{dangling.png}`,
+		`\addbibresource{escape/secret.png}`,
+		`\includegraphics{C:/Windows/x.png}`,
+		`\include{a/../x}`,
+		`\input /etc/passwd`,
+	}, "\n")
+	got := AssetRule{}.Check(Input{
+		FilePath:    astTex,
+		Source:      src,
+		ProjectRoot: root,
+		Docs: []ast.Document{astDoc(
+			"../secret.png", "/etc/passwd", "assets/link.png", "assets/../x.png",
+			"assets/a\x00.png", `C:\x.png`, `\\server\share\x.png`,
+		)},
+	})
+	assertAst(t, got, []astHit{
+		{astNode, 0, 0, `doc.content[1] references "../secret.png", which is outside project`},
+		{astNode, 0, 0, `doc.content[2] references "/etc/passwd", which is outside project`},
+		{astNode, 0, 0, `doc.content[3] references "assets/link.png", which is outside project`},
+		{astNode, 0, 0, `doc.content[4] references "assets/../x.png", which is outside project`},
+		{astNode, 0, 0, `doc.content[5] references "assets/a\x00.png", which is outside project`},
+		{astNode, 0, 0, `doc.content[6] references "C:\\x.png", which is outside project`},
+		{astNode, 0, 0, `doc.content[7] references "\\\\server\\share\\x.png", which is outside project`},
+		{astTex, 1, 1, `\includegraphics file "../secret.png" is outside project`},
+		{astTex, 2, 1, `\input file "/etc/passwd.tex" is outside project`},
+		{astTex, 3, 1, `\includegraphics file "link.png" is outside project`},
+		{astTex, 4, 1, `\includegraphics file "dangling.png" is outside project`},
+		{astTex, 5, 1, `\addbibresource file "escape/secret.png" is outside project`},
+		{astTex, 6, 1, `\includegraphics file "C:/Windows/x.png" is outside project`},
+		{astTex, 7, 1, `\include file "a/../x.tex" is outside project`},
+		{astTex, 8, 1, `\input file "/etc/passwd.tex" is outside project`},
+	})
+}
+
+// TeX opens the first candidate that exists, so an escaping candidate is
+// reported even when a later one is a valid project file.
+func TestAssetRule_FirstCandidateDecides(t *testing.T) {
+	root := astProject(t, "fig.png", "chap")
+	secret := astOutsideFile(t)
+	astSymlink(t, root, "fig.pdf", secret)
+	astSymlink(t, root, "chap.tex", secret)
+	got := checkAstTex(root, "\\includegraphics{fig}\n\\input{chap}")
+	assertAst(t, got, []astHit{
+		{astTex, 1, 1, `\includegraphics file "fig.pdf" is outside project`},
+		{astTex, 2, 1, `\input file "chap.tex" is outside project`},
+	})
+}
+
+func TestAssetRule_SymlinkInsideProjectIsFine(t *testing.T) {
+	root := astProject(t, "real/fig.png", "assets/real.png")
+	astSymlink(t, root, "fig.png", "real/fig.png")
+	astSymlink(t, root, "assets/alias.png", "real.png")
+	got := AssetRule{}.Check(Input{
+		FilePath: astTex, Source: `\includegraphics{fig.png}`, ProjectRoot: root,
+		Docs: []ast.Document{astDoc("assets/alias.png")},
+	})
+	if got != nil {
+		t.Fatalf("got %+v, want nil", got)
+	}
+}
+
+func TestAssetRule_NotARegularFile(t *testing.T) {
+	root := astProject(t, "assets/dir.png/", "chapters/", "file.png")
+	got := AssetRule{}.Check(Input{
+		FilePath: astTex, Source: "\\input{chapters}\n\\includegraphics{file.png/x.png}", ProjectRoot: root,
+		Docs: []ast.Document{astDoc("assets/dir.png")},
+	})
+	assertAst(t, got, []astHit{
+		{astNode, 0, 0, `"assets/dir.png", which is not found`},
+		{astTex, 1, 1, `\input file "chapters" not found (tried "chapters.tex", "chapters")`},
+		{astTex, 2, 1, `\includegraphics file "file.png/x.png" not found`},
+	})
+}
+
+// The exporter copies only assets/ into the build workspace.
+func TestAssetRule_BookImageOutsideAssets(t *testing.T) {
+	root := astProject(t, "figs/a.png")
+	got := AssetRule{}.Check(Input{ProjectRoot: root, Docs: []ast.Document{astDoc("figs/a.png", "assetsx/b.png")}})
+	assertAst(t, got, []astHit{
+		{astNode, 0, 0, `"figs/a.png", which is not under assets/`},
+		{astNode, 0, 0, `"assetsx/b.png", which is not under assets/`},
+	})
+}
+
+func TestAssetRule_BookImageNesting(t *testing.T) {
+	root := astProject(t)
+	d := ast.NewEmptyDocument(astTestNode)
+	d.Doc.Content = append(d.Doc.Content, ast.Node{
+		Type: ast.NodeSemanticContainer,
+		Content: []ast.Node{
+			{Type: ast.NodeParagraph},
+			{Type: ast.NodeBookImage, Attrs: map[string]any{"assetPath": "assets/deep.png"}},
+			{Type: ast.NodeBookImage, Attrs: map[string]any{"assetPath": ""}},
+			{Type: ast.NodeBookImage, Attrs: map[string]any{"assetPath": 3}},
+			{Type: ast.NodeBookImage},
+		},
+	})
+	other := astDoc("assets/other.png")
+	other.NodeID = "01JBBBBBBBBBBBBBBBBBBBBBBB"
+	got := AssetRule{}.Check(Input{ProjectRoot: root, Docs: []ast.Document{other, d}})
+	assertAst(t, got, []astHit{
+		{astNode, 0, 0, `bookImage at doc.content[1].content[1] references "assets/deep.png"`},
+		{"nodes/01JBBBBBBBBBBBBBBBBBBBBBBB.ast.json", 0, 0, `"assets/other.png", which is not found`},
+	})
+}
+
+func TestAssetRule_IgnoredReferences(t *testing.T) {
+	root := astProject(t)
+	src := strings.Join([]string{
+		`% \includegraphics{missing}`,
+		`\begin{verbatim}`,
+		`\input{missing}`,
+		`\end{verbatim}`,
+		`\begin{comment}`,
+		`\include{missing}`,
+		`\end{comment}`,
+		`\verb|\input{missing}|`,
+		`\newcommand{\logo}[1]{\includegraphics[width=#1]{#1}}`,
+		`\includegraphics{\jobname-fig}`,
+		`\input{\detokenize{/etc/passwd}}`,
+		`\includegraphics`,
+		`\include{}`,
+		`\addbibresource x.bib`,
+		`\input`,
+	}, "\n")
+	if got := checkAstTex(root, src); got != nil {
+		t.Fatalf("got %+v, want nil", got)
+	}
+}
+
+func TestAssetRule_CaretNotation(t *testing.T) {
+	root := astProject(t)
+	got := checkAstTex(root, "x \\input{^^2e^^2e/secret}")
+	assertAst(t, got, []astHit{
+		{astTex, 1, 3, `\input file argument "^^2e^^2e/secret" uses ^^ notation`},
+	})
+}
+
+func TestAssetRule_NoProjectRoot(t *testing.T) {
+	got := AssetRule{}.Check(Input{FilePath: astTex, Source: `\input{a}`, Docs: []ast.Document{astDoc("assets/a.png")}})
+	assertAst(t, got, []astHit{
+		{astNode, 0, 0, "cannot be checked: no project root"},
+		{astTex, 1, 1, `\input file "a.tex" cannot be checked: no project root`},
+	})
+}
+
+func TestAssetRule_MissingProjectRoot(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "gone")
+	got := AssetRule{}.Check(Input{FilePath: astTex, Source: `\includegraphics{a.png}`, ProjectRoot: root})
+	assertAst(t, got, []astHit{{astTex, 1, 1, `\includegraphics file "a.png" cannot be checked: project root cannot be opened`}})
+}
+
+func TestAssetRule_Deterministic(t *testing.T) {
+	root := astProject(t, "assets/a.png")
+	in := Input{
+		FilePath: astTex, ProjectRoot: root,
+		Source: "\\includegraphics{x}\n\\input{../y}\n\\addbibresource{z.bib}",
+		Docs:   []ast.Document{astDoc("assets/a.png", "assets/b.png", "../c.png")},
+	}
+	want := AssetRule{}.Check(in)
+	if len(want) != 5 {
+		t.Fatalf("got %d diagnostics: %+v", len(want), want)
+	}
+	var wg sync.WaitGroup
+	for range 8 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if got := (AssetRule{}).Check(in); !reflect.DeepEqual(got, want) {
+				t.Errorf("concurrent Check differs: %+v", got)
+			}
+		}()
+	}
+	wg.Wait()
+}
+
+func TestTexCandidates(t *testing.T) {
+	tests := []struct {
+		cmd, arg string
+		want     []string
+	}{
+		{`\includegraphics`, "fig", []string{"fig.pdf", "fig.png", "fig.jpg"}},
+		{`\includegraphics`, "fig.eps", []string{"fig.eps"}},
+		{`\includegraphics`, "dir.v2/fig", []string{"dir.v2/fig.pdf", "dir.v2/fig.png", "dir.v2/fig.jpg"}},
+		{`\input`, "a", []string{"a.tex", "a"}},
+		{`\input`, "a.tex", []string{"a.tex"}},
+		{`\input`, "a.cfg", []string{"a.cfg.tex", "a.cfg"}},
+		{`\include`, "c", []string{"c.tex", "c"}},
+		{`\addbibresource`, "refs.bib", []string{"refs.bib"}},
+	}
+	for _, tt := range tests {
+		if got := texCandidates(tt.cmd, tt.arg); !reflect.DeepEqual(got, tt.want) {
+			t.Errorf("texCandidates(%s, %q) = %q, want %q", tt.cmd, tt.arg, got, tt.want)
+		}
+	}
+}
