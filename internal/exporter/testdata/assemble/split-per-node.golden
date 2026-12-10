@@ -1,0 +1,72 @@
+=== assets: assets/img.png
+=== preamble.generated.tex
+\documentclass{book}
+\usepackage[paperwidth=148mm,paperheight=210mm,top=20mm,bottom=20mm,inner=20mm,outer=30mm,twoside]{geometry}
+\usepackage{fontspec}
+\usepackage[brazilian]{babel}
+\usepackage{csquotes}
+\usepackage[protrusion=true,expansion=true]{microtype}
+\usepackage{setspace}
+\singlespacing
+\usepackage{indentfirst}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{tabularx}
+\usepackage[normalem]{ulem}
+\providecommand{\luzspan}[2]{#2}
+\newenvironment{luzepigraph}{\par\begin{flushright}\small\itshape}{\end{flushright}\par}
+\newenvironment{luzverse}{\begin{verse}}{\end{verse}}
+\newenvironment{luzblock}[1]{\par}{\par}
+\expandafter\newcommand\csname luz@sb@asterism\endcsname{\begingroup\centering *\quad*\quad*\par\endgroup}
+\expandafter\newcommand\csname luz@sb@blank\endcsname{}
+\expandafter\newcommand\csname luz@sb@line\endcsname{\begingroup\centering\rule{0.3\linewidth}{0.4pt}\par\endgroup}
+\newcommand{\luzscenebreak}[1]{\par\bigskip\csname luz@sb@#1\endcsname\bigskip\par}
+\AtBeginDocument{%
+\ifdefined\endnote\else\def\endnote#1{\footnote{#1}}\fi%
+\providecommand{\theendnotes}{}%
+\providecommand{\marginnote}[1]{\marginpar{#1}}%
+\providecommand{\phantomsection}{}%
+\providecommand{\texorpdfstring}[2]{#1}%
+}
+\usepackage{endnotes}
+\usepackage{marginnote}
+\setcounter{tocdepth}{2}
+=== main-one.tex (nodeSlug "one")
+\input{preamble.generated.tex}
+\begin{document}
+\chapter*{Chapter one}
+
+Body\endnote{An endnote.} and \uline{underlined} text.
+
+\section*{Child chapter}
+
+\begin{tabularx}{\linewidth}{X}
+\toprule
+{Head} \\
+\midrule
+{Cell\marginnote{A margin note.}} \\
+\bottomrule
+\end{tabularx}
+
+\theendnotes
+\end{document}
+=== main-pictures.tex (nodeSlug "pictures")
+\input{preamble.generated.tex}
+\begin{document}
+\chapter*{Pictures}
+
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=0.1\linewidth]{assets/img.png}
+\caption{A dot}
+\end{figure}
+
+Specials \textbackslash{} \{ \} \$ \& \# \textasciicircum{} \_ \% \textasciitilde{} stay text.
+\end{document}
+=== main-three.tex (nodeSlug "three")
+\input{preamble.generated.tex}
+\begin{document}
+\chapter*{Three}
+
+Last root.
+\end{document}

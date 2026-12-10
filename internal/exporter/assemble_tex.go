@@ -1,0 +1,318 @@
+package exporter
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
+
+	"github.com/benyallan/luz-writer/internal/compiler/ast"
+	"github.com/benyallan/luz-writer/internal/compiler/solver"
+	"github.com/benyallan/luz-writer/internal/compiler/texgen"
+	"github.com/benyallan/luz-writer/internal/domain/workspace"
+	"github.com/benyallan/luz-writer/internal/platform/fsutil"
+	wsvc "github.com/benyallan/luz-writer/internal/workspace"
+)
+
+// GeneratedPreambleFile is the preamble file name of a solver or plugin_preset profile
+// (references/04 §PIPELINE pdf step 2).
+const GeneratedPreambleFile = "preamble.generated.tex"
+
+// mergedTexFile is the body file of a merged composition.
+const mergedTexFile = "main.tex"
+
+// maxBaseHeadingOffset mirrors texgen's limit on EmitOptions.BaseHeadingOffset.
+const maxBaseHeadingOffset = 5
+
+// ErrUnknownTexFeature is returned by AssembleTex when texgen records a feature that has
+// no solver option in featureOptions: the generated preamble would miss its package.
+var ErrUnknownTexFeature = errors.New("exporter: texgen feature has no preamble option")
+
+// ErrInvalidAssembly is wrapped when the units cannot be written as .tex files: a split
+// unit without a usable slug, two units with the same file name, or a custom preamble
+// whose base name cannot be \input or collides with a unit file.
+var ErrInvalidAssembly = errors.New("exporter: invalid tex assembly")
+
+// featureOptions maps each feature name texgen records (EmitDocument's FeatureSet) to the
+// hidden core preamble option its macros need. The solver's AST detector covers most of
+// them already; annotation layers (endnotes, marginnote) depend on the export profile and
+// are only known from texgen. luz_macros is listed ahead of LW-145, which adds that
+// feature to texgen.
+var featureOptions = map[string]string{
+	texgen.FeatureXcolor:     solver.CoreXcolor,
+	texgen.FeatureUlem:       solver.CoreUlem,
+	texgen.FeatureHyperref:   solver.CoreHyperref,
+	texgen.FeatureGraphicx:   solver.CoreGraphicx,
+	texgen.FeatureBooktabs:   solver.CoreBooktabs,
+	texgen.FeatureTabularx:   solver.CoreTabularx,
+	texgen.FeatureEndnotes:   solver.CoreEndnotes,
+	texgen.FeatureMarginnote: solver.CoreMarginnotes,
+	"luz_macros":             solver.CoreLuzMacros,
+}
+
+// inputFileName is the set of preamble base names AssembleTex accepts in \input{…}:
+// nothing TeX treats specially, no spaces.
+var inputFileName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*$`)
+
+// DocLoader loads the AST document of a content node. *workspace.DocStore satisfies it.
+type DocLoader interface {
+	Load(nodeID string) (ast.NodeDocument, error)
+}
+
+// TexUnit is one body file of an assembly. NodeSlug is "" for a merged composition.
+type TexUnit struct {
+	FileName string
+	NodeSlug string
+	Content  []byte
+}
+
+// TexAssembly is the .tex output of one profile: the preamble file every unit \inputs,
+// the unit bodies, and the project-relative asset paths (bookImage assetPath, sorted,
+// unique) to pass to BuildWorkspace.LinkAssets.
+type TexAssembly struct {
+	Preamble     []byte
+	PreambleFile string
+	Units        []TexUnit
+	Assets       []string
+}
+
+// AssembleTex produces the .tex files of profile p for the resolved composition units
+// (references/04 §PIPELINE pdf steps 2–3).
+//
+// Bodies: each unit becomes main.tex (merged, RootSlug "") or main-<RootSlug>.tex
+// (split_per_node), holding \input{<PreambleFile>}, \begin{document}, the EmitDocument
+// body of each node in order (annotation layers from p.AnnotationLayers), \theendnotes
+// when any of its nodes records the endnotes feature, and \end{document}. Each node's
+// headings move down by its depth below the shallowest node of the unit (capped at 5),
+// so a child node's chapter becomes a section.
+//
+// Preamble:
+//   - solver and plugin_preset: s.SolveWithPageGeometry in Batch mode, with
+//     p.EngineID, p.PreambleValues, p.PageGeometry, and forced on the options of
+//     solver.DetectFeatures over every document plus the options of every texgen feature
+//     recorded (featureOptions). PreambleFile is preamble.generated.tex. A solver error,
+//     including one wrapping solver.ErrPreambleConflict, is returned wrapped.
+//   - custom_file: the bytes of p.CustomPreamblePath, read through projectRoot (so ".."
+//     segments, absolute paths and symlinks leading outside the project are refused,
+//     wrapping fsutil.ErrPathTraversal for the lexical cases), copied verbatim; the solver
+//     is not used and s may be nil. PreambleFile is the file's base name.
+//
+// Each node document is loaded once, even when split units share it. ctx is checked
+// before each node. The output is deterministic for the same inputs.
+func AssembleTex(ctx context.Context, p workspace.ExportProfile, projectRoot *os.Root, units []wsvc.ResolvedUnit, docs DocLoader, s *solver.Solver) (TexAssembly, error) {
+	var out TexAssembly
+
+	files, err := unitFileNames(units)
+	if err != nil {
+		return out, err
+	}
+
+	cache := map[string]ast.NodeDocument{}
+	var all []ast.Document
+	features := texgen.FeatureSet{}
+	assets := map[string]bool{}
+	bodies := make([][]string, len(units))
+	endnotes := make([]bool, len(units))
+
+	for ui, u := range units {
+		minDepth := 0
+		if len(u.Depths) > 0 {
+			minDepth = slices.Min(u.Depths)
+		}
+		for ni, n := range u.Nodes {
+			if err := ctx.Err(); err != nil {
+				return out, err
+			}
+			doc, ok := cache[n.ID]
+			if !ok {
+				if doc, err = docs.Load(n.ID); err != nil {
+					return out, fmt.Errorf("exporter: assemble tex: load node %s: %w", n.ID, err)
+				}
+				cache[n.ID] = doc
+				all = append(all, doc)
+				collectAssets(&doc.Doc, assets)
+			}
+			offset := 0
+			if ni < len(u.Depths) {
+				offset = min(u.Depths[ni]-minDepth, maxBaseHeadingOffset)
+			}
+			body, fs, err := texgen.EmitDocument(doc, texgen.EmitOptions{
+				AnnotationModes:   p.AnnotationLayers,
+				BaseHeadingOffset: offset,
+			})
+			if err != nil {
+				return out, fmt.Errorf("exporter: assemble tex: node %s: %w", n.ID, err)
+			}
+			for f, on := range fs {
+				if !on {
+					continue
+				}
+				features[f] = true
+				if f == texgen.FeatureEndnotes {
+					endnotes[ui] = true
+				}
+			}
+			if body != "" {
+				bodies[ui] = append(bodies[ui], body)
+			}
+		}
+	}
+
+	switch p.PreambleSource {
+	case workspace.PreambleSourceSolver, workspace.PreambleSourcePluginPreset:
+		out.Preamble, err = solvePreamble(p, s, all, features)
+		out.PreambleFile = GeneratedPreambleFile
+	case workspace.PreambleSourceCustomFile:
+		out.Preamble, out.PreambleFile, err = readCustomPreamble(projectRoot, p.CustomPreamblePath)
+	default:
+		err = fmt.Errorf("%w: preambleSource: unknown %q", ErrInvalidProfile, p.PreambleSource)
+	}
+	if err != nil {
+		return TexAssembly{}, err
+	}
+	if slices.Contains(files, out.PreambleFile) {
+		return TexAssembly{}, fmt.Errorf("%w: preamble file %q has the name of a unit file", ErrInvalidAssembly, out.PreambleFile)
+	}
+
+	out.Units = make([]TexUnit, len(units))
+	for i, u := range units {
+		out.Units[i] = TexUnit{
+			FileName: files[i],
+			NodeSlug: u.RootSlug,
+			Content:  unitContent(out.PreambleFile, bodies[i], endnotes[i]),
+		}
+	}
+	out.Assets = make([]string, 0, len(assets))
+	for a := range assets {
+		out.Assets = append(out.Assets, a)
+	}
+	slices.Sort(out.Assets)
+	return out, nil
+}
+
+// unitFileNames returns the body file name of each unit, checking split slugs and
+// uniqueness.
+func unitFileNames(units []wsvc.ResolvedUnit) ([]string, error) {
+	files := make([]string, len(units))
+	seen := map[string]bool{}
+	for i, u := range units {
+		name := mergedTexFile
+		if u.RootNodeID != "" || u.RootSlug != "" {
+			if !inputFileName.MatchString(u.RootSlug) {
+				return nil, fmt.Errorf("%w: unit %d (node %s): slug %q cannot name a .tex file", ErrInvalidAssembly, i, u.RootNodeID, u.RootSlug)
+			}
+			name = "main-" + u.RootSlug + ".tex"
+		}
+		if seen[name] {
+			return nil, fmt.Errorf("%w: two units would both be written to %q", ErrInvalidAssembly, name)
+		}
+		seen[name] = true
+		files[i] = name
+	}
+	return files, nil
+}
+
+// unitContent writes one unit body file.
+func unitContent(preambleFile string, bodies []string, endnotes bool) []byte {
+	var b strings.Builder
+	b.WriteString(`\input{` + preambleFile + "}\n")
+	b.WriteString("\\begin{document}\n")
+	for i, body := range bodies {
+		if i > 0 {
+			b.WriteString("\n")
+		}
+		b.WriteString(body)
+	}
+	if endnotes {
+		if len(bodies) > 0 {
+			b.WriteString("\n")
+		}
+		b.WriteString("\\theendnotes\n")
+	}
+	b.WriteString("\\end{document}\n")
+	return []byte(b.String())
+}
+
+// solvePreamble renders the generated preamble of a solver or plugin_preset profile.
+func solvePreamble(p workspace.ExportProfile, s *solver.Solver, docs []ast.Document, features texgen.FeatureSet) ([]byte, error) {
+	if s == nil {
+		return nil, errors.New("exporter: assemble tex: nil solver for a solver preamble")
+	}
+	forced := solver.DetectFeatures(docs)
+	names := make([]string, 0, len(features))
+	for f := range features {
+		names = append(names, f)
+	}
+	slices.Sort(names)
+	for _, f := range names {
+		id, ok := featureOptions[f]
+		if !ok {
+			return nil, fmt.Errorf("%w: %q", ErrUnknownTexFeature, f)
+		}
+		forced[id] = true
+	}
+	res, err := s.SolveWithPageGeometry(solver.SolveInput{
+		EngineID:   p.EngineID,
+		UserValues: p.PreambleValues,
+		Forced:     forced,
+		Mode:       solver.Batch,
+	}, p.PageGeometry)
+	if err != nil {
+		return nil, fmt.Errorf("exporter: assemble tex: preamble of profile %s: %w", p.ID, err)
+	}
+	return []byte(res.PreambleTex), nil
+}
+
+// readCustomPreamble reads the author preamble rel (project-relative, slash separated)
+// through root and returns its bytes and base name.
+func readCustomPreamble(root *os.Root, rel string) ([]byte, string, error) {
+	fail := func(err error) ([]byte, string, error) {
+		return nil, "", fmt.Errorf("exporter: assemble tex: custom preamble %q: %w", rel, err)
+	}
+	if root == nil {
+		return fail(errors.New("nil project root"))
+	}
+	if rel == "" || strings.ContainsAny(rel, "\\\x00") || !filepath.IsLocal(filepath.FromSlash(rel)) ||
+		slices.Contains(strings.Split(rel, "/"), "..") {
+		return fail(fmt.Errorf("not a relative path inside the project: %w", fsutil.ErrPathTraversal))
+	}
+	base := path.Base(rel)
+	if !inputFileName.MatchString(base) {
+		return fail(fmt.Errorf("%w: base name %q cannot be \\input", ErrInvalidAssembly, base))
+	}
+	f, err := root.Open(filepath.FromSlash(rel))
+	if err != nil {
+		return fail(err)
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return fail(err)
+	}
+	if !info.Mode().IsRegular() {
+		return fail(fmt.Errorf("not a regular file (mode %s)", info.Mode().Type()))
+	}
+	data, err := io.ReadAll(f)
+	if err != nil {
+		return fail(err)
+	}
+	return data, base, nil
+}
+
+// collectAssets records the assetPath of every bookImage below n.
+func collectAssets(n *ast.Node, out map[string]bool) {
+	if n.Type == ast.NodeBookImage {
+		if p, ok := n.Attrs["assetPath"].(string); ok && p != "" {
+			out[p] = true
+		}
+	}
+	for i := range n.Content {
+		collectAssets(&n.Content[i], out)
+	}
+}

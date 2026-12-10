@@ -1,0 +1,36 @@
+=== assets: assets/img.png
+=== my-book.tex
+\documentclass{book}
+% author preamble, kept byte for byte 	
+\usepackage{graphicx}
+=== main.tex (nodeSlug "")
+\input{my-book.tex}
+\begin{document}
+\chapter*{Chapter one}
+
+Body and \uline{underlined} text.
+
+\section*{Child chapter}
+
+\begin{tabularx}{\linewidth}{X}
+\toprule
+{Head} \\
+\midrule
+{Cell} \\
+\bottomrule
+\end{tabularx}
+
+\chapter*{Pictures}
+
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=0.1\linewidth]{assets/img.png}
+\caption{A dot}
+\end{figure}
+
+Specials \textbackslash{} \{ \} \$ \& \# \textasciicircum{} \_ \% \textasciitilde{} stay text.
+
+\chapter*{Three}
+
+Last root.
+\end{document}
