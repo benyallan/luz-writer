@@ -374,7 +374,9 @@ func firstTextblock(n ast.Node) ast.Node {
 func needsShortTitle(nodes []ast.Node) bool {
 	for _, c := range nodes {
 		switch c.Type {
-		case ast.NodeHardBreak, ast.NodeFootnote:
+		case ast.NodeHardBreak, ast.NodeFootnote, ast.NodeAnnotationAnchor:
+			// An annotationAnchor may emit a note (LW-027), whatever the
+			// export mode: the plain title keeps it out of the TOC.
 			return true
 		}
 		for _, m := range c.Marks {

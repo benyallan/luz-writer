@@ -1,0 +1,23 @@
+% features: booktabs,tabularx
+\chapter[Chapter one]{Chapter one}
+
+Body text continues.
+
+With a note\footnote{inside the note.}
+
+\begin{itemize}
+\item Item
+\end{itemize}
+
+\begin{tabularx}{\linewidth}{X}
+\toprule
+{Head} \\
+\midrule
+{Cell} \\
+\bottomrule
+\end{tabularx}
+
+\leavevmode\\{}[after] a break
+
+Two layers.
+

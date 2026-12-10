@@ -1,0 +1,23 @@
+% features: booktabs,endnotes,tabularx
+\chapter[Chapter one]{Chapter one\endnote{Heading note}}
+
+Body text\endnote{Specials \textbackslash{} \{ \} \$ \& \# \textasciicircum{} \_ \% \textasciitilde{} and a  paragraph break} continues.
+
+With a note\footnote{inside\endnote{Note inside a footnote} the note.}
+
+\begin{itemize}
+\item Item
+\end{itemize}
+
+\begin{tabularx}{\linewidth}{X}
+\toprule
+{Head} \\
+\midrule
+{Cell\endnote{Table note}} \\
+\bottomrule
+\end{tabularx}
+
+\endnote{Before a break}\leavevmode\\{}[after] a break
+
+Two layers\endnote{First note at M1}.
+

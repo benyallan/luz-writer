@@ -54,9 +54,11 @@ func init() {
 }
 
 // installHooks sets the inline hook that emits footnotes and annotation
-// anchors. EmitDocument calls it; tests may call it on a bare Emitter.
-func installHooks(e *Emitter, opts EmitOptions) {
-	h := &inlineHooks{e: e, opts: opts}
+// anchors. anns are the document annotations, compiled at their anchors per
+// opts.AnnotationModes (annotations.go, LW-027). EmitDocument calls it; tests
+// may call it on a bare Emitter.
+func installHooks(e *Emitter, opts EmitOptions, anns []ast.Annotation) {
+	h := &inlineHooks{e: e, opts: opts, notes: buildAnnotationIndex(anns, opts.AnnotationModes)}
 	e.inlineHook = h.emit
 }
 
@@ -64,6 +66,7 @@ func installHooks(e *Emitter, opts EmitOptions) {
 type inlineHooks struct {
 	e          *Emitter
 	opts       EmitOptions
+	notes      annotationIndex
 	inFootnote bool
 }
 
@@ -72,7 +75,7 @@ func (h *inlineHooks) emit(n ast.Node) (string, FeatureSet, error) {
 	case ast.NodeFootnote:
 		return h.footnote(n)
 	case ast.NodeAnnotationAnchor:
-		return annotationAnchorTeX(n, h.opts)
+		return h.notes.anchorTeX(n, h.inFootnote)
 	}
 	return "", nil, fmt.Errorf("%w: %s is not handled by the inline hook", ErrUnsupportedNode, n.Type)
 }
@@ -97,12 +100,6 @@ func (h *inlineHooks) footnote(n ast.Node) (string, FeatureSet, error) {
 		return "", nil, err
 	}
 	return `\footnote{` + tex + `}`, fs, nil
-}
-
-// annotationAnchorTeX emits nothing: annotations are not part of the body
-// (D-31) until LW-027 compiles annotation layers here from opts.
-func annotationAnchorTeX(ast.Node, EmitOptions) (string, FeatureSet, error) {
-	return "", nil, nil
 }
 
 // sceneBreakTeX renders \luzscenebreak{<ornament>}. A missing or null
