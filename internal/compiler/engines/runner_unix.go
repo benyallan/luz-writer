@@ -1,0 +1,53 @@
+//go:build unix
+
+package engines
+
+import (
+	"errors"
+	"os"
+	"os/exec"
+	"syscall"
+)
+
+// processTree puts the program in a new process group whose id is the
+// program's pid. Every descendant inherits that group unless it creates its
+// own (setsid or setpgid), so one kill(-pgid) reaches the whole tree.
+type processTree struct {
+	cmd *exec.Cmd
+}
+
+// newProcessTree configures cmd to start as a process-group leader and to
+// kill its whole group, instead of only itself, when its context is done.
+func newProcessTree(cmd *exec.Cmd) *processTree {
+	t := &processTree{cmd: cmd}
+	if cmd.SysProcAttr == nil {
+		cmd.SysProcAttr = &syscall.SysProcAttr{}
+	}
+	cmd.SysProcAttr.Setpgid = true
+	cmd.Cancel = t.kill
+	return t
+}
+
+func (t *processTree) start() error { return t.cmd.Start() }
+
+// kill sends SIGKILL to the program's process group. ESRCH means the group
+// is already empty, which exec.Cmd expects as os.ErrProcessDone.
+func (t *processTree) kill() error {
+	err := syscall.Kill(-t.cmd.Process.Pid, syscall.SIGKILL)
+	if errors.Is(err, syscall.ESRCH) {
+		return os.ErrProcessDone
+	}
+	return err
+}
+
+// release kills whatever is left in the group after Wait returned, such as
+// a background child of a program that exited normally. The group id stays
+// reserved while any member is alive, so this cannot reach an unrelated
+// group unless the group emptied and its id was reused in between, which
+// the kernel's pid allocation makes vanishingly unlikely in that window.
+func (t *processTree) release() {
+	if t.cmd.Process == nil {
+		return
+	}
+	_ = t.kill()
+}
