@@ -79,9 +79,9 @@ type TexAssembler func(ctx context.Context, p domain.ExportProfile, units []work
 type Option func(*Runner)
 
 // WithTexAssembler makes the runner check the generated TeX with the
-// generated-TeX rules (PF-ENG-001), so that solver, texgen and plugin
-// preset output is checked against the profile's engine, not only
-// user-written TeX. Without it the generated TeX is not checked.
+// generated-TeX rules (PF-ENG-001, PF-ORD-002 and PF-SYN-003), so that
+// solver, texgen and plugin preset output is checked against the profile's
+// engine, its package order and its syntax, not only user-written TeX. Without it the generated TeX is not checked.
 func WithTexAssembler(a TexAssembler) Option {
 	return func(r *Runner) { r.assemble = a }
 }
@@ -95,7 +95,9 @@ type ruleSet struct {
 	assets Rule
 	// refs (PF-REF-005) runs once per non-empty unit, scoped to that unit.
 	refs Rule
-	// generated rules run on every generated TeX file.
+	// generated rules run on every generated TeX file. PF-DOC-006 is not
+	// one of them: generated files hold \documentclass and
+	// \begin{document} by design.
 	generated []Rule
 }
 
@@ -105,7 +107,7 @@ func defaultRules() ruleSet {
 		source:    []Rule{EngineCompatRule{}, PackageOrderRule{}, SyntaxRule{}, DocumentBoundaryRule{}},
 		assets:    AssetRule{},
 		refs:      ReferenceRule{},
-		generated: []Rule{EngineCompatRule{}},
+		generated: []Rule{EngineCompatRule{}, PackageOrderRule{}, SyntaxRule{}},
 	}
 }
 
@@ -154,7 +156,8 @@ func NewRunner(ws Reader, comp CompositionResolver, opts ...Option) *Runner {
 //
 // With WithTexAssembler, and a profile that goes through TeX (pdf,
 // tex-bundle), the generated TeX of the non-empty units is also checked with
-// PF-ENG-001: every body file, and the generated preamble (a custom
+// PF-ENG-001, PF-ORD-002 and PF-SYN-003 (not PF-DOC-006, as generated files
+// hold \documentclass and \begin{document} by design): every body file, and the generated preamble (a custom
 // preamble is already checked as written). Diagnostics on generated files
 // carry the file's build-directory name (main.tex, preamble.generated.tex).
 //
