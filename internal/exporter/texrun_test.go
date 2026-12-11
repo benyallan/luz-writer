@@ -218,7 +218,7 @@ func TestTexEnv_Windows(t *testing.T) {
 		}
 		return "/leak"
 	}
-	env := texEnv(`/x/bin/xelatex`, "/b", "windows", getenv)
+	env := texEnv(`/x/bin/xelatex`, "/b", "", "windows", getenv)
 	keys := envKeys(env)
 	for _, k := range []string{"USERPROFILE", "TMP", "TEMP", "SystemRoot", "WINDIR", "HOME"} {
 		if !slices.Contains(keys, k) {

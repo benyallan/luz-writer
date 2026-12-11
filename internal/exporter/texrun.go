@@ -24,7 +24,8 @@ import (
 //   - §2 an environment built from an allowlist, never inherited;
 //   - §5 per-pass deadlines, RLIMIT_AS and RLIMIT_FSIZE through the engines trampoline, and a
 //     watchdog on the bytes TeX writes;
-//   - §6 (reduced, R-8) a per-run luaotfload cache and a read-only luaotfload.conf for lualatex;
+//   - §6 a per-run luaotfload cache, layered over the read-only app cache of luacache.go when
+//     TexRunOptions.LuaCache is set, and a read-only luaotfload.conf for lualatex;
 //   - §9 results are read back without following anything the run planted.
 
 const (
@@ -59,10 +60,10 @@ const (
 	luaotfloadConf   = "luaotfload.conf"
 )
 
-// luaotfloadConfData restricts luaotfload to the TEXMF trees (ADR-0002 §6, E18). It does not set
-// `update-live = false`: with the cold per-run cache of LW-050 that makes every fontspec document
-// fail, because luaotfload then has no names database and may not build one. LW-162 adds it
-// together with the seeding of the names database from the app cache.
+// luaotfloadConfData restricts luaotfload to the TEXMF trees (ADR-0002 §6, E18). It is the
+// config of a warm-up run and of a run without an app cache. It does not set
+// `update-live = false`: with a cold per-run cache luaotfload then has no names database and may
+// not build one. A run seeded from the app cache uses luaotfloadSeededConfData instead.
 const luaotfloadConfData = "[db]\nlocation-precedence = texmf\n"
 
 // texEngineArgs are the engine flags of ADR-0002 §1, before the main file. Never add --safer,
@@ -126,6 +127,13 @@ type TexRunOptions struct {
 	// is engines.SandboxLevelNone. It returns whether the user confirmed that they trust this
 	// project's TeX (ruling 1; the UI is LW-164). A nil callback counts as "not confirmed".
 	TrustConfirmed func(sandboxLevel string) bool
+
+	// LuaCache, when set, layers the read-only app luaotfload cache under lualatex runs
+	// (ADR-0002 §6). Nil keeps a cold per-run cache.
+	LuaCache *LuaCache
+	// FontSet is the profile's font set (the solver's font choices plus the imported fonts).
+	// A lualatex run with LuaCache warms its entry up first when it is missing.
+	FontSet LuaFontSet
 }
 
 // TexLimits are the limits a run applied (ADR-0002 R-9). A limit the platform could not enforce
@@ -244,7 +252,8 @@ func RunTex(ctx context.Context, r engines.CommandRunner, binary string, ws *Bui
 	if info, err := root.Lstat(mainFile); err != nil || !info.Mode().IsRegular() {
 		return res, fmt.Errorf("%w: %q is not a regular file in the build directory", ErrTexMainFile, mainFile)
 	}
-	if err := prepareTexRun(root, isLuaEngine(binary)); err != nil {
+	appCache, err := prepareTexRun(ctx, er, binary, root, opts)
+	if err != nil {
 		return res, fmt.Errorf("exporter: prepare tex run: %w", err)
 	}
 
@@ -263,7 +272,7 @@ func RunTex(ctx context.Context, r engines.CommandRunner, binary string, ws *Bui
 		args:     append(append([]string{}, texEngineArgs...), mainFile),
 		ws:       ws,
 		root:     root,
-		run:      engines.RunOptions{Dir: ws.Dir, Env: texEnv(binary, ws.Dir, runtime.GOOS, os.Getenv)},
+		run:      engines.RunOptions{Dir: ws.Dir, Env: texEnv(binary, ws.Dir, appCache, runtime.GOOS, os.Getenv)},
 		lim:      lim,
 		baseline: baseline,
 		interval: opts.WatchdogInterval,
@@ -320,8 +329,14 @@ func isLuaEngine(binary string) bool {
 // texEnv builds the complete engine environment of ADR-0002 §2. Nothing comes from the parent
 // except SystemRoot and WINDIR on Windows, read through getenv. In particular TEXMFOUTPUT, every
 // *INPUTS variable, TEXMFCNF, LUA_PATH, the user's PATH and the locale are never set (R-3).
-func texEnv(binary, buildDir, goos string, getenv func(string) string) []string {
+// appCache, when not empty, is the read-only app luaotfload cache entry, layered behind the
+// per-run cache in TEXMFCACHE (§6). TEXMFVAR is always the per-run cache.
+func texEnv(binary, buildDir, appCache, goos string, getenv func(string) string) []string {
 	texVar := filepath.Join(buildDir, texVarDirName)
+	texCache := texVar
+	if appCache != "" {
+		texCache += string(filepath.ListSeparator) + appCache
+	}
 	tmp := filepath.Join(buildDir, texTmpDirName)
 	env := []string{
 		"openout_any=p",
@@ -336,8 +351,7 @@ func texEnv(binary, buildDir, goos string, getenv func(string) string) []string 
 		"PATH=" + filepath.Dir(binary),
 		"HOME=" + buildDir,
 		"TEXMFVAR=" + texVar,
-		// The read-only app cache layer (ADR-0002 §6) is added by LW-162.
-		"TEXMFCACHE=" + texVar,
+		"TEXMFCACHE=" + texCache,
 		"TEXMFCONFIG=" + filepath.Join(buildDir, texConfigDirName),
 	}
 	if goos == "windows" {
@@ -377,9 +391,36 @@ func resolveTexLimits(opts TexRunOptions, assetBytes int64) TexLimits {
 	return l
 }
 
-// prepareTexRun creates the per-run directories of the §2 environment and, for lualatex, the
-// read-only luaotfload.conf (R-8). It can run again on the same workspace (split_per_node).
-func prepareTexRun(root *os.Root, lua bool) error {
+// prepareTexRun is the cache preparation hook of a run. It creates the per-run directories of
+// the §2 environment and, for lualatex, the read-only luaotfload.conf (R-8). With
+// opts.LuaCache it also gets the app cache entry of opts.FontSet (warming it up when missing),
+// seeds the names database into the per-run cache and returns the entry, which texEnv layers
+// into TEXMFCACHE (§6, E15). It can run again on the same workspace (split_per_node).
+func prepareTexRun(ctx context.Context, r engines.EnvRunner, binary string, root *os.Root, opts TexRunOptions) (string, error) {
+	if err := makeRunDirs(root); err != nil {
+		return "", err
+	}
+	if !isLuaEngine(binary) {
+		return "", nil
+	}
+	conf, entry := luaotfloadConfData, ""
+	if opts.LuaCache != nil {
+		e, ok, err := opts.LuaCache.entryFor(ctx, r, binary, root, opts)
+		if err != nil {
+			return "", err
+		}
+		if ok {
+			if err := seedLuaNames(root, e); err != nil {
+				return "", fmt.Errorf("seed the luaotfload names database: %w", err)
+			}
+			conf, entry = luaotfloadSeededConfData, e
+		}
+	}
+	return entry, writeLuaotfloadConf(root, conf)
+}
+
+// makeRunDirs creates the per-run directories of the §2 environment.
+func makeRunDirs(root *os.Root) error {
 	for _, d := range []string{texVarDirName, texConfigDirName, texTmpDirName} {
 		if err := root.Mkdir(d, buildDirPerm); err != nil {
 			if !errors.Is(err, fs.ErrExist) {
@@ -390,9 +431,11 @@ func prepareTexRun(root *os.Root, lua bool) error {
 			}
 		}
 	}
-	if !lua {
-		return nil
-	}
+	return nil
+}
+
+// writeLuaotfloadConf writes ./luaotfload.conf with mode 0444 (§6).
+func writeLuaotfloadConf(root *os.Root, conf string) error {
 	if err := root.Remove(luaotfloadConf); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return err
 	}
@@ -400,7 +443,7 @@ func prepareTexRun(root *os.Root, lua bool) error {
 	if err != nil {
 		return err
 	}
-	_, werr := f.WriteString(luaotfloadConfData)
+	_, werr := f.WriteString(conf)
 	if cerr := f.Close(); werr == nil {
 		werr = cerr
 	}

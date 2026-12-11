@@ -87,6 +87,8 @@ const (
 	// grantExec is read and execute: system and TeX trees, the engine dir.
 	grantExec = 'x'
 	// grantRead is read only: fontconfig, the app cache, single files.
+	// The app luaotfload cache is the only read grant allowed under home
+	// (exemptAppCacheRoot).
 	grantRead = 'r'
 	// grantBuild is the build dir: every right but execute and the
 	// creation of symlinks and special files (E14).
@@ -439,7 +441,23 @@ func texGrants(engine, buildDir string, env []string, home string) ([]string, er
 	if trees == 0 {
 		return nil, errors.New("no TEXMF tree survived the grant filter")
 	}
+	exempt := exemptAppCacheRoot(homeR)
 	for _, c := range appCaches {
+		if exempt != "" && isAncestorOrSelf(exempt, c) {
+			// The app luaotfload cache (§6, LW-162) is the one read grant
+			// allowed under home: the exempt root itself or an entry in
+			// it, read only. The home check is skipped for it alone; the
+			// ancestor checks still apply.
+			if ok, why := filterGrant(c, []string{homeR, build}, "", ""); !ok {
+				slog.Warn("tex sandbox: read grant refused", "path", c, "reason", why)
+				continue
+			}
+			if !seen[c] {
+				seen[c] = true
+				grants = append(grants, string(rune(grantRead))+c)
+			}
+			continue
+		}
 		add(grantRead, c, []string{homeR, build})
 	}
 	grants = append(grants, string(rune(grantBuild))+build)
@@ -493,6 +511,33 @@ func resolveOrClean(p string) string {
 		return r
 	}
 	return filepath.Clean(p)
+}
+
+// appCacheExemptDir returns the app luaotfload cache root of ADR-0002 §6,
+// <os.UserCacheDir()>/luz-writer/texmf-var. It must stay the same path as
+// exporter.AppLuaCacheDir. It is a variable so that tests can replace it.
+var appCacheExemptDir = func() string {
+	d, err := os.UserCacheDir()
+	if err != nil || !filepath.IsAbs(d) {
+		return ""
+	}
+	return filepath.Join(d, "luz-writer", "texmf-var")
+}
+
+// exemptAppCacheRoot returns the resolved app cache root that may be granted
+// under home, or "" when there is none or it is unsafe: it must be an
+// absolute path that exists and is neither "/" nor home nor an ancestor of
+// home.
+func exemptAppCacheRoot(home string) string {
+	d := appCacheExemptDir()
+	if d == "" || !filepath.IsAbs(d) {
+		return ""
+	}
+	r, err := filepath.EvalSymlinks(d)
+	if err != nil || r == "/" || (home != "" && isAncestorOrSelf(r, home)) {
+		return ""
+	}
+	return r
 }
 
 // appCacheDirs returns the TEXMFCACHE entries of env that lie outside the

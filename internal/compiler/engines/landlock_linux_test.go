@@ -805,3 +805,85 @@ func denialLine(log string) string {
 	}
 	return "(no error line; nothing embedded)"
 }
+
+// withAppCacheExempt replaces the app cache root granted under home.
+func withAppCacheExempt(t *testing.T, dir string) {
+	t.Helper()
+	old := appCacheExemptDir
+	appCacheExemptDir = func() string { return dir }
+	t.Cleanup(func() { appCacheExemptDir = old })
+}
+
+func TestTexGrants_AppCacheExemptUnderHome(t *testing.T) {
+	root := t.TempDir()
+	home := filepath.Join(root, "home", "u")
+	build := filepath.Join(root, "build")
+	texmf := filepath.Join(root, "texlive", "texmf-dist")
+	exempt := filepath.Join(home, ".cache", "luz-writer", "texmf-var")
+	entry := filepath.Join(exempt, "0123456789abcdef0123456789abcdef")
+	others := []string{
+		filepath.Join(home, ".cache", "luz-writer"),            // parent of the exempt root
+		filepath.Join(home, ".cache", "luz-writer", "texmf-v"), // prefix sibling
+		filepath.Join(home, ".cache", "luz-writer", "texmf-var2"),
+		filepath.Join(home, ".texlive2023", "texmf-var"), // the user's own cache (§6)
+		filepath.Join(home, "secret"),
+		home,
+	}
+	mkdirs(t, append([]string{build, texmf, entry}, others...)...)
+	f := newFakeTeX(t, texmf, filepath.Join(root, "texlive"), texmf, 0)
+	cache := strings.Join(append([]string{filepath.Join(build, ".texmf-var"), entry, exempt}, others...), ":")
+	env := []string{"HOME=" + build, "TEXMFCACHE=" + cache}
+
+	t.Run("granted read only", func(t *testing.T) {
+		withAppCacheExempt(t, exempt)
+		grants, err := texGrants(f.engine, build, env, home)
+		if err != nil {
+			t.Fatalf("texGrants: %v", err)
+		}
+		for _, want := range []string{"r" + entry, "r" + exempt} {
+			if countPrefix(grants, want) != 1 {
+				t.Errorf("grants lack %q once: %q", want, grants)
+			}
+		}
+		for _, g := range grants {
+			p := g[1:]
+			if g[0] == grantBuild || !isAncestorOrSelf(home, p) {
+				continue
+			}
+			if g[0] != grantRead || !isAncestorOrSelf(exempt, p) {
+				t.Errorf("grant %q under home is not a read-only grant inside the app cache", g)
+			}
+		}
+	})
+	for name, bad := range map[string]string{
+		"exempt is home":             home,
+		"exempt is an ancestor":      filepath.Join(root, "home"),
+		"exempt is root":             "/",
+		"exempt is relative":         "rel/cache",
+		"exempt is missing":          filepath.Join(home, "missing"),
+		"exempt is outside the list": filepath.Join(root, "elsewhere"),
+	} {
+		t.Run(name, func(t *testing.T) {
+			withAppCacheExempt(t, bad)
+			grants, err := texGrants(f.engine, build, env, home)
+			if err != nil {
+				t.Fatalf("texGrants: %v", err)
+			}
+			for _, g := range grants {
+				if g[0] != grantBuild && isAncestorOrSelf(home, g[1:]) {
+					t.Errorf("grant %q under home got through", g)
+				}
+			}
+		})
+	}
+}
+
+func TestAppCacheExemptDir_Default(t *testing.T) {
+	uc, err := os.UserCacheDir()
+	if err != nil {
+		t.Skip(err)
+	}
+	if got, want := appCacheExemptDir(), filepath.Join(uc, "luz-writer", "texmf-var"); got != want {
+		t.Fatalf("appCacheExemptDir = %q, want %q (exporter.AppLuaCacheDir)", got, want)
+	}
+}
