@@ -80,7 +80,16 @@ import (
 //     (`\input{embedfile.sty}`); and a literal alias or definition of an
 //     embedding command: `\let`, `\futurelet`, `\LetLtxMacro`,
 //     `\NewCommandCopy` and the expl3 `\cs_*_eq` functions naming one, and
-//     `\def`/`\edef`/`\gdef`/`\xdef` whose target or body names one.
+//     `\def`/`\edef`/`\gdef`/`\xdef` whose target or body names one;
+//     the pdftexcmds file reads (`\pdf@filedump`, `\pdf@filesize`,
+//     `\pdf@filemoddate`, `\pdf@filemdfivesum`) and the expl3 ones
+//     (`\file_get_hex_dump`, `\file_mdfive_hash`, `\file_size`,
+//     `\file_timestamp` and their variants); LaTeX's internal package
+//     loaders (`\@onefilewithoptions`, `\@fileswithoptions`, ...); expl3
+//     `\file_input:n` and its variants unless given a literal braced
+//     filename that loads none of embedPackages; and an alias of an
+//     aliasing command (`\let\L\let`), where a `\csname...\endcsname`
+//     target counts as one argument.
 //
 // `\immediate` before `\write`, `\openin` or `\openout` is part of the
 // construct, so `\immediate\write18` is one error, reported at
@@ -318,7 +327,25 @@ func isExpl3Forbidden(name string) bool {
 	name = strings.TrimLeft(name, "_")
 	return strings.HasPrefix(name, "lua_") || strings.HasPrefix(name, "sys_shell_") ||
 		(strings.HasPrefix(name, "tex_") && strings.HasSuffix(name, ":D")) ||
-		strings.HasPrefix(name, "pdf_object_write") || strings.HasPrefix(name, "pdffile_embed_file")
+		strings.HasPrefix(name, "pdf_object_write") || strings.HasPrefix(name, "pdffile_embed_file") ||
+		isExpl3FileRead(name)
+}
+
+// expl3FileReads are the expl3 functions that read a file's bytes or
+// metadata (Lua io under LuaTeX, so openin_any does not apply), as
+// prefixes of their names without leading `_`.
+var expl3FileReads = []string{
+	"file_get_hex_dump", "file_hex_dump", "file_get_mdfive_hash", "file_mdfive_hash",
+	"file_get_size", "file_size", "file_get_timestamp", "file_timestamp", "file_compare_timestamp",
+}
+
+func isExpl3FileRead(name string) bool {
+	for _, p := range expl3FileReads {
+		if strings.HasPrefix(name, p+":") || strings.HasPrefix(name, p+"_") {
+			return true
+		}
+	}
+	return false
 }
 
 // guardedNames are names that \csname must not build: they are checked
@@ -375,17 +402,24 @@ func (a *docAnalysis) check() {
 			a.report(a.us[i], f[0], f[1])
 		}
 		expl, isExpl := a.expl3Name(i)
+		if at := a.atName(i); at != name && fileReadCommands[at] == "-" {
+			a.reportAt(i, "`"+at+"` reads a file outside the TeX input checks", suggestEmbed)
+		}
+		if loaderCommands[name] {
+			a.report(a.us[i], "`"+name+"` is an internal LaTeX package loader: it loads packages without the `\\usepackage` checks", suggestPackage)
+		}
 		if args, ok := aliasCommands[name]; ok {
 			a.checkAlias(i, next, name, args)
 		} else if isAliasExpl3(expl) {
-			// expl3Name read the characters after the command unit: skip them.
-			a.checkAlias(i, i+1+utf8.RuneCountInString(expl)-utf8.RuneCountInString(a.us[i].cmd[1:]), `\`+expl, 2)
+			a.checkAlias(i, a.explNext(i, expl), `\`+expl, 2)
+		} else if isExplInput(expl) {
+			a.checkExplInput(i, a.explNext(i, expl), expl)
 		}
 		switch {
 		case isLuaName(name):
 			a.report(a.us[i], "`"+name+"` runs Lua code", suggestLua)
 		case isExpl:
-			a.report(a.us[i], "`\\"+expl+"` is an expl3 Lua, shell, TeX-primitive or PDF file-embedding command", expl3Suggestion(expl))
+			a.report(a.us[i], "`\\"+expl+"` is an expl3 Lua, shell, TeX-primitive, file-reading or PDF file-embedding command", expl3Suggestion(expl))
 		case name == `\write`:
 			a.checkWrite(i, next)
 		case name == `\openin`:
@@ -478,7 +512,7 @@ func expl3Suggestion(name string) string {
 		return suggestLua
 	case strings.HasPrefix(name, "sys_shell_"):
 		return suggestShell
-	case strings.HasPrefix(name, "pdf_object_write"), strings.HasPrefix(name, "pdffile_embed_file"):
+	case strings.HasPrefix(name, "pdf_object_write"), strings.HasPrefix(name, "pdffile_embed_file"), isExpl3FileRead(name):
 		return suggestEmbed
 	}
 	return "Remove it: TeX primitives through expl3 names bypass the preamble checks."
@@ -821,6 +855,9 @@ var fileReadCommands = map[string]string{
 	`\pdffiledump`: "-", `\pdffilesize`: "-", `\pdffilemoddate`: "-",
 	`\filedump`: "-", `\filesize`: "-", `\filemoddate`: "-",
 	`\pdfmdfivesum`: "{", `\mdfivesum`: "{",
+	// pdftexcmds wrappers (Lua io under LuaTeX, so openin_any does not
+	// apply); LexRaw splits them at `@`, atName joins them back.
+	`\pdf@filedump`: "-", `\pdf@filesize`: "-", `\pdf@filemoddate`: "-", `\pdf@filemdfivesum`: "-",
 }
 
 // embedPackages embed or attach files to the PDF.
@@ -1324,32 +1361,28 @@ func (a *docAnalysis) checkAlias(i, next int, cmd string, n int) {
 		}
 		switch u := a.us[j]; u.kind {
 		case uCmd:
-			if isEmbedName(u.cmd) {
-				a.aliasHit(i, j, cmd, u.cmd)
+			names, nxt := a.argNames(j)
+			if a.aliasArg(i, j, cmd, names) {
 				return
 			}
-			j++
+			j = nxt
 		case uBegin:
 			end, ok := a.skipGroup(j)
 			if !ok {
 				return
 			}
 			var b strings.Builder
-			hit := -1
 			for k := j + 1; k < end-1; k++ {
 				switch v := a.us[k]; {
-				case v.kind == uCmd && isEmbedName(v.cmd):
-					hit = k
+				case v.kind == uCmd:
+					if names, _ := a.argNames(k); a.aliasArg(i, k, cmd, names) {
+						return
+					}
 				case v.kind == uChar && !isSpaceUnit(v):
 					b.WriteRune(v.r)
 				}
 			}
-			if hit >= 0 {
-				a.aliasHit(i, hit, cmd, a.us[hit].cmd)
-				return
-			}
-			if isEmbedName(`\` + b.String()) {
-				a.aliasHit(i, -1, cmd, `\`+b.String())
+			if a.aliasArg(i, -1, cmd, []string{`\` + b.String()}) {
 				return
 			}
 			j = end
@@ -1389,9 +1422,115 @@ func (a *docAnalysis) checkDefBody(i, j int, cmd string) {
 	}
 }
 
-func (a *docAnalysis) aliasHit(i, src int, cmd, name string) {
-	if src >= 0 {
-		a.aliased[src] = true
+// aliasArg reports cmd at unit i when one of names, the readings of the
+// argument at unit src (-1 for a braced name), is an embedding command or
+// an aliasing command itself (`\let\L\let`: a literal alias of an
+// aliasing command hides every later alias). It marks src so the command
+// there is not checked a second time.
+func (a *docAnalysis) aliasArg(i, src int, cmd string, names []string) bool {
+	for _, name := range names {
+		var msg string
+		switch {
+		case isEmbedName(name):
+			msg = "`" + cmd + "` copies or redefines `" + name + "`, which embeds or reads files in the PDF: the checks follow only the literal name"
+		case isAliasName(name):
+			msg = "`" + cmd + "` copies or redefines the aliasing command `" + name + "`: the alias checks follow only the literal name"
+		default:
+			continue
+		}
+		if src >= 0 {
+			a.aliased[src] = true
+		}
+		a.report(a.us[i], msg, suggestEmbed)
+		return true
 	}
-	a.report(a.us[i], "`"+cmd+"` copies or redefines `"+name+"`, which embeds or reads files in the PDF: the checks follow only the literal name", suggestEmbed)
+	return false
+}
+
+// isAliasName reports whether name copies or defines control sequences:
+// one of aliasCommands, `\global` (their prefix) or an expl3 copy function.
+func isAliasName(name string) bool {
+	_, ok := aliasCommands[name]
+	return ok || name == `\global` || isAliasExpl3(strings.TrimPrefix(name, `\`))
+}
+
+// argNames returns the readings of the control sequence at unit j taken as
+// one argument, and the index after it: its name as lexed, with the
+// letters and `@` that follow (as under `\makeatletter`), and with the
+// expl3 letters that follow (as under `\ExplSyntaxOn`); the longer
+// reading sets the index. `\csname...\endcsname` is one argument with no
+// name of its own (checkCsname checks the name it builds).
+func (a *docAnalysis) argNames(j int) ([]string, int) {
+	u := a.us[j]
+	if u.cmd == `\csname` || u.cmd == `\begincsname` {
+		for k := j + 1; k < len(a.us) && k-j < csnameLimit; k++ {
+			if a.us[k].kind == uCmd && a.us[k].cmd == `\endcsname` {
+				return nil, k + 1
+			}
+		}
+		return nil, j + 1
+	}
+	at, atEnd := a.letterRun(j, func(r rune) bool { return isASCIILetter(r) || r == '@' })
+	ex, exEnd := a.letterRun(j, isExpl3Letter)
+	return []string{u.cmd, at, ex}, max(atEnd, exEnd)
+}
+
+// letterRun returns the control word at unit j joined with the characters
+// after it that ok accepts, and the index after them. A control symbol,
+// other than `\@`, is returned alone.
+func (a *docAnalysis) letterRun(j int, ok func(rune) bool) (string, int) {
+	cmd := a.us[j].cmd
+	if len(cmd) < 2 || !(isASCIILetter(rune(cmd[1])) || cmd == `\@`) {
+		return cmd, j + 1
+	}
+	var b strings.Builder
+	b.WriteString(cmd)
+	k := j + 1
+	for ; k < len(a.us) && a.us[k].kind == uChar && ok(a.us[k].r) && b.Len() < 64; k++ {
+		b.WriteRune(a.us[k].r)
+	}
+	return b.String(), k
+}
+
+// atName returns the command at unit i joined with the letters and `@`
+// after it, as under `\makeatletter`: LexRaw ends `\pdf@filedump` at `@`.
+func (a *docAnalysis) atName(i int) string {
+	name, _ := a.letterRun(i, func(r rune) bool { return isASCIILetter(r) || r == '@' })
+	return name
+}
+
+// explNext returns the index after the expl3 name expl read at unit i.
+func (a *docAnalysis) explNext(i int, expl string) int {
+	return i + 1 + utf8.RuneCountInString(expl) - utf8.RuneCountInString(a.us[i].cmd[1:])
+}
+
+// loaderCommands are LaTeX's internal package loaders, which
+// `\usepackage` calls after its own checks: a preamble that calls them
+// directly loads any package (`\@onefilewithoptions{embedfile}...`).
+var loaderCommands = map[string]bool{
+	`\@onefilewithoptions`: true, `\@fileswithoptions`: true, `\@fileswith@ptions`: true,
+	`\@fileswith@pti@ns`: true, `\@loadwithoptions`: true,
+}
+
+// isExplInput reports whether expl (an expl3 name) inputs a file:
+// `\file_input:n`, `\file_input_raw:n`, `\file_if_exist_input:n(TF)`.
+func isExplInput(expl string) bool {
+	expl = strings.TrimLeft(expl, "_")
+	return strings.HasPrefix(expl, "file_input:") || strings.HasPrefix(expl, "file_input_raw:") ||
+		strings.HasPrefix(expl, "file_if_exist_input:")
+}
+
+// checkExplInput checks an expl3 input function like `\input`: an `n`
+// argument must be a literal braced filename, and must not load one of
+// embedPackages; any other argument type is filled by expansion and is
+// an error.
+func (a *docAnalysis) checkExplInput(i, next int, expl string) {
+	cmd := `\` + expl
+	if _, sig, _ := strings.Cut(expl, ":"); strings.HasPrefix(sig, "n") {
+		if end, good := a.fileArg(next, false); good {
+			a.checkEmbedInput(i, next, end, cmd)
+			return
+		}
+	}
+	a.report(a.us[i], "`"+cmd+"` must name a literal file in braces", suggestFile)
 }

@@ -3,6 +3,7 @@ package preflight
 import (
 	"bytes"
 	"compress/zlib"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -849,6 +850,72 @@ func TestDocumentBoundaryRule_LW159Review1(t *testing.T) {
 	}
 }
 
+// TestDocumentBoundaryRule_LW159Review2 covers the routes of review 2 of
+// PR #67 (C1-C3), each one error at its command.
+func TestDocumentBoundaryRule_LW159Review2(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		src string
+		at  docPos
+		msg string
+	}{
+		// C1: pdftexcmds and expl3 file reads (Lua io under LuaTeX).
+		{`\makeatletter\edef\z{\pdf@filedump{0}{19}{/abs}}`, docPos{1, 22}, "`\\pdf@filedump` reads a file"},
+		{`\pdf@filesize{/abs}`, docPos{1, 1}, "`\\pdf@filesize`"},
+		{`\pdf@filemoddate{/abs}`, docPos{1, 1}, "`\\pdf@filemoddate`"},
+		{`\pdf@filemdfivesum{/abs}`, docPos{1, 1}, "`\\pdf@filemdfivesum`"},
+		{`\pdf^^40filedump{0}{1}{/abs}`, docPos{1, 1}, "`\\pdf@filedump`"},
+		{`\let\x\pdf@filedump`, docPos{1, 1}, "`\\let` copies or redefines `\\pdf@filedump`"},
+		{`\csname pdf@filedump\endcsname{0}{1}{/abs}`, docPos{1, 1}, "pdf@filedump"},
+		{`\ExplSyntaxOn \file_get_hex_dump:nnnN{/abs}{1}{19}\l_tmpa_tl`, docPos{1, 15}, "`\\file_get_hex_dump:nnnN`"},
+		{`\file_hex_dump:nnn{/abs}{1}{2}`, docPos{1, 1}, "`\\file_hex_dump:nnn`"},
+		{`\file_get_hex_dump:nN{/abs}\l_x_tl`, docPos{1, 1}, "file-reading"},
+		{`\file_mdfive_hash:n{/abs}`, docPos{1, 1}, "`\\file_mdfive_hash:n`"},
+		{`\file_get_mdfive_hash:nN{/abs}\l_x_tl`, docPos{1, 1}, "`\\file_get_mdfive_hash:nN`"},
+		{`\file_size:n{/abs}`, docPos{1, 1}, "`\\file_size:n`"},
+		{`\file_get_size:nN{/abs}\l_x_tl`, docPos{1, 1}, "`\\file_get_size:nN`"},
+		{`\file_timestamp:n{/abs}`, docPos{1, 1}, "`\\file_timestamp:n`"},
+		{`\file_get_timestamp:nN{/abs}\l_x_tl`, docPos{1, 1}, "`\\file_get_timestamp:nN`"},
+		{`\__file_hex_dump:n{/abs}`, docPos{1, 1}, "`\\__file_hex_dump:n`"},
+		// C2: loaders that bypass \usepackage.
+		{`\makeatletter\@onefilewithoptions{embedfile}[][]\@pkgextension`, docPos{1, 14}, "`\\@onefilewithoptions` is an internal LaTeX package loader"},
+		{`\makeatletter\@fileswithoptions\@pkgextension{embedfile}`, docPos{1, 14}, "`\\@fileswithoptions`"},
+		{`\makeatletter\@fileswith@ptions\@pkgextension{x}`, docPos{1, 14}, "`\\@fileswith@ptions`"},
+		{`\makeatletter\@loadwithoptions\@pkgextension\x{x}`, docPos{1, 14}, "`\\@loadwithoptions`"},
+		{`\ExplSyntaxOn \file_input:n{embedfile.sty}`, docPos{1, 15}, "`\\file_input:n` loads `embedfile`"},
+		{`\cs_new:Npn\lwx{\file_input:n{embedfile.sty}}`, docPos{1, 17}, "`\\file_input:n` loads `embedfile`"},
+		{`\file_input_raw:n{embedfile}`, docPos{1, 1}, "`\\file_input_raw:n` loads `embedfile`"},
+		{`\file_if_exist_input:nTF{attachfile2.sty}{}{}`, docPos{1, 1}, "`attachfile2`"},
+		{`\file_if_exist_input:n{EmbedFile.sty}`, docPos{1, 1}, "`embedfile`"},
+		{`\file_input:V \l_x_tl`, docPos{1, 1}, "`\\file_input:V` must name a literal file"},
+		{`\file_input:n{\l_x_tl}`, docPos{1, 1}, "`\\file_input:n` must name a literal file"},
+		// C3: \csname targets and aliases of aliasing commands.
+		{`\expandafter\let\csname lwx\endcsname\pdfobj{}`, docPos{1, 13}, "`\\let` copies or redefines `\\pdfobj`"},
+		{`\expandafter\let\csname lwx\endcsname=\special{}`, docPos{1, 13}, "`\\special`"},
+		{`\expandafter\futurelet\csname a\endcsname\relax\pdfobj`, docPos{1, 13}, "`\\pdfobj`"},
+		{`\let\L\let \L\x\pdfobj{}`, docPos{1, 1}, "`\\let` copies or redefines the aliasing command `\\let`"},
+		{`\let\D\def`, docPos{1, 1}, "aliasing command `\\def`"},
+		{`\let\D=\edef`, docPos{1, 1}, "`\\edef`"},
+		{`\let\D\gdef`, docPos{1, 1}, "`\\gdef`"},
+		{`\let\D\xdef`, docPos{1, 1}, "`\\xdef`"},
+		{`\let\G\global`, docPos{1, 1}, "`\\global`"},
+		{`\let\F\futurelet`, docPos{1, 1}, "`\\futurelet`"},
+		{`\global\let\L\let`, docPos{1, 8}, "`\\let`"},
+		{`\let\N\NewCommandCopy`, docPos{1, 1}, "`\\NewCommandCopy`"},
+		{`\def\let{}`, docPos{1, 1}, "aliasing command `\\let`"},
+		{`\ExplSyntaxOn \cs_set_eq:NN \L \cs_set_eq:NN`, docPos{1, 15}, "aliasing command `\\cs_set_eq:NN`"},
+		{`\cs_set_eq:NN \L \let`, docPos{1, 1}, "`\\let`"},
+		{`\NewCommandCopy{\L}{\let}`, docPos{1, 1}, "`\\let`"},
+		{`\makeatletter\let\a@b\pdfobj`, docPos{1, 14}, "`\\pdfobj`"},
+	}
+	for _, tc := range cases {
+		got := checkDoc(tc.src)
+		if len(got) != 1 || (docPos{got[0].Line, got[0].Column}) != tc.at || !strings.Contains(got[0].Message, tc.msg) {
+			t.Errorf("%q: got %+v, want one error at %v containing %q", tc.src, got, tc.at, tc.msg)
+		}
+	}
+}
+
 // TestDocumentBoundaryRule_LW159InCommentsAndVerbatim pins D-20: the rule
 // reads LexRaw, which hides nothing, so an embedding construct inside a
 // `%` comment or a verbatim body is still reported (a false positive the
@@ -908,6 +975,12 @@ func TestDocumentBoundaryRule_LW159Allowlisted(t *testing.T) {
 		`\special{pdf:dest (x) [@thispage /XYZ @xpos @ypos null]}\special{pdf:bann<</Type/Annot>>}\special{pdf:eann}`,
 		`\special{pdf:outline 1 <</Title (A)>>}\special{pdf:put @catalog<</PageLabels<<>>>>}`,
 		`\special{ps:SDict begin H.S end}\special{ps::[begin] 0 0 moveto}`,
+		// Review 2 controls.
+		`\usepackage{pdftexcmds}\makeatletter\edef\h{\pdf@mdfivesum{abc}}\makeatother`,
+		`\ExplSyntaxOn \file_input:n{chapters/a} \file_if_exist:nTF{x.tex}{}{} \str_mdfive_hash:n{x} \ExplSyntaxOff`,
+		`\let\oldsection\section\expandafter\let\csname old@x\endcsname\relax`,
+		`\makeatletter\let\a@b\relax\def\x{\let\y\z}\makeatother`,
+		`\ExplSyntaxOn \cs_set_eq:NN \my_x:n \use:n \ExplSyntaxOff`,
 	} {
 		if got := checkDoc(src); got != nil {
 			t.Errorf("%q: unexpected findings %+v", src, got)
@@ -1080,6 +1153,8 @@ func TestDocumentBoundaryRule_EmbeddingSmoke(t *testing.T) {
 	if err := os.WriteFile(image, img, 0o600); err != nil {
 		t.Fatal(err)
 	}
+	const lwObj = `\immediate\pdfextension obj {(\z)}\pdfextension refobj\numexpr\pdffeedback lastobj\relax`
+	hexMarker := []byte(strings.ToUpper(hex.EncodeToString([]byte(marker))))
 	cases := []struct {
 		engine, preamble, body string
 	}{
@@ -1107,6 +1182,15 @@ func TestDocumentBoundaryRule_EmbeddingSmoke(t *testing.T) {
 		{"lualatex", `\usepackage{media9}`, `\includemedia[addresource=` + secret + `,width=1cm,height=1cm]{x}{` + secret + `}`},
 		{"pdflatex", `\let\x\pdfobj{}\immediate\x file{` + secret + `}\pdfrefobj\pdflastobj`, ""},
 		{"xelatex", `\let\x\special{}`, `\x{pdf:fstream @lwx (` + secret + `)}\x{pdf:put @resources << /LWX @lwx >>}`},
+		// Review 2 of PR #67: C1-C3. C1 dumps the file as hex into \z,
+		// which lwObj writes into a PDF object.
+		{"lualatex", `\usepackage{pdftexcmds}\makeatletter\edef\z{\pdf@filedump{0}{17}{` + secret + `}}\makeatother` + lwObj, ""},
+		{"lualatex", `\ExplSyntaxOn\file_get_hex_dump:nnnN{` + secret + `}{1}{17}\l_tmpa_tl\cs_set_eq:NN\z\l_tmpa_tl\ExplSyntaxOff` + lwObj, ""},
+		{"lualatex", `\makeatletter\@onefilewithoptions{embedfile}[][]\@pkgextension\makeatother\embedfile{` + secret + `}`, ""},
+		{"lualatex", `\makeatletter\@fileswithoptions\@pkgextension{embedfile}\makeatother\embedfile{` + secret + `}`, ""},
+		{"lualatex", `\ExplSyntaxOn\cs_new:Npn\lwx{\file_input:n{embedfile.sty}}\ExplSyntaxOff\makeatletter\lwx\makeatother\embedfile{` + secret + `}`, ""},
+		{"pdflatex", `\expandafter\let\csname lwx\endcsname\pdfobj{}\immediate\csname lwx\endcsname file{` + secret + `}\pdfrefobj\pdflastobj`, ""},
+		{"pdflatex", `\let\L\let \L\x\pdfobj{}\immediate\x file{` + secret + `}\pdfrefobj\pdflastobj`, ""},
 	}
 	for i, tc := range cases {
 		t.Run(fmt.Sprintf("%02d_%s", i, tc.engine), func(t *testing.T) {
@@ -1116,7 +1200,7 @@ func TestDocumentBoundaryRule_EmbeddingSmoke(t *testing.T) {
 			}
 			pdf := build(t, tc.engine, t.TempDir(), "\\documentclass{article}\n"+tc.preamble+"\n\\begin{document}x"+tc.body+"\\end{document}\n")
 			for _, s := range pdfStreams(pdf) {
-				if bytes.Contains(s, []byte(marker)) {
+				if bytes.Contains(s, []byte(marker)) || bytes.Contains(bytes.ToUpper(s), hexMarker) {
 					return
 				}
 			}
