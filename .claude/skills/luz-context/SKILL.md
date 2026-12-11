@@ -24,7 +24,7 @@ EXTENSION_FIRST:every data model/event/index ships plugin-ready(pluginData every
 I-01:Vue NEVER touches FS/process/env;all via typed DTO methods in internal/bridge
 I-02:project=readable dir(project.luz.json,nodes/*.ast.json,assets/,preambles/,exports/);no opaque binary DB
 I-03:EVERY AST text -> EscapeTeX(\ { } $ & # ^ _ % ~) before any macro wrap;URLs -> EscapeURL
-I-04:TeX subprocess ALWAYS in isolated build dir with -no-shell-escape -interaction=nonstopmode -halt-on-error;max 3 passes
+I-04:TeX subprocess ALWAYS in isolated build dir with -no-shell-escape -interaction=nonstopmode -halt-on-error;max 3 passes;env built only from the ADR-0002 §2 allowlist,never inherited(openout_any=p,openin_any=p,shell_escape=f,HOME=build dir,TEXMFOUTPUT never set);never --safer,--nosocket,-output-directory,-recorder;Unix passes start via the self re-exec trampoline(rlimits,no_new_privs,Landlock on Linux);no OS sandbox + custom TeX ⇒ per-project trust confirmation,declined ⇒ custom-TeX export blocked(ADR-0002)
 I-WS-01:new project => manifest+1st content node;deleting LAST content node => ERR_LAST_NODE_PROTECTED
 I-WS-02:UI state(windows,splits,tabs) ONLY in .luz-workspace.json,never project.luz.json
 I-WS-03:node file name = nodes/<node.id>.ast.json;rename changes title only

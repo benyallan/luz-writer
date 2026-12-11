@@ -1,6 +1,6 @@
 # ADR-0002: TeX runtime sandbox (hardening I-04)
 
-- **Status:** Proposed
+- **Status:** Accepted (architect, 2026-12-11, PR #64; rulings 1–6 below)
 - **Date:** 2026-12-10
 - **Card:** LW-125
 - **Deciders:** architect (accepts via PR review)
