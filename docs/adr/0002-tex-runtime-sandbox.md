@@ -393,6 +393,33 @@ All runs below use the derived grants from E17.
   to it then fails with `! I can't write on file`. Document Lua can still remove it,
   because the build dir is writable. That only matters on lualatex, where Lua already runs.
 
+### E19. The embedding class is open-ended (PR #67 review, LW-159)
+
+The [PR #67 review](https://github.com/benyallan/luz-writer/pull/67#issuecomment-7605597390)
+of LW-159 found five more ways to embed an outside file that get past a PF-DOC-006
+denylist. All five were reproduced there:
+
+- `\pdfextension objfile`;
+- `html:` img specials on xdvipdfmx;
+- blocked packages loaded through `\input{x.sty}`;
+- the `pdfbase` and `media9` packages;
+- `\let` aliases of the blocked primitives.
+
+Image and PDF inclusion also ignores `openin_any=p` on two engines, unlike pdfTeX
+`\includegraphics` (E2). This was checked here with the same settings as E13, using an
+absolute path to a PDF in `$S/outside`:
+
+| Engine | Primitive | No sandbox | Landlock trampoline (E12) |
+|---|---|---|---|
+| LuaTeX | `\saveimageresource{<abs>}` | **opened** | refused: `! error: (file ...)` |
+| LuaTeX | `\pdfextension obj file {<abs>}` | **embedded** (1 hit) | not embedded (0 hits) |
+| XeTeX | `\XeTeXpdffile "<abs>"` | **opened** | refused: `! Unable to load picture or PDF file` |
+
+`\pdfobj file`, `\saveimageresource`, `\XeTeXpdffile` and the xdvipdfmx specials all ignore
+`openin_any`. Any package that takes a file name and reaches one of them is therefore an
+embedding vector. That includes packages from the TeX distribution, so the list cannot be
+enumerated.
+
 ## Architect rulings (2026-12-10, PR #64 review)
 
 The architect answered the open questions of the first revision. They are recorded here as
@@ -473,13 +500,20 @@ dropped. That includes:
 - **For TeX file primitives** (`\openin`, `\input`, `\includegraphics`, the file-dump and
   MD5 primitives), `openin_any=p` plus the environment allowlist is the read boundary on
   all 3 engines (E2, E3).
-- **It is not a complete read boundary.** PDF-object embedding bypasses it on every engine
-  (E13): `\pdfobj file`, `\pdfextension obj file`, and xdvipdfmx `pdf:fstream`. Lua `io` and
-  `lfs` also bypass it (E5).
-- **Who contains those:**
-  - The OS sandbox (§7) contains both bypasses.
-  - Without a sandbox, they are reduced only by PF-DOC-006 (LW-159 for E13; D-21 for Lua)
-    and by the ruling-1 trust confirmation.
+- **It is not a complete read boundary.** PDF-object embedding and image or PDF inclusion
+  bypass it on every engine (E13, E19). Examples are `\pdfobj file`,
+  `\pdfextension obj file`/`objfile`, `\saveimageresource`, `\XeTeXpdffile` and the
+  xdvipdfmx `pdf:fstream`/`html:` specials, and also any package that passes a file name to
+  them. Lua `io` and `lfs` also bypass it (E5).
+- **The preflight denylist cannot close this class.** PF-DOC-006, including LW-159, is
+  **defence in depth only** (D-22). The vectors are open-ended, as the five bypasses of
+  the LW-159 denylist show (E19), and every new package or alias is a new vector.
+- **Who contains it:**
+  - **OS-level read confinement** is the only actual containment: Landlock on Linux now
+    (§7, ruling 3), and the macOS and Windows sandboxes later.
+  - When no sandbox is available, the **ruling-1 per-project trust confirmation** applies
+    instead. It does not contain the reads; it makes the user accept them knowingly, or
+    blocks custom TeX.
 - **What stays readable even inside the sandbox:** the build dir (generated `.tex` files,
   read-only asset copies, imported packages and fonts) and the TeX and font trees granted
   in §7. Those trees are public distribution files.
@@ -491,7 +525,8 @@ dropped. That includes:
 - **The pre-TeX filter still applies:**
   - PF-DOC-006 errors on Lua in injectable preambles (D-21).
   - PF-ENG-001 errors on Lua for xelatex and pdflatex (D-34).
-  - LW-159 adds errors for the E13 embedding forms.
+  - LW-159 adds errors for the known E13 embedding forms. This is defence in depth: the
+    class is open-ended (E19).
   - Write-then-reread is a PF-DOC-006 warning (D-22, LW-118), and it **does run** (E8).
 - **When the sandbox level is `none`,** ruling 1 applies to every engine: custom TeX runs
   only after the per-project trust confirmation. If it is declined, the export of custom TeX
@@ -716,7 +751,7 @@ to them.
   - a **self-check**: in the trampoline, after `restrict_self`, opening a known path that is
     not granted must fail, or the level is reported as `none`.
 - **R-11** (the probe card, ruling 5) An opt-in test with build tag `texproof`. It replays
-  E1, E2, E4, E8, E10, **E13 (all 3 engines)**, E14 and **E18 (a missing font gives a
+  E1, E2, E4, E8, E10, **E13 (all 3 engines)**, the E19 primitives, E14 and **E18 (a missing font gives a
   clean fontspec error)** on the installed engines, with the R-2 environment. When the
   level is `landlock-*`, it also asserts that E5 and E13 are denied, and that no granted
   read path is `/` or an ancestor of home (E17).
@@ -724,7 +759,8 @@ to them.
 ## Residual risk after this ADR
 
 - **Without an OS sandbox,** and once the user has given the ruling-1 confirmation:
-  - any engine can embed any user-readable file into the PDF (E13);
+  - any engine can embed any user-readable file into the PDF (E13, E19), whatever
+    PF-DOC-006 catches;
   - lualatex Lua can read and write anything the user can (E5);
   - Lua links can point outside, but §9 refuses to read them back.
 - **With Landlock:** Lua and the PDF primitives can read only the granted trees (public
@@ -740,8 +776,8 @@ to them.
 
 ## Alternatives considered
 
-- **Rely on PF-DOC-006 only.** Rejected by D-22. E8 and E13 show code running and files
-  embedded.
+- **Rely on PF-DOC-006 only.** Rejected by D-22. E8, E13 and E19 show code running and
+  files embedded, and E19 shows that the denylist cannot be completed.
 - **`--safer` on lualatex.** Rejected: it breaks fontspec (E6), and `--nosocket` cancels it
   (E7).
 - **A Lua init script (`--lua=`) that wraps `io`, `os` and `lfs`.** Rejected: the `debug`
