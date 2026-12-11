@@ -25,6 +25,12 @@ type Input struct {
 	// Docs are the AST documents in the scope being checked (rules that
 	// read the project content, such as PF-AST-004, walk them).
 	Docs []ast.Document
+	// ScopeNodeIDs are the ids of the nodes compiled into the artifact being
+	// checked: the whole composition when merged, one root's subtree for
+	// each split_per_node unit. PF-REF-005 treats Docs outside this set as
+	// excluded from the composition; nil means every document in Docs is
+	// in scope.
+	ScopeNodeIDs []string
 }
 
 // Rule is one preflight check (PF-*). Implementations must be pure,
