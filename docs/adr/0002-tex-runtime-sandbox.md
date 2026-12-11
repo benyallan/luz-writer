@@ -598,7 +598,13 @@ How rlimits are applied:
   `update-live = false`. With it, a missing font gives a clean fontspec error instead of a
   sandbox crash, and luaotfload never scans the system or home font dirs (E18). A config
   that Lua replaces gives Lua nothing it does not already have.
-- **Warm-up.** Only a **trusted warm-up run** writes the app cache. It compiles a document
+- **Warm-up.** Only a **trusted warm-up run** fills the app cache, and it never writes the
+  published cache directly. As implemented in LW-162 (PR #78, decision D2), it writes a
+  staging dir inside the 0700 cache root. A trusted Go step then renames the staging dir
+  into place as a read-only entry (0555 dirs, 0444 files), and never replaces an existing
+  entry. Landlock grants normal runs the app cache root read-only. That root is the only
+  exemption from the "under home" grant filter, and it must not be `/`, home or an ancestor
+  of home. The warm-up compiles a document
   that the app generates, which loads the profile's font set (from the solver's font
   choices and the imported fonts). It runs when the cache is missing or that font set
   changes. With CJK fonts a cold build takes about 36 s (E15, review), so doing it outside
