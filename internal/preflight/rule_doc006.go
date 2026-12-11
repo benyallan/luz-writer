@@ -447,6 +447,8 @@ func (a *docAnalysis) check() {
 			a.checkExplInput(i, a.explNext(i, expl), expl)
 		case strings.Contains(expl, ":"):
 			a.checkExplCArgs(i, a.explNext(i, expl), expl)
+		case nameWrappers[name]:
+			a.checkCArg(i, a.skipSpace(next), name)
 		}
 		switch {
 		case isLuaName(name):
@@ -1370,6 +1372,9 @@ var expl3EmbedPrefixes = []string{"pdf_object_write", "pdffile_embed_file"}
 type aliasSpec struct {
 	args int
 	def  bool
+	// specs is the number of groups between the parameter text and the
+	// body: 1 for the argument specification of `\NewDocumentCommand`.
+	specs int
 }
 
 // aliasCommands copy or define control sequences: the target and source
@@ -1377,12 +1382,24 @@ type aliasSpec struct {
 // after the target of `\futurelet`, and the target of the definition
 // commands, whose body (after the parameter text) is checked too.
 var aliasCommands = map[string]aliasSpec{
-	`\let`: {2, false}, `\futurelet`: {3, false}, `\LetLtxMacro`: {2, false},
-	`\NewCommandCopy`: {2, false}, `\RenewCommandCopy`: {2, false}, `\DeclareCommandCopy`: {2, false},
-	`\def`: {1, true}, `\edef`: {1, true}, `\gdef`: {1, true}, `\xdef`: {1, true},
-	`\newcommand`: {1, true}, `\renewcommand`: {1, true}, `\providecommand`: {1, true},
-	`\DeclareRobustCommand`: {1, true},
+	`\let`: {2, false, 0}, `\futurelet`: {3, false, 0}, `\LetLtxMacro`: {2, false, 0},
+	`\NewCommandCopy`: {2, false, 0}, `\RenewCommandCopy`: {2, false, 0}, `\DeclareCommandCopy`: {2, false, 0},
+	`\def`: {1, true, 0}, `\edef`: {1, true, 0}, `\gdef`: {1, true, 0}, `\xdef`: {1, true, 0},
+	`\newcommand`: {1, true, 0}, `\renewcommand`: {1, true, 0}, `\providecommand`: {1, true, 0},
+	`\DeclareRobustCommand`: {1, true, 0},
+	// etoolbox definers, like \newcommand.
+	`\newrobustcmd`: {1, true, 0}, `\renewrobustcmd`: {1, true, 0}, `\providerobustcmd`: {1, true, 0},
+	// Kernel document-command definers: the body follows the argument
+	// specification group (`\NewDocumentCommand\x{m}{body}`).
+	`\NewDocumentCommand`: {1, true, 1}, `\RenewDocumentCommand`: {1, true, 1},
+	`\ProvideDocumentCommand`: {1, true, 1}, `\DeclareDocumentCommand`: {1, true, 1},
+	`\NewExpandableDocumentCommand`: {1, true, 1}, `\RenewExpandableDocumentCommand`: {1, true, 1},
+	`\ProvideExpandableDocumentCommand`: {1, true, 1}, `\DeclareExpandableDocumentCommand`: {1, true, 1},
 }
+
+// nameWrappers build a control sequence from the name in their braced
+// argument, as an expl3 `c` argument does (`\UseName{pdfobj}`).
+var nameWrappers = map[string]bool{`\UseName`: true, `\@nameuse`: true}
 
 // explAliasSpec returns the aliasSpec of an expl3 copy function
 // (`\cs_set_eq:NN`, `\cs_new_eq:Nc`, ...) or definition function
@@ -1391,7 +1408,7 @@ func explAliasSpec(expl string) (aliasSpec, bool) {
 	name := strings.TrimLeft(expl, "_")
 	for _, p := range []string{"cs_new_eq:", "cs_set_eq:", "cs_gset_eq:"} {
 		if strings.HasPrefix(name, p) {
-			return aliasSpec{2, false}, true
+			return aliasSpec{2, false, 0}, true
 		}
 	}
 	base, sig, ok := strings.Cut(name, ":")
@@ -1400,7 +1417,7 @@ func explAliasSpec(expl string) (aliasSpec, bool) {
 	}
 	base = strings.TrimSuffix(strings.TrimSuffix(base, "_nopar"), "_protected")
 	if base == "cs_new" || base == "cs_set" || base == "cs_gset" {
-		return aliasSpec{1, true}, true
+		return aliasSpec{1, true, 0}, true
 	}
 	return aliasSpec{}, false
 }
@@ -1569,13 +1586,54 @@ func (a *docAnalysis) checkAlias(i, next int, cmd string, spec aliasSpec) {
 		j = nxt
 	}
 	if spec.def {
-		a.checkDefBody(i, j, cmd)
+		a.checkDefBody(i, j, cmd, spec.specs)
 	}
 }
 
+// atHint explains a match on a name that LexRaw cut at `@`: under
+// `\makeatletter`, `\let@orig` is one name, but PF-DOC-006 reads `@` as
+// under `\makeatother`, where it is `\let` then `@orig` (a false
+// positive D-20 accepts).
+func atHint(name string, names []string) string {
+	for _, n := range names {
+		if len(n) > len(name) && strings.HasPrefix(n, name+"@") {
+			return " (if `" + n + "` is one name under `\\makeatletter`, rename it: this check reads `@` as under `\\makeatother`)"
+		}
+	}
+	return ""
+}
+
+// bodyStart returns the index of the `{` that opens a definition body:
+// after the parameter text that starts at unit j (at most defParamLimit
+// units), and after specs more groups; false when it is not found before
+// unit limit.
+func (a *docAnalysis) bodyStart(j, limit, specs int) (int, bool) {
+	for k := 0; j < limit && a.us[j].kind != uBegin; j, k = j+1, k+1 {
+		if k >= defParamLimit || a.us[j].kind == uEnd {
+			return j, false
+		}
+	}
+	for range specs {
+		if j >= limit {
+			return j, false
+		}
+		end, ok := a.skipGroup(j)
+		if !ok {
+			return j, false
+		}
+		if j = a.skipSpace(end); j >= limit || a.us[j].kind != uBegin {
+			return j, false
+		}
+	}
+	return j, j < limit
+}
+
 func (a *docAnalysis) aliasHit(i, src int, cmd, name string, g nameGroup) {
+	hint := ""
 	if src >= 0 {
 		a.aliased[src] = true
+		names, _ := a.readings(src)
+		hint = atHint(name, names)
 	}
 	var msg string
 	switch g {
@@ -1586,7 +1644,7 @@ func (a *docAnalysis) aliasHit(i, src int, cmd, name string, g nameGroup) {
 	default:
 		msg = "`" + cmd + "` copies or redefines the aliasing command `" + name + "`: the alias checks follow only the literal name"
 	}
-	a.report(a.us[i], msg, suggestEmbed)
+	a.report(a.us[i], msg+hint, suggestEmbed)
 }
 
 // defParamLimit bounds the parameter text read before a definition body.
@@ -1599,13 +1657,9 @@ const defParamLimit = 64
 // arguments run past the end of the body (`\def\L{\let}`), so that the
 // macro is an alias of it; a complete `\let\a\b` inside a body is the
 // ordinary pattern, checked like any other `\let`.
-func (a *docAnalysis) checkDefBody(i, j int, cmd string) {
-	for k := 0; j < len(a.us) && a.us[j].kind != uBegin; j, k = j+1, k+1 {
-		if k >= defParamLimit || a.us[j].kind == uEnd {
-			return
-		}
-	}
-	if j >= len(a.us) {
+func (a *docAnalysis) checkDefBody(i, j int, cmd string, specs int) {
+	j, found := a.bodyStart(j, len(a.us), specs)
+	if !found {
 		return
 	}
 	end, ok := a.skipGroup(j)
@@ -1630,7 +1684,7 @@ func (a *docAnalysis) checkDefBody(i, j int, cmd string) {
 			continue
 		}
 		a.aliased[k] = true
-		a.report(a.us[i], msg, suggestEmbed)
+		a.report(a.us[i], msg+atHint(name, names), suggestEmbed)
 	}
 }
 
@@ -1663,12 +1717,8 @@ func (a *docAnalysis) argsComplete(names []string, next, limit int) bool {
 	if !spec.def {
 		return true
 	}
-	for k := 0; j < limit && a.us[j].kind != uBegin; j, k = j+1, k+1 {
-		if k >= defParamLimit {
-			return false
-		}
-	}
-	if j >= limit {
+	j, found := a.bodyStart(j, limit, spec.specs)
+	if !found {
 		return false
 	}
 	end, ok := a.skipGroup(j)
@@ -1689,23 +1739,8 @@ func (a *docAnalysis) checkExplCArgs(i, next int, expl string) {
 		if j = a.skipSpace(j); j >= len(a.us) {
 			return
 		}
-		if s == 'c' && a.us[j].kind == uBegin {
-			if end, ok := a.skipGroup(j); ok {
-				var b strings.Builder
-				literal := true
-				for k := j + 1; k < end-1; k++ {
-					switch v := a.us[k]; {
-					case v.kind == uChar && !isSpaceUnit(v):
-						b.WriteRune(v.r)
-					case v.kind != uChar:
-						literal = false
-					}
-				}
-				if name := b.String(); literal && isGuardedName(name) {
-					a.report(a.us[i], "`\\"+expl+"` builds the guarded command `\\"+name+"` from a literal name", suggestEmbed)
-					return
-				}
-			}
+		if s == 'c' && a.checkCArg(i, j, `\`+expl) {
+			return
 		}
 		_, nxt, ok := a.readArg(j)
 		if !ok {
@@ -1713,6 +1748,34 @@ func (a *docAnalysis) checkExplCArgs(i, next int, expl string) {
 		}
 		j = nxt
 	}
+}
+
+// checkCArg reports cmd at unit i when the braced argument at unit j is a
+// literal name of a guarded or dangerous control sequence, as a literal
+// `\csname` is (an expl3 `c` argument, `\UseName{...}`, `\@nameuse{...}`).
+// A name with a control sequence in it is not literal: LW-118 warns.
+func (a *docAnalysis) checkCArg(i, j int, cmd string) bool {
+	if j >= len(a.us) || a.us[j].kind != uBegin {
+		return false
+	}
+	end, ok := a.skipGroup(j)
+	if !ok {
+		return false
+	}
+	var b strings.Builder
+	for k := j + 1; k < end-1; k++ {
+		switch v := a.us[k]; {
+		case v.kind == uChar && !isSpaceUnit(v):
+			b.WriteRune(v.r)
+		case v.kind != uChar:
+			return false
+		}
+	}
+	if name := b.String(); isGuardedName(name) {
+		a.report(a.us[i], "`"+cmd+"` builds the guarded command `\\"+name+"` from a literal name", suggestEmbed)
+		return true
+	}
+	return false
 }
 
 // letterRun returns the control word at unit j joined with the characters

@@ -992,8 +992,17 @@ func TestDocumentBoundaryRule_DangerousNameMatrix(t *testing.T) {
 		{"cs_gset:Npx body", func(cs, _ string) string { return `\cs_gset:Npx \lwx {` + cs + `}` }},
 		{"use:c", func(_, b string) string { return `\use:c{` + b + `}` }},
 		{"exp_args:Nc", func(_, b string) string { return `\exp_args:Nc \lwx {` + b + `}` }},
+		{"NewDocumentCommand body", func(cs, _ string) string { return `\NewDocumentCommand\lwx{m}{` + cs + `}` }},
+		{"RenewDocumentCommand body", func(cs, _ string) string { return `\RenewDocumentCommand{\lwx}{}{` + cs + `}` }},
+		{"NewExpandableDocumentCommand body", func(cs, _ string) string { return `\NewExpandableDocumentCommand\lwx{ m }{` + cs + `}` }},
+		{"newrobustcmd body", func(cs, _ string) string { return `\newrobustcmd*\lwx[1]{` + cs + `}` }},
+		{"UseName", func(_, b string) string { return `\UseName{` + b + `}` }},
+		{"@nameuse", func(_, b string) string { return `\@nameuse{` + b + `}` }},
 	}
 	for cs, g := range set {
+		if got := groupOf(cs); got != g {
+			t.Errorf("groupOf(%s) = %d, want %d", cs, got, g)
+		}
 		bare := cs[1:]
 		srcs := map[string]string{}
 		for _, p := range positions {
@@ -1045,6 +1054,39 @@ func TestDocumentBoundaryRule_LW159Review3(t *testing.T) {
 	}
 }
 
+// TestDocumentBoundaryRule_LW159Review4 covers review 4 of PR #67 (E1):
+// the document-command and etoolbox definers, and the LaTeX2e name
+// wrappers, treated like \newcommand and \use:c.
+func TestDocumentBoundaryRule_LW159Review4(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		src string
+		at  docPos
+		msg string
+	}{
+		{`\NewDocumentCommand\LL{}{\let}\LL\x\pdfobj{}`, docPos{1, 1}, "`\\NewDocumentCommand` defines a macro that uses the aliasing command `\\let` without all its arguments"},
+		{`\RenewDocumentCommand{\LL}{mm}{\let#1#2}`, docPos{1, 1}, "`\\RenewDocumentCommand`"},
+		{`\ProvideDocumentCommand\LL{ O{x} m }{\def}`, docPos{1, 1}, "`\\ProvideDocumentCommand`"},
+		{`\DeclareDocumentCommand\LL{}{\special{color push}}`, docPos{1, 1}, "`\\DeclareDocumentCommand` defines a macro that uses `\\special`"},
+		{`\NewExpandableDocumentCommand\LL{}{\pdfobj}`, docPos{1, 1}, "`\\NewExpandableDocumentCommand`"},
+		{`\NewDocumentCommand\pdfobj{}{}`, docPos{1, 1}, "`\\NewDocumentCommand` copies or redefines `\\pdfobj`"},
+		{`\newrobustcmd\LL{\let}`, docPos{1, 1}, "`\\newrobustcmd` defines a macro that uses the aliasing command `\\let`"},
+		{`\renewrobustcmd*\LL[2]{\let#1#2}`, docPos{1, 1}, "`\\renewrobustcmd`"},
+		{`\providerobustcmd{\LL}{\saveimageresource}`, docPos{1, 1}, "`\\providerobustcmd`"},
+		{`\let\N\NewDocumentCommand`, docPos{1, 1}, "aliasing command `\\NewDocumentCommand`"},
+		{`\UseName{pdfobj}file{/abs}`, docPos{1, 1}, "`\\UseName` builds the guarded command `\\pdfobj`"},
+		{`\makeatletter\@nameuse{special}{pdf:fstream @x (/abs)}`, docPos{1, 14}, "`\\@nameuse` builds the guarded command `\\special`"},
+		{`\UseName {let}\x\relax`, docPos{1, 1}, "`\\let`"},
+		{`\makeatletter\let\let@orig\relax`, docPos{1, 14}, "rename it"},
+	}
+	for _, tc := range cases {
+		got := checkDoc(tc.src)
+		if len(got) != 1 || (docPos{got[0].Line, got[0].Column}) != tc.at || !strings.Contains(got[0].Message, tc.msg) {
+			t.Errorf("%q: got %+v, want one error at %v containing %q", tc.src, got, tc.at, tc.msg)
+		}
+	}
+}
+
 // TestDocumentBoundaryRule_OrdinaryAliasesAreClean keeps the ordinary
 // preamble patterns of the review 3 false-positive list clean.
 func TestDocumentBoundaryRule_OrdinaryAliasesAreClean(t *testing.T) {
@@ -1062,6 +1104,10 @@ func TestDocumentBoundaryRule_OrdinaryAliasesAreClean(t *testing.T) {
 		`\def\x{\def\y{z}}\def\x{\let\a\b}\newcommand*\z{\global\advance\c by 1}`,
 		`\def\mk#1{\let#1\relax}\newcommand\setauthor[1]{\def\theauthor{#1}}\def\mkdef#1{\def#1{x}}`,
 		`\ExplSyntaxOn \cs_new:Npn \my_a:n #1 { \cs_set_eq:NN \l_x \l_y #1 } \use:c { my_a:n } \ExplSyntaxOff`,
+		`\NewDocumentCommand\foo{m}{\textbf{#1}}\DeclareRobustCommand\bar{\def\y{z}}\RenewDocumentCommand\baz{O{a} m}{#1#2}`,
+		`\newcommand\mk[1]{\expandafter\let\csname x#1\endcsname\relax}\newrobustcmd\qq{\let\a\b}`,
+		`\ExplSyntaxOn \cs_new_protected:Npn \my_set:n #1 {#1} \cs_generate_variant:Nn \my_set:n {V} \exp_args:Nc \my_set:n {foo} \ExplSyntaxOff`,
+		`\UseName{foo}\makeatletter\@nameuse{bar@baz}\makeatother\UseName{\x}`,
 		`\makeatletter\renewcommand\@makefnmark{\hbox{\@textsuperscript{\normalfont\@thefnmark}}}\makeatother`,
 		`\usepackage{titlesec,fancyhdr,etoolbox}\pretocmd{\section}{\clearpage}{}{}\titleformat{\section}{\Large}{\thesection}{1em}{}`,
 	} {
@@ -1354,6 +1400,11 @@ func TestDocumentBoundaryRule_EmbeddingSmoke(t *testing.T) {
 		{"lualatex", `\ExplSyntaxOn\cs_set_eq:Nc\fd{file_get_hex_dump:nnnN}\fd{` + secret + `}{1}{17}\l_tmpa_tl\cs_set_eq:NN\z\l_tmpa_tl\ExplSyntaxOff` + lwObj, ""},
 		{"lualatex", `\ExplSyntaxOn\cs_set:Npn\fd{\file_get_hex_dump:nnnN}\fd{` + secret + `}{1}{17}\l_tmpa_tl\cs_set_eq:NN\z\l_tmpa_tl\ExplSyntaxOff` + lwObj, ""},
 		{"lualatex", `\ExplSyntaxOn\use:c{file_get_hex_dump:nnnN}{` + secret + `}{1}{17}\l_tmpa_tl\cs_set_eq:NN\z\l_tmpa_tl\ExplSyntaxOff` + lwObj, ""},
+		// Review 4 of PR #67: E1 and the name wrappers.
+		{"pdflatex", `\NewDocumentCommand\LL{}{\let}\LL\x\pdfobj{}\immediate\x file{` + secret + `}\pdfrefobj\pdflastobj`, ""},
+		{"pdflatex", `\usepackage{etoolbox}\newrobustcmd\LL{\let}\LL\x\pdfobj{}\immediate\x file{` + secret + `}\pdfrefobj\pdflastobj`, ""},
+		{"pdflatex", `\immediate\UseName{pdfobj}file{` + secret + `}\pdfrefobj\pdflastobj`, ""},
+		{"xelatex", `\makeatletter\@nameuse{special}{pdf:fstream @lwx (` + secret + `)}\@nameuse{special}{pdf:put @resources << /LWX @lwx >>}\makeatother`, ""},
 	}
 	for i, tc := range cases {
 		t.Run(fmt.Sprintf("%02d_%s", i, tc.engine), func(t *testing.T) {
