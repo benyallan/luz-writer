@@ -275,7 +275,8 @@ Two traps came up while building it (B3 in the PR #64 review):
   linux/amd64 (`undefined: syscall.O_PATH`). The program hard-codes 444, 445 and 446, which
   are the same on every architecture, and `O_PATH = 0x200000`.
 
-The program also calls `runtime.LockOSThread()` in `init`. `PR_SET_NO_NEW_PRIVS` and
+The throw-away program calls `runtime.LockOSThread()` in `init`. The real trampoline
+calls it in its dispatch function instead (R-4). `PR_SET_NO_NEW_PRIVS` and
 `landlock_restrict_self` apply only to the calling thread, so `execve` has to happen on the
 same thread.
 
@@ -330,6 +331,68 @@ The PR #64 review measured a 600-page book with four Noto CJK fonts: the cache g
 `big.pdf` is exactly 262144 bytes, which is a truncated PDF. The limit is inherited by
 xdvipdfmx. pdfTeX and LuaTeX write the PDF themselves, so the same applies to them.
 
+### E17. Deriving Landlock read grants (PR #64 re-review, B4 and B5)
+
+On Debian, `kpsewhich -var-value` gives:
+
+| Variable | Value |
+|---|---|
+| `SELFAUTOPARENT` | `/` |
+| `SELFAUTOLOC` | `/usr/bin` |
+| `TEXMFROOT` | `/usr/share/texlive` |
+| `TEXMFDIST` | `/usr/share/texlive/texmf-dist` |
+| `TEXMFLOCAL` | `/usr/local/share/texmf` |
+| `TEXMFSYSVAR` | `/var/lib/texmf` |
+| `TEXMFSYSCONFIG` | `/etc/texmf` |
+
+`kpsewhich lmroman10-regular.otf texgyrepagella-regular.otf` resolves under
+`/usr/share/texmf/fonts/opentype/public/`, which none of those variables names.
+`kpsewhich -expand-path='$TEXMF'` lists, in order:
+
+- `~/.texlive2023/texmf-var`
+- `/usr/local/share/texmf`
+- `/etc/texmf`
+- `/var/lib/texmf`
+- `/usr/share/texmf`
+- `/usr/share/texlive/texmf-dist`
+
+The common base grants were `/usr/bin`, `/usr/lib`, `/usr/lib64`, `/etc/ld.so.cache`,
+`/dev/null`, `/dev/urandom` and `/etc/fonts`. Each set below was run under the Landlock
+trampoline, which was changed to take its read list from the caller:
+
+| Read grants (beyond the base) | Result |
+|---|---|
+| The first revision's list, including `SELFAUTOPARENT=/` | **B4:** the E5 Lua probe reads `$S/outside/secret.txt` (`OUTSIDE-SECRET`) and `/etc/hostname` again, and pdftex logs `<$S/outside/secret.txt>` for `\pdfobj file`. Granting `/` undoes the sandbox. |
+| The same list without `/` | **B5:** xelatex fontspec fails with `! Font TU/lmr/m/n/10=[lmroman10-regular]... not loadable`, and lualatex fails too. `/usr/share/texmf` is missing. |
+| **Derived:** `$TEXMF` expanded, with entries under home dropped, plus `TEXMFROOT` (where `texmf.cnf` lives) | xelatex fontspec **OK**, pdflatex **OK**. The E5 probe's absolute and `/etc` reads and its absolute write return nil, and `\pdfobj file` of the outside file embeds nothing. lualatex works with the §6 luaotfload config (E18). |
+
+### E18. luaotfload inside the sandbox (PR #64 re-review, S7)
+
+All runs below use the derived grants from E17.
+
+- **With luaotfload's default config,** a cold names DB build, or a missing font
+  (`\setmainfont{ZzLuzNoSuchFont}`, which triggers a live DB reload), dies with
+  `luaotfload-database.lua: ... cannot open /usr/share/fonts: Permission denied` instead of
+  a font error. luaotfload scans the fontconfig system dirs (`system` location).
+- **With `/usr/share/fonts` and `/usr/local/share/fonts` also granted,** the missing font
+  dies on `.../poppler/cMap/Adobe-CNS1: Permission denied`. Debian links the poppler CMaps
+  into the font tree, and those links point outside the grant.
+- luaotfload reads `./luaotfload.conf` from the cwd **first**. Its lookup list is `./luaotfload.conf`,
+  `./luaotfloadrc`, `$XDG_CONFIG_HOME/luaotfload/…`, `~/.luaotfloadrc`, then kpse
+  (`luaotfload-configuration.lua`, lines 79–87). The option names use hyphens and go in
+  the `[db]` section:
+
+  | `./luaotfload.conf` | Run | Result |
+  |---|---|---|
+  | `[db]` `location-precedence = texmf` | cold cache | **OK in 5.7 s.** Only TEXMF is scanned. |
+  | `[db]` `location-precedence = texmf`, `update-live = false` | warm cache, f.tex | **OK in 0.7 s** |
+  | same | missing font | clean `! Package fontspec Error: The font "ZzLuzNoSuchFont" cannot be found.` |
+  | `[db]` `update-live = false` alone | cold cache | crashes (`luaotfload-database.lua:693: attempt to index a nil value (local 'basedata')`). A run with no DB and no live update has nothing to load. |
+
+- With TeX, the runner can write `./luaotfload.conf` as mode 0444, and a pass-1 `\openout`
+  to it then fails with `! I can't write on file`. Document Lua can still remove it,
+  because the build dir is writable. That only matters on lualatex, where Lua already runs.
+
 ## Architect rulings (2026-12-10, PR #64 review)
 
 The architect answered the open questions of the first revision. They are recorded here as
@@ -349,7 +412,7 @@ decided. The ADR stays **Proposed** until the architect merges it.
    profile. The disk budget counts only the bytes TeX writes, not the placed assets. The
    per-file cap scales with the asset size. Every limit is configurable per profile and
    every limit hit produces a clear diagnostic (for example on `SIGXFSZ`).
-5. **Probe.** The probe stays a follow-up (R-10). It adds the E13 cases and a Landlock
+5. **Probe.** The probe stays a follow-up (R-11). It adds the E13 cases and a Landlock
    self-check.
 6. **MiKTeX** is unsupported for now. It installs packages on demand, which means network
    access and spawned processes, and it does not read the kpathsea variables in §2.
@@ -474,11 +537,24 @@ How rlimits are applied:
   not read the names DB from a read-only layer (E15). Per-font tables are read from the
   app cache, and new ones are written to the per-run cache, which is discarded with the
   build dir.
+- **luaotfload config.** For every lualatex run the runner writes `./luaotfload.conf`
+  (mode 0444) in the build dir. It sets `[db]` `location-precedence = texmf` and
+  `update-live = false`. With it, a missing font gives a clean fontspec error instead of a
+  sandbox crash, and luaotfload never scans the system or home font dirs (E18). A config
+  that Lua replaces gives Lua nothing it does not already have.
 - **Warm-up.** Only a **trusted warm-up run** writes the app cache. It compiles a document
   that the app generates, which loads the profile's font set (from the solver's font
   choices and the imported fonts). It runs when the cache is missing or that font set
   changes. With CJK fonts a cold build takes about 36 s (E15, review), so doing it outside
   the 120 s pass budget matters.
+- **The warm-up runs sandboxed.** It uses the same trampoline, the same derived grants (§7)
+  and the same limits as a normal run, because it parses imported, untrusted font files.
+  It differs in two ways only:
+  - the app cache is granted read-write and used as `TEXMFVAR`;
+  - its `luaotfload.conf` keeps `location-precedence = texmf` but leaves `update-live` at
+    its default, so the DB can be built (E18: 5.7 s cold).
+  
+  The document is generated by the app, so no custom TeX runs with cache write access.
 
 ### 7. OS-level sandbox
 
@@ -493,15 +569,35 @@ How rlimits are applied:
 The Linux Landlock ruleset:
 
 - **Read and execute (directories):**
-  - The engine's installation, derived from the engine and not hard-coded to `/usr`.
-    `EngineProbe` resolves `kpsewhich -var-value` for `TEXMFROOT`, `TEXMFDIST`, `TEXMFLOCAL`,
-    `TEXMFSYSVAR`, `TEXMFSYSCONFIG` and `SELFAUTOPARENT`, plus the real path of the binary's
-    directory. This covers `/opt/texlive` and `~/texlive` installs.
-  - The system library dirs (`/usr/lib`, `/lib*`).
-  - The system font dirs listed in the fontconfig config (`/usr/share/fonts`,
-    `/usr/local/share/fonts`).
-  - `/etc/fonts`, plus the distribution's `/etc/texmf` and `/var/lib/texmf` when present.
-- **Read (files):** `/etc/ld.so.cache` and `/dev/null`, with file-only rights.
+  - The engine's binary directory (its real path, for example `/usr/bin`), and the system
+    library dirs (`/usr/lib`, `/usr/lib64`, and the real paths of `/lib*`).
+  - **The TEXMF trees, derived from the engine (E17).** `EngineProbe` runs
+    `kpsewhich -expand-path='$TEXMF'` with the §2 environment and takes each entry, plus
+    `TEXMFROOT` (which holds `texmf.cnf`). It resolves each entry with `EvalSymlinks` and
+    drops any that do not exist. On Debian this gives `/usr/local/share/texmf`,
+    `/etc/texmf`, `/var/lib/texmf`, `/usr/share/texmf`, `/usr/share/texlive/texmf-dist` and
+    `/usr/share/texlive`. The trees are not taken from a fixed variable list, which missed
+    `/usr/share/texmf` (B5).
+  - `/etc/fonts` (fontconfig configuration; xelatex needs it).
+- **Filter applied to every derived read grant (B4):**
+  - **never** derive a grant from `SELFAUTOPARENT`, `SELFAUTODIR` or any other `SELFAUTO*`
+    value (`SELFAUTOPARENT` is `/` on distro TeX). The binary's own directory is granted
+    only as itself (above), never its parents;
+  - **refuse** `/`, and any path that is an ancestor of (or equal to) the user's home, the
+    project, the build dir or the app cache;
+  - **drop** any path under the user's home, unless it is the engine's own install root,
+    that is, the common prefix of the binary's real path and `TEXMFDIST`, as with
+    `~/texlive/2025`;
+  - when an entry is refused, it is logged and omitted, never widened.
+  
+  A refused tree that the engine needs makes the compile fail cleanly. It never makes the
+  grant wider.
+- **System font dirs are not granted** (`/usr/share/fonts`, `/usr/local/share/fonts`).
+  Debian links poppler CMaps from them to paths outside, so luaotfload's scan crashes
+  (E18). Instead, luaotfload is told to use TEXMF only (§6), and fonts that are not in
+  TEXMF come in through the import mechanism.
+- **Read (files):** `/etc/ld.so.cache`, `/dev/null` and `/dev/urandom`, with file-only
+  rights.
 - **Read (app cache):** the app luaotfload cache, read-only.
 - **Read and write, no execute:** the build dir. All rights are granted except
   `MAKE_SYM`, `MAKE_CHAR`, `MAKE_BLOCK`, `MAKE_FIFO` and `MAKE_SOCK`, so Lua cannot create
@@ -514,8 +610,14 @@ The Linux Landlock ruleset:
 **User fonts and packages** in `~/.local/share/fonts`, `~/.fonts` and `~/texmf` are not
 granted and not visible (ruling 2). They come in through the import mechanism (a follow-up
 card): the user picks fonts or packages, and they are copied into the project. `LinkAssets`
-places them read-only in the build dir, where kpathsea and fontconfig find them by relative
-path.
+places them read-only in the build dir.
+
+- **Packages** are found by kpathsea through `.` (the cwd) on the input path.
+- **Fonts:** fontconfig does **not** search the cwd, and luaotfload runs with
+  `location-precedence = texmf` (§6). So imported fonts are found only when loaded **by
+  file name with a path**, for example fontspec `\setmainfont{MyFont-Regular.otf}[Path =
+  fonts/]`. The solver and the preamble generator must emit that form for imported fonts,
+  never a font family name.
 
 **Fallback.** When no sandbox can be applied (Landlock missing or disabled, macOS,
 Windows), the run still applies §1, §2, §3, §5 and §6. The runner reports the level it
@@ -553,6 +655,8 @@ ADR-0001 register entry, and this ADR does not propose one.
 
 ## Requirements for LW-050 (multi-pass runner)
 
+R-5 and R-11 belong to follow-up cards and are listed after this section.
+
 1. **R-1** Run every pass with `ExecRunner`, giving the absolute `EngineStatus.BinaryPath`,
    `dir = BuildWorkspace.Dir`, and exactly the §1 arguments. Never pass `--safer`,
    `--nosocket`, `--no-socket`, `-output-directory` or `-recorder`.
@@ -570,42 +674,52 @@ ADR-0001 register entry, and this ADR does not propose one.
    - **Accidental invocation:** the trampoline refuses to run unless the parent passes a
      marker over an inherited pipe.
    - **In the trampoline, in this order:**
-     1. `runtime.LockOSThread()` (from `init`, never unlocked);
+     1. `runtime.LockOSThread()`, called **inside the dispatch function** (not in `init`,
+        which would lock the thread for every run of the app) and never unlocked;
      2. apply the §5 rlimits (`RLIMIT_AS`, `RLIMIT_FSIZE`);
      3. `prctl(PR_SET_NO_NEW_PRIVS, 1)`;
-     4. the Landlock hook, which LW-050 leaves empty;
+     4. the Landlock hook, which LW-050 leaves empty (R-5);
      5. `syscall.Exec` the engine with the §2 environment.
    - `no_new_privs` and `landlock_restrict_self` are **per-thread**. That is why the thread
      is locked and `exec` runs on that same thread.
-5. **R-5** (Landlock card, right after LW-050, ruling 3) Fill the R-4 hook with the §7
-   ruleset:
-   - hard-coded syscall numbers and `O_PATH`;
-   - a rule on a regular file gets **file-only rights** (`EXECUTE`, `READ_FILE`,
-     `WRITE_FILE`, `TRUNCATE`), because directory bits on a file give `EINVAL`;
-   - downgrade by ABI;
-   - report the level reached to the parent over the marker pipe;
-   - a **self-check**: in the trampoline, after `restrict_self`, opening a known path that
-     is not granted must fail, or the level is reported as `none`.
-6. **R-6** Give each pass a configurable `ctx` deadline (120 s by default). Stop after 3
+5. **R-6** Give each pass a configurable `ctx` deadline (120 s by default). Stop after 3
    passes (I-04). Rerun only on "Rerun to get cross-references right" or a change in
    `.aux`/`.toc`.
-7. **R-7** Run the §5 watchdog on **TeX-written bytes** over the pre-run baseline, and set
+6. **R-7** Run the §5 watchdog on **TeX-written bytes** over the pre-run baseline, and set
    `RLIMIT_FSIZE` from the placed asset size. Both are configurable per profile.
-8. **R-8** For lualatex, prepare the §6 per-run cache: seed `generic/names`, layer the
-   read-only app cache through `TEXMFCACHE`, and trigger the trusted warm-up when the
-   profile's font set is not cached. Never point `TEXMFVAR` at the user's home or at the
+7. **R-8** For lualatex, prepare the §6 per-run cache: write the 0444 `./luaotfload.conf`
+   (`location-precedence = texmf`, `update-live = false`), seed `generic/names`, layer the
+   read-only app cache through `TEXMFCACHE`, and trigger the sandboxed, trusted warm-up when
+   the profile's font set is not cached. Never point `TEXMFVAR` at the user's home or at the
    app cache.
-9. **R-9** Report the sandbox level and the limits applied in the export diagnostics. Apply
+8. **R-9** Report the sandbox level and the limits applied in the export diagnostics. Apply
    ruling 1 (trust confirmation, for any engine) when the level is `none` and the profile
    has custom TeX.
-10. **R-10** Map every failure to a clear diagnostic and fail that profile only (the rest of
-    the batch goes on, per BLOCK_POLICY). The failures are: a non-zero exit, a timeout, a
-    `SIGXFSZ` or truncated output, an out-of-memory error, a watchdog kill, and a read-back
-    that §9 refuses. Read back results only as §9 says.
-11. **R-11** (the probe, a follow-up, ruling 5) An opt-in test with build tag `texproof`
-    replays E1, E2, E4, E8, E10, **E13 (all 3 engines)** and E14 on the installed engines,
-    with the R-2 environment. When the level is `landlock-*`, it also asserts that E5
-    and E13 are denied.
+9. **R-10** Map every failure to a clear diagnostic and fail that profile only (the rest of
+   the batch goes on, per BLOCK_POLICY). The failures are: a non-zero exit, a timeout, a
+   `SIGXFSZ` or truncated output, an out-of-memory error, a watchdog kill, and a read-back
+   that §9 refuses. Read back results only as §9 says.
+
+## Requirements for follow-up cards
+
+These are not part of LW-050. The R numbers are kept so that the rest of this ADR can refer
+to them.
+
+- **R-5** (the Landlock card, right after LW-050, ruling 3) Fill the R-4 hook with the §7
+  ruleset:
+  - read grants derived as §7 says (the expanded `$TEXMF` list, through the B4 filter);
+  - hard-coded syscall numbers and `O_PATH`;
+  - a rule on a regular file gets **file-only rights** (`EXECUTE`, `READ_FILE`,
+    `WRITE_FILE`, `TRUNCATE`), because directory bits on a file give `EINVAL`;
+  - downgrade by ABI;
+  - report the level reached to the parent over the marker pipe;
+  - a **self-check**: in the trampoline, after `restrict_self`, opening a known path that is
+    not granted must fail, or the level is reported as `none`.
+- **R-11** (the probe card, ruling 5) An opt-in test with build tag `texproof`. It replays
+  E1, E2, E4, E8, E10, **E13 (all 3 engines)**, E14 and **E18 (a missing font gives a
+  clean fontspec error)** on the installed engines, with the R-2 environment. When the
+  level is `landlock-*`, it also asserts that E5 and E13 are denied, and that no granted
+  read path is `/` or an ancestor of home (E17).
 
 ## Residual risk after this ADR
 
@@ -634,6 +748,8 @@ ADR-0001 register entry, and this ADR does not propose one.
   library and bytecode loading let document Lua undo it (E5).
 - **Inherit the parent environment and override a few variables.** Rejected:
   `TEXMFOUTPUT`, `TEXINPUTS` and `PATH` each reopen a hole (E3, E4, E10).
+- **Granting the system font dirs to luaotfload.** Rejected: links out of them crash the
+  scan (E18). TEXMF-only plus the import mechanism is used instead.
 - **A read-only shared luaotfload cache alone.** Rejected: it is fatal (E11), and the names
   DB is not read from a read-only `TEXMFCACHE` layer (E15).
 - **bubblewrap as the primary Linux sandbox.** Rejected for now. See §7.
@@ -643,8 +759,9 @@ ADR-0001 register entry, and this ADR does not propose one.
 
 - LW-050 grows by an env-capable runner, the trampoline, the watchdog, the cache seeding
   and the safe read-back. The `CommandRunner` contract changes, through a contract PR.
-- Exports no longer see the user's `~/texmf`, personal fonts, `PATH`, locale or TeX cache.
-  Personal packages and fonts need the import mechanism.
+- Exports no longer see the user's `~/texmf`, personal fonts, **system fonts outside
+  TEXMF** (`/usr/share/fonts`), `PATH`, locale or TeX cache. Such packages and fonts need
+  the import mechanism, and imported fonts are loaded by file name (§7).
 - The first lualatex export for a new font set pays a cold cache build in the trusted
   warm-up (about 16–36 s).
 - On Linux, Landlock becomes the real boundary for Lua, for PDF embedding and for fonts.
@@ -655,12 +772,12 @@ ADR-0001 register entry, and this ADR does not propose one.
 ### Follow-up cards to propose (names only; not created by this ADR)
 
 1. `[ENGINES] CommandRunner run options with explicit env (contract change for R-2)`
-2. `[EXPORTER] Linux Landlock ruleset + self-check in the TeX trampoline (R-5; next card after LW-050, ruling 3)`
+2. `[EXPORTER] Linux Landlock ruleset with derived read grants + self-check in the TeX trampoline (R-5; next card after LW-050, ruling 3)`
 3. `[EXPORTER] luaotfload app cache: trusted warm-up per font set and per-run seeding (§6, R-8)`
 4. `[EXPORTER] Import mechanism for personal TeX packages and fonts into the project (ruling 2)`
 5. `[UI] Per-project "trust this project's TeX" confirmation when unsandboxed (ruling 1, R-9)`
 6. `[ENGINES] Windows Job Object limits (memory) + log the silent job fallback`
-7. `[EXPORTER] texproof opt-in sandbox probe incl. E13 and the Landlock self-check (R-11; internal/exporter/texsandbox/probe_test.go, ruling 5)`
+7. `[EXPORTER] texproof opt-in sandbox probe incl. E13, E18 and the Landlock self-check (R-11; internal/exporter/texsandbox/probe_test.go, ruling 5)`
 8. `[EXPORTER] macOS sandbox-exec profile for TeX runs (research + implementation)`
 9. `[EXPORTER] Windows AppContainer / low-integrity TeX runs (research)`
 10. `[QA] xdvipdfmx/Ghostscript EPS conversion and malicious font files under the sandbox`
