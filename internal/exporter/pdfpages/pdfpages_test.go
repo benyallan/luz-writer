@@ -10,8 +10,11 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
+	"runtime/metrics"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -21,7 +24,9 @@ import (
 // The fixtures in testdata were written by the TeX Live 2023 engines from documents of empty
 // pages: pdflatex with \pdfobjcompresslevel=0 (classic xref table, PDF 1.4), pdflatex with
 // its defaults (xref stream + object streams, PDF 1.5), and lualatex and xelatex (xref
-// streams).
+// streams). The mutool-clean files were rewritten by `mutool clean` (MuPDF 1.23), which
+// writes generation 65536 on the free entry of object 0; the -gg one is also garbage-collected
+// and renumbered.
 var fixtures = []struct {
 	file  string
 	pages int
@@ -34,6 +39,8 @@ var fixtures = []struct {
 	{"pdflatex-xrefstream-120.pdf", 120},
 	{"lualatex-xrefstream-7.pdf", 7},
 	{"xelatex-xrefstream-7.pdf", 7},
+	{"mutool-clean-pdflatex-classic-7.pdf", 7},
+	{"mutool-clean-gg-lualatex-7.pdf", 7},
 }
 
 func TestCountPages_Fixtures(t *testing.T) {
@@ -254,6 +261,26 @@ func simpleTree(n int) []byte {
 	return b.table(n+3, "/Root 1 0 R")
 }
 
+// A free entry of a newer section still hides the older section's entry: only the
+// hybrid /XRefStm of the same section may fill it in.
+func freedByUpdate() []byte {
+	b := newBuilder()
+	b.obj(1, "<< /Type /Catalog /Pages 2 0 R >>")
+	b.obj(2, "<< /Type /Pages /Kids [3 0 R] /Count 1 >>")
+	b.obj(3, "<< /Type /Page /Parent 2 0 R >>")
+	firstXref := b.buf.Len()
+	b.table(4, "/Root 1 0 R")
+	start := b.buf.Len()
+	fmt.Fprintf(&b.buf, "xref\n3 1\n0000000000 00001 f \n")
+	fmt.Fprintf(&b.buf, "trailer\n<< /Size 4 /Root 1 0 R /Prev %d >>\nstartxref\n%d\n%%%%EOF\n", firstXref, start)
+	return b.buf.Bytes()
+}
+
+// simpleTreeFree65536 is simpleTree(2) with every free entry at generation 65536.
+func simpleTreeFree65536() []byte {
+	return bytes.ReplaceAll(simpleTree(2), []byte("65535 f"), []byte("65536 f"))
+}
+
 func count(data []byte) (int, error) {
 	return pdfpages.CountPagesReader(bytes.NewReader(data), int64(len(data)))
 }
@@ -326,6 +353,29 @@ func TestCountPagesReader_Synthetic(t *testing.T) {
 		return b.buf.Bytes()
 	}
 
+	// Hybrid file whose classic table marks object 3 free (as Acrobat writes for objects that
+	// live in object streams): the /XRefStm entry of the same section must replace it. The
+	// stream also lists object 2, which the table has in use, and must not replace it.
+	hybridOverFree := func() []byte {
+		b := newBuilder()
+		b.obj(1, "<< /Type /Catalog /Pages 2 0 R >>")
+		b.obj(2, "<< /Type /Pages /Kids [3 0 R] /Count 1 >>")
+		d, data := objStm([][2]string{{"3", "<< /Type /Page /Parent 2 0 R >>"}})
+		b.streamObj(4, d, data)
+		rows := []byte{1, 0, 0, 0, 0, 0, 0, 2, 0, 0, 0, 4, 0, 0}
+		xs := deflate(pngUp(rows, 7))
+		xsOff := b.buf.Len()
+		fmt.Fprintf(&b.buf, "5 0 obj\n<< /Type /XRef /Size 6 /Index [2 2] /W [1 4 2] /Filter /FlateDecode "+
+			"/DecodeParms << /Columns 7 /Predictor 12 >> /Length %d >>\nstream\n", len(xs))
+		b.buf.Write(xs)
+		b.buf.WriteString("\nendstream\nendobj\n")
+		start := b.buf.Len()
+		fmt.Fprintf(&b.buf, "xref\n0 5\n0000000000 65535 f \n%010d 00000 n \n%010d 00000 n \n0000000000 00001 f \n%010d 00000 n \n",
+			b.offsets[1], b.offsets[2], b.offsets[4])
+		fmt.Fprintf(&b.buf, "trailer\n<< /Size 6 /Root 1 0 R /XRefStm %d >>\nstartxref\n%d\n%%%%EOF\n", xsOff, start)
+		return b.buf.Bytes()
+	}
+
 	indirectCount := func() []byte {
 		b := newBuilder()
 		b.obj(1, "<< /Type /Catalog /Pages 2 0 R >>")
@@ -348,6 +398,8 @@ func TestCountPagesReader_Synthetic(t *testing.T) {
 		{"object-stream", objStream(), 2},
 		{"incremental-update", incremental(), 2},
 		{"hybrid-xrefstm", hybrid(), 1},
+		{"hybrid-xrefstm-over-free", hybridOverFree(), 1},
+		{"free-generation-65536", simpleTreeFree65536(), 2},
 		{"indirect-kids-and-count", indirectCount(), 1},
 	}
 	for _, tc := range tests {
@@ -457,6 +509,16 @@ func TestCountPagesReader_Hostile(t *testing.T) {
 		{"no-startxref", []byte("%PDF-1.4\n1 0 obj << >> endobj\n")},
 		{"nested-arrays", nestedArrays},
 		{"inflate-bomb", bomb()},
+		{"freed-by-update", freedByUpdate()},
+		{"in-use-generation-65536", bytes.Replace(simpleTree(1), []byte("00000 n"), []byte("65536 n"), 1)},
+		{"objstm-n-past-first", func() []byte {
+			b := newBuilder()
+			b.obj(1, "<< /Type /Catalog /Pages 2 0 R >>")
+			b.obj(2, "<< /Type /Pages /Kids [3 0 R] /Count 1 >>")
+			b.streamObj(4, "/Type /ObjStm /N 1000000 /First 4", []byte("3 0 << >>"))
+			return b.xrefStream(5, 6, map[int][2]int{3: {4, 0}}, "/Root 1 0 R")
+		}()},
+		{"huge-flat-kids", tree("<< /Type /Pages /Count 1 /Kids [" + strings.Repeat("3 0 R ", 300_000) + "] >>")},
 		{"objstm-own-length", objStmSelf()},
 		{"unclosed-dict", []byte("%PDF-1.4\n" + "xref\n0 1\n0000000000 65535 f \ntrailer\n<< /Root 1 0 R\nstartxref\n9\n%%EOF\n")},
 	}
@@ -562,5 +624,146 @@ func TestCountPagesSmoke_Engines(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// ---------------------------------------------------------------------------------------
+// Memory budget (LW-174)
+
+// peakHeap runs fn and returns the highest heap usage above the starting baseline seen while
+// it ran, sampled from runtime/metrics. Tests that call it must not run in parallel with
+// other tests, so that the heap they measure is their own.
+func peakHeap(fn func()) uint64 {
+	const metric = "/memory/classes/heap/objects:bytes"
+	sample := []metrics.Sample{{Name: metric}}
+	read := func() uint64 {
+		metrics.Read(sample)
+		return sample[0].Value.Uint64()
+	}
+	runtime.GC()
+	base := read()
+	var peak atomic.Uint64
+	stop := make(chan struct{})
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		s := []metrics.Sample{{Name: metric}}
+		for {
+			metrics.Read(s)
+			if v := s[0].Value.Uint64(); v > peak.Load() {
+				peak.Store(v)
+			}
+			select {
+			case <-stop:
+				return
+			case <-time.After(100 * time.Microsecond):
+			}
+		}
+	}()
+	fn()
+	close(stop)
+	<-done
+	if v := read(); v > peak.Load() {
+		peak.Store(v)
+	}
+	if p := peak.Load(); p > base {
+		return p - base
+	}
+	return 0
+}
+
+// rawObjStmFile builds a file of about 63 MB whose n uncompressed object streams overlap:
+// every stream declares /Length rawLen and its data starts inside the previous one's, so the
+// file costs rawLen bytes on disk but n*rawLen bytes once every stream is cached.
+func rawObjStmFile(n, rawLen int) []byte {
+	b := newBuilder()
+	b.obj(1, "<< /Type /Catalog /Pages 2 0 R >>")
+	var kids []string
+	compressed := map[int][2]int{}
+	for k := 0; k < n; k++ {
+		stm, page := 3+k, 3+n+k
+		kids = append(kids, fmt.Sprintf("%d 0 R", page))
+		compressed[page] = [2]int{stm, 0}
+	}
+	b.obj(2, fmt.Sprintf("<< /Type /Pages /Kids [%s] /Count %d >>", strings.Join(kids, " "), n))
+	for k := 0; k < n; k++ {
+		stm, page := 3+k, 3+n+k
+		b.offsets[stm] = b.buf.Len()
+		fmt.Fprintf(&b.buf, "%d 0 obj\n<< /Type /ObjStm /N 1 /First %d /Length %d >>\nstream\n",
+			stm, len(fmt.Sprintf("%d 0 ", page)), rawLen)
+		// The stream's header lists the page at offset 0; the page is an empty dictionary.
+		fmt.Fprintf(&b.buf, "%d 0 << >>\n", page)
+	}
+	b.buf.Write(bytes.Repeat([]byte{' '}, rawLen))
+	b.buf.WriteString("\nendstream\nendobj\n")
+	return b.xrefStream(3+2*n, 4+2*n, compressed, "/Root 1 0 R")
+}
+
+// hugeXrefFile builds a file of a few KB whose xref stream declares entries entries, all of
+// them in use, and has no /Root.
+func hugeXrefFile(entries int) []byte {
+	b := newBuilder()
+	rows := make([]byte, 2*entries)
+	for i := 0; i < entries; i++ {
+		rows[2*i] = 1
+	}
+	data := deflate(rows)
+	start := b.buf.Len()
+	fmt.Fprintf(&b.buf, "1 0 obj\n<< /Type /XRef /Size %d /W [1 1 0] /Filter /FlateDecode /Length %d >>\nstream\n",
+		entries, len(data))
+	b.buf.Write(data)
+	fmt.Fprintf(&b.buf, "\nendstream\nendobj\nstartxref\n%d\n%%%%EOF\n", start)
+	return b.buf.Bytes()
+}
+
+// The two crafted files of the LW-051 review: before LW-174 the first reached about 2 GB of
+// heap and the second about 710 MiB. Both must now fail early, well below 256 MiB.
+func TestCountPagesReader_MemoryBudget(t *testing.T) {
+	if testing.Short() {
+		t.Skip("builds a 63 MB file")
+	}
+	const limit = 160 << 20
+	cases := []struct {
+		name string
+		data func() []byte
+	}{
+		{"uncompressed-objstms-63MB", func() []byte { return rawObjStmFile(32, 60_000_000) }},
+		{"xref-stream-4M-entries", func() []byte { return hugeXrefFile(1 << 22) }},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			data := tc.data()
+			var err error
+			start := time.Now()
+			peak := peakHeap(func() { _, err = count(data) })
+			elapsed := time.Since(start)
+			t.Logf("file %d bytes, peak heap %.1f MiB, %v: %v", len(data), float64(peak)/(1<<20), elapsed, err)
+			if !errors.Is(err, pdfpages.ErrUnsupportedPDF) {
+				t.Fatalf("err = %v, want ErrUnsupportedPDF", err)
+			}
+			if peak > limit {
+				t.Fatalf("peak heap %d bytes, want at most %d", peak, limit)
+			}
+			if elapsed > 10*time.Second {
+				t.Fatalf("took %v", elapsed)
+			}
+		})
+	}
+}
+
+// A legitimate large file still fits the budget with room to spare: 200 000 pages need about
+// 13 MiB of the 64 MiB budget (xref entries, visited set and /Kids).
+func TestCountPagesReader_BudgetHeadroom(t *testing.T) {
+	if testing.Short() {
+		t.Skip("builds a 200 000-page file")
+	}
+	const pages = 200_000
+	data := simpleTree(pages)
+	var n int
+	var err error
+	peak := peakHeap(func() { n, err = count(data) })
+	t.Logf("file %d bytes, peak heap %.1f MiB", len(data), float64(peak)/(1<<20))
+	if err != nil || n != pages {
+		t.Fatalf("CountPagesReader = %d, %v; want %d", n, err, pages)
 	}
 }
