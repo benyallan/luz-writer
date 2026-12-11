@@ -1,0 +1,8 @@
+{"schemaVersion": "1.0.0", "nodeId": "01JD000000000000000000000B", "doc": {"type": "doc", "content": [
+  {"type": "paragraph", "attrs": {"anchorId": "one-a"}, "content": [
+    {"type": "text", "text": "See "},
+    {"type": "text", "text": "two", "marks": [{"type": "crossRef", "attrs": {"targetNodeId": "01JD000000000000000000000C", "targetAnchorId": "two-a", "displayMode": "page-number"}}]},
+    {"type": "text", "text": " and "},
+    {"type": "text", "text": "extra", "marks": [{"type": "crossRef", "attrs": {"targetNodeId": "01JD000000000000000000000E", "targetAnchorId": "extra-a", "displayMode": "page-number"}}]}
+  ]}
+]}, "annotations": [], "pluginData": {}}

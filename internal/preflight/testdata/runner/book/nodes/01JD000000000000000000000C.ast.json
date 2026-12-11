@@ -1,0 +1,4 @@
+{"schemaVersion": "1.0.0", "nodeId": "01JD000000000000000000000C", "doc": {"type": "doc", "content": [
+  {"type": "paragraph", "attrs": {"anchorId": "two-a"}, "content": [{"type": "text", "text": "Two."}]},
+  {"type": "bookImage", "attrs": {"assetPath": "assets/fig.png", "caption": "Figure", "anchorId": "fig"}}
+]}, "annotations": [], "pluginData": {}}

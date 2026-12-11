@@ -1,0 +1,35 @@
+{
+  "schemaVersion": "1.0.0",
+  "projectId": "01JD000000000000000000000P",
+  "title": "Runner Fixture",
+  "authors": [],
+  "defaultLanguage": "en",
+  "engineConfig": {"defaultEngine": "lualatex", "preambleOptions": {}, "customPreambleFile": null},
+  "tree": [
+    {"id": "01JD000000000000000000000A", "title": "Part", "slug": "part", "hasContent": false, "excludeFromDefaultBuild": false, "children": [
+      {"id": "01JD000000000000000000000B", "title": "One", "slug": "one", "hasContent": true, "excludeFromDefaultBuild": false, "children": []},
+      {"id": "01JD000000000000000000000C", "title": "Two", "slug": "two", "hasContent": true, "excludeFromDefaultBuild": false, "children": []}
+    ]},
+    {"id": "01JD000000000000000000000D", "title": "Empty", "slug": "empty", "hasContent": false, "excludeFromDefaultBuild": false, "children": []},
+    {"id": "01JD000000000000000000000E", "title": "Extra", "slug": "extra", "hasContent": true, "excludeFromDefaultBuild": false, "children": []}
+  ],
+  "compositions": [
+    {"id": "01JD0000000000000000000010", "name": "All merged", "mode": "merged",
+     "selection": {"strategy": "all", "nodeIds": [], "respectExcludeFlag": false}},
+    {"id": "01JD0000000000000000000011", "name": "One and two split", "mode": "split_per_node",
+     "selection": {"strategy": "explicit", "nodeIds": ["01JD000000000000000000000B", "01JD000000000000000000000C"], "respectExcludeFlag": false}},
+    {"id": "01JD0000000000000000000012", "name": "Part and empty split", "mode": "split_per_node",
+     "selection": {"strategy": "explicit", "nodeIds": ["01JD000000000000000000000A", "01JD000000000000000000000D"], "respectExcludeFlag": false}},
+    {"id": "01JD0000000000000000000013", "name": "Only one merged", "mode": "merged",
+     "selection": {"strategy": "explicit", "nodeIds": ["01JD000000000000000000000B"], "respectExcludeFlag": false}},
+    {"id": "01JD0000000000000000000014", "name": "Empty merged", "mode": "merged",
+     "selection": {"strategy": "explicit", "nodeIds": ["01JD000000000000000000000D"], "respectExcludeFlag": false}}
+  ],
+  "exportProfiles": [
+    {"id": "01JD0000000000000000000020", "name": "Print", "slug": "print", "enabledInBatch": true,
+     "compositionId": "01JD0000000000000000000010", "targetFormat": "pdf",
+     "outputPattern": "exports/{projectSlug}-{profileSlug}.pdf", "engineId": "lualatex", "preambleSource": "solver",
+     "pageGeometry": {"trimWidthMm": 148, "trimHeightMm": 210, "bleedMm": 0, "marginTopMm": 20, "marginBottomMm": 25,
+                      "marginInnerMm": 22, "marginOuterMm": 18, "mirrorMargins": true}}
+  ]
+}
