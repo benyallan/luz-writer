@@ -5,6 +5,7 @@ SCOPE_V1:Core ships NO genre/ABNT/bible/cover/advanced-search/AI logic;only type
 ## PACKAGE .luzplugin (§2.1) = ZIP
 <id>-<version>.luzplugin:plugin.json|signature.sig(Ed25519 over SHA-256 of manifest+artifacts)|dist/backend.js(goja,opt)|dist/panel.html(iframe,opt)|assets/
 VERIFY:reject if Ed25519 sig != publisher public key OR SHA-256 mismatch=>ERR_PLUGIN_SIGNATURE;zip-slip safe extraction
+SIGNING FORMAT(D-35):signature.sig=64 raw bytes Ed25519 over SHA-256(L);L="plugin.json\0<sha256hex>\n" then one "path\0<sha256hex>\n" per other regular file(excluding signature.sig),sorted bytewise,lowercase hex,dirs unsigned;key fingerprint="sha256:"+hex(SHA-256(32-byte raw key)) must equal manifest fingerprint;limits total 50 MiB,entry 20 MiB,2048 entries,path 240 bytes,file 64 MiB;strict zip(store|deflate,no zip64/multi-disk/encryption/comment/extra data);names [A-Za-z0-9._-] segments,unique ignoring ASCII case,regular files+dirs only
 
 ## plugin.json (§2.2)
 {schemaVersion:"1.0.0",id:reverse-DNS,name,version:semver,description,publisher:{id,name,publicKeyFingerprint:"sha256:.."},pricing:{model:"free"|"paid"|"freemium",sku?,offlineGraceDays:30},permissions:[PluginPermission],contributes:{exportPresets:[],structuralRoles:[],propertySchemas:[],preambleOptions:[],panels:[]},entrypoints:{backend?:"dist/backend.js",frontend?:"dist/panel.html"}}
