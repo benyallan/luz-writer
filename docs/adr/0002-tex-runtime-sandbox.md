@@ -786,7 +786,9 @@ to them.
   - Lua links can point outside, but §9 refuses to read them back.
 - **With Landlock:** Lua and the PDF primitives can read only the granted trees (public
   distribution files, plus the imported fonts and packages in the build dir), and can
-  write only inside the build dir.
+  write only inside the build dir. Landlock does not confine file metadata: Lua `lfs.attributes`
+  can still learn whether any path exists, with its size and mtime (PR #75 review). File
+  contents stay denied. The R-11 probe records this case.
 - **CPU:** a run can use up to 3 × the pass time per profile, across the batch pool.
 - **Untested here:**
   - malicious font files parsed by luaotfload, XeTeX or xdvipdfmx (contained only by the
