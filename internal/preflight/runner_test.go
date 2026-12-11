@@ -177,7 +177,7 @@ func fakeRules(rec *fakeRecorder, sev DiagnosticSeverity) ruleSet {
 		source:    []Rule{mk(engRuleCode), mk(ordRuleCode), mk(synRuleCode), mk(docRuleCode)},
 		assets:    mk(astRuleCode),
 		refs:      mk(refRuleCode),
-		generated: []Rule{mk(engRuleCode)},
+		generated: []Rule{mk(engRuleCode), mk(ordRuleCode), mk(synRuleCode)},
 	}
 }
 
@@ -566,6 +566,195 @@ func TestRunner_GeneratedTex(t *testing.T) {
 			t.Errorf("err = %v, want %v", err, boom)
 		}
 	})
+}
+
+// fixedAssembler returns an assembler that emits pre as the preamble and
+// one body per unit, named as exporter.AssembleTex names them, with the
+// content body.
+func fixedAssembler(pre GeneratedFile, body string) TexAssembler {
+	return func(_ context.Context, _ domain.ExportProfile, us []workspace.ResolvedUnit) (GeneratedFile, []GeneratedFile, error) {
+		var bodies []GeneratedFile
+		for _, u := range us {
+			name := "main.tex"
+			if u.RootSlug != "" {
+				name = "main-" + u.RootSlug + ".tex"
+			}
+			bodies = append(bodies, GeneratedFile{Name: name, Content: body})
+		}
+		return pre, bodies, nil
+	}
+}
+
+func TestRunner_GeneratedTex_RuleSet(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		src    domain.PreambleSourceKind
+		custom string
+		files  []string // generated files the generated rules see
+	}{
+		{domain.PreambleSourceSolver, "", []string{"preamble.generated.tex", "main-one.tex", "main-two.tex"}},
+		{domain.PreambleSourcePluginPreset, "", []string{"preamble.generated.tex", "main-one.tex", "main-two.tex"}},
+		{domain.PreambleSourceCustomFile, "preambles/clean.tex", []string{"main-one.tex", "main-two.tex"}},
+	}
+	for _, tc := range cases {
+		t.Run(string(tc.src), func(t *testing.T) {
+			t.Parallel()
+			s, _ := openRunFixture(t, nil)
+			rec := &fakeRecorder{}
+			r := NewRunner(s, nil, WithTexAssembler(fixedAssembler(
+				GeneratedFile{Name: "preamble.generated.tex", Content: "x"}, "x")))
+			r.rules = fakeRules(rec, "")
+			mustRun(t, r, runProfile(tc.src, runCompSplit, "lualatex", tc.custom))
+			for _, code := range []string{engRuleCode, ordRuleCode, synRuleCode} {
+				var files []string
+				for _, c := range rec.byCode(code) {
+					if c.file != tc.custom {
+						files = append(files, c.file)
+					}
+				}
+				if !reflect.DeepEqual(files, tc.files) {
+					t.Errorf("%s generated files = %v, want %v", code, files, tc.files)
+				}
+			}
+			// PF-DOC-006 never sees a generated file.
+			for _, c := range rec.byCode(docRuleCode) {
+				if c.file != tc.custom {
+					t.Errorf("PF-DOC-006 ran on generated file %q", c.file)
+				}
+			}
+		})
+	}
+}
+
+func TestRunner_GeneratedTex_BrokenTexIsReported(t *testing.T) {
+	t.Parallel()
+	pre := GeneratedFile{Name: "preamble.generated.tex", Content: "\\documentclass{book}\n\\usepackage{hyperref}\n\\usepackage{geometry}\n"}
+	body := "\\input{preamble.generated.tex}\n\\usepackage{ulem}\n\\begin{document}\n\\begin{itemize}\n\\item {a\n\\end{document}\n"
+	run := func(t *testing.T, src domain.PreambleSourceKind, custom string) Report {
+		s, _ := openRunFixture(t, nil)
+		r := NewRunner(s, nil, WithTexAssembler(fixedAssembler(pre, body)))
+		return mustRun(t, r, runProfile(src, runCompAll, "lualatex", custom))
+	}
+	bodyDiags := []string{
+		`main.tex|2:1|warning|PF-ORD-002|package ulem is loaded without the normalem option, so it underlines every \emph`,
+		`main.tex|5:7|error|PF-SYN-003|unclosed { with no matching } before the end of the file`,
+		`main.tex|6:1|error|PF-SYN-003|\begin{itemize} (line 4, column 1) is ended by \end{document}`,
+	}
+	t.Run("solver checks preamble and body", func(t *testing.T) {
+		t.Parallel()
+		rep := run(t, domain.PreambleSourceSolver, "")
+		// No PF-DOC-006 on \documentclass or \begin{document}.
+		wantDiags(t, rep, append(slices.Clone(bodyDiags),
+			`preamble.generated.tex|3:1|warning|PF-ORD-002|package geometry is loaded after hyperref; hyperref should be loaded after it`)...)
+		if !rep.Blocked {
+			t.Error("Blocked = false, want true")
+		}
+	})
+	t.Run("custom_file checks the body only", func(t *testing.T) {
+		t.Parallel()
+		wantDiags(t, run(t, domain.PreambleSourceCustomFile, "preambles/clean.tex"), bodyDiags...)
+	})
+	t.Run("order is deterministic", func(t *testing.T) {
+		t.Parallel()
+		s, _ := openRunFixture(t, nil)
+		r := NewRunner(s, nil, WithTexAssembler(fixedAssembler(pre, body)))
+		p := runProfile(domain.PreambleSourceSolver, runCompSplit, "lualatex", "")
+		want := mustRun(t, r, p)
+		for range 20 {
+			if got := mustRun(t, r, p); !reflect.DeepEqual(got, want) {
+				t.Fatalf("run differs:\n got  %q\n want %q", render(got.Diagnostics), render(want.Diagnostics))
+			}
+		}
+	})
+}
+
+// readGolden splits an exporter assemble golden (=== <file> headers) into
+// the generated preamble and bodies.
+func readGolden(t *testing.T, path string) (GeneratedFile, []GeneratedFile) {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var files []GeneratedFile
+	for _, ln := range strings.SplitAfter(string(data), "\n") {
+		if h, ok := strings.CutPrefix(ln, "=== "); ok {
+			name, _, _ := strings.Cut(strings.TrimSpace(h), " ")
+			files = append(files, GeneratedFile{Name: name})
+			continue
+		}
+		if len(files) > 0 {
+			files[len(files)-1].Content += ln
+		}
+	}
+	var pre GeneratedFile
+	var bodies []GeneratedFile
+	for _, f := range files {
+		switch {
+		case f.Name == "assets:":
+		case strings.HasPrefix(f.Name, "main"):
+			bodies = append(bodies, f)
+		default:
+			pre = f
+		}
+	}
+	if pre.Name == "" || len(bodies) == 0 {
+		t.Fatalf("%s: no preamble or body", path)
+	}
+	return pre, bodies
+}
+
+// TestRunner_GeneratedTex_GoldenOutputIsClean feeds the real solver and
+// exporter.AssembleTex golden output (LW-049) to the runner: the generated-TeX
+// rules must find nothing in it.
+func TestRunner_GeneratedTex_GoldenOutputIsClean(t *testing.T) {
+	t.Parallel()
+	type goldenCase struct {
+		name, engine, custom string
+		src                  domain.PreambleSourceKind
+		pre                  GeneratedFile
+		bodies               []GeneratedFile
+	}
+	var cases []goldenCase
+	add := func(name string, pre GeneratedFile, bodies []GeneratedFile, src domain.PreambleSourceKind, engine, custom string) {
+		cases = append(cases, goldenCase{name: name, engine: engine, custom: custom, src: src, pre: pre, bodies: bodies})
+	}
+	for _, g := range []string{"merged", "split-per-node"} {
+		pre, bodies := readGolden(t, filepath.Join("..", "exporter", "testdata", "assemble", g+".golden"))
+		add("assemble/"+g, pre, bodies, domain.PreambleSourceSolver, "lualatex", "")
+	}
+	pre, bodies := readGolden(t, filepath.Join("..", "exporter", "testdata", "assemble", "custom-file.golden"))
+	add("assemble/custom-file", pre, bodies, domain.PreambleSourceCustomFile, "lualatex", "preambles/clean.tex")
+	solver, err := filepath.Glob(filepath.Join("..", "compiler", "solver", "testdata", "preamble_*.golden"))
+	if err != nil || len(solver) == 0 {
+		t.Fatalf("solver goldens: %v %v", solver, err)
+	}
+	_, mergedBodies := readGolden(t, filepath.Join("..", "exporter", "testdata", "assemble", "merged.golden"))
+	for _, path := range solver {
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		base := filepath.Base(path)
+		engine := strings.Split(strings.TrimPrefix(base, "preamble_"), "_")[0]
+		add("solver/"+base, GeneratedFile{Name: "preamble.generated.tex", Content: string(data)}, mergedBodies,
+			domain.PreambleSourceSolver, engine, "")
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			s, _ := openRunFixture(t, nil)
+			r := NewRunner(s, nil, WithTexAssembler(func(context.Context, domain.ExportProfile, []workspace.ResolvedUnit) (GeneratedFile, []GeneratedFile, error) {
+				return tc.pre, tc.bodies, nil
+			}))
+			rep := mustRun(t, r, runProfile(tc.src, runCompAll, tc.engine, tc.custom))
+			for _, d := range rep.Diagnostics {
+				if d.RuleCode == ordRuleCode || d.RuleCode == synRuleCode || d.RuleCode == docRuleCode {
+					t.Errorf("finding on golden output: %q", render([]PreFlightDiagnostic{d}))
+				}
+			}
+		})
+	}
 }
 
 func TestRunner_Errors(t *testing.T) {
