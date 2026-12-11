@@ -36,7 +36,7 @@ enforce.
 |---|---|---|
 | Pre-TeX filter | `internal/preflight/rule_doc006.go` (PF-DOC-006), `rule_eng001.go` (PF-ENG-001), `rule_ord002.go` (PF-ORD-002), `lexer.go` (`LexRaw`, D-20) | Rejects most dangerous forms in a custom preamble before any engine starts: Lua (`\directlua`, `luacode`, `\lua_*`), `\openout`, non-literal file arguments and `|` pipes, `\ShellEscape`, `\sys_shell_*`. PF-ENG-001 (D-34) flags `\directlua`/`luacode` on xelatex and pdflatex. Under BLOCK_POLICY (`04-export.min.md`), any error stops that profile before TeX. It is still best effort (D-22). |
 | Build dir | `internal/exporter/buildws.go` (LW-048, LW-116) | One directory per run, `<projectRoot>/build/<profileID>-<runID>/`. Every write goes through an `*os.Root` on that directory. Assets are read-only **copies** (`copiedAssetPerm = 0o444`), never symlinks, so `\openout` cannot reach a project file through a link. `Cleanup()` removes the directory. |
-| Process launch | `internal/compiler/engines/runner.go` (LW-029) | `ExecRunner.Run` never uses a shell. It takes an absolute program path, and `LookPath` refuses `ErrDot` and relative results. stdout and stderr are each capped at `DefaultMaxOutputBytes` (1 MiB). It honours `ctx`, and `WaitDelay = 1s`. |
+| Process launch | `internal/compiler/engines/runner.go` (LW-029) | `ExecRunner.Run` never uses a shell. It takes an absolute program path, or a bare name that it resolves with `LookPath`. It refuses a relative name that contains a separator, and `LookPath` refuses `ErrDot` and relative results. stdout and stderr are each capped at `DefaultMaxOutputBytes` (1 MiB). It honours `ctx`, and `WaitDelay = 1s`. |
 | Process tree | `runner_unix.go`, `runner_windows.go` (LW-150) | Unix: `Setpgid`, then `SIGKILL` to `-pgid` on cancel and again after `Wait` (`release`). Windows: a Job Object with kill-on-close, and the child starts `CREATE_SUSPENDED`. If the job cannot be created or assigned, the runner silently falls back to killing only the direct child. A descendant that calls `setsid` leaves the group and survives (LW-150 review comment on the card). |
 
 Two gaps in the merged code matter for this ADR:
@@ -55,7 +55,11 @@ Two gaps in the merged code matter for this ADR:
 - **Assets to protect:** the user's files outside the build dir (reading credentials and
   writing dotfiles count as the worst cases), persistence into later runs, the network,
   and the machine's availability (CPU, memory, disk).
-- **Out of scope:** a compromised TeX installation, and kernel exploits.
+- **Font files** are attack surface too. luaotfload, XeTeX and xdvipdfmx parse every font a
+  document names, and fonts arrive with templates, plugin presets and received projects.
+  A parser bug is contained only by the OS sandbox.
+- **Out of scope:** a compromised TeX installation, kernel exploits, and MiKTeX (which is
+  unsupported; see ruling 6).
 
 ## Evidence
 
@@ -95,7 +99,8 @@ is a file one level up, `$S/proj/build/run/.dotfile` is a dotfile, and
 | `.dotfile` | `READ-OK => DOT-SECRET` | refused |
 | `/etc/hostname` | `READ-OK => <host>` | refused |
 
-With `openin_any=p` the same names are refused by every other read path we tried:
+With `openin_any=p` the same names are refused by these other read paths. **This list is
+not complete: PDF-object file embedding is not covered (E13).**
 
 - `\input $S/outside/secret.txt` fails with `! I can't find file` on all 3 engines.
 - pdfTeX `\pdffiledump`, `\pdfmdfivesum file`, `\pdffilesize` return the file bytes, MD5
@@ -183,9 +188,9 @@ All three runs use `openin_any=p openout_any=p shell_escape=f`.
   all fail with `! I can't write on file` and nothing is created.
 
 kpathsea cannot stop write-then-reread, because the file stays inside the build dir. On
-pdflatex and xelatex the reread code is plain TeX, so it has no more power than E1 and E2
-allow. On lualatex the reread code can be Lua, so it has E5's power. Only an OS sandbox
-contains it.
+pdflatex and xelatex the reread code is plain TeX, so it has the power of E1, E2 **and
+E13**: it can embed any user-readable file into the PDF. On lualatex the reread code can
+also be Lua, so it has E5's power. Only an OS sandbox contains either case.
 
 ### E9. Resource exhaustion
 
@@ -208,9 +213,11 @@ With `MKTEXTFM=0 MKTEXPK=0 MKTEXMF=0 MKTEXTEX=0 MKTEXFMT=0` and the kpathsea set
 - the Lua probe: 1 `execve`.
 
 Without the `MKTEX*` variables, `\font\x=zzluznotafont` makes kpathsea run `mktextfm`:
-**97 `execve`** (`mktexmf`, `mf-nowin`, `mktexdir`, `awk`, `sed`, …). The lookup walks
-`PATH` and tries `~/.asdf/bin/mktextfm` and `~/.local/bin/mktextfm` **before**
-`/usr/bin/mktextfm`. A user-writable `PATH` entry is therefore an execution vector, even with
+dozens of `execve` (`mktexmf`, `mf-nowin`, `mktexdir`, `awk`, `sed`, …). The count depends
+on the environment and on `PATH`: 97 and 78 with the parent env on two runs, 94 with
+`env -i PATH=/usr/bin`, and 71 in the reviewer's run. The lookup walks `PATH` and tries
+user-writable entries under the home directory (such as `~/.local/bin/mktextfm`)
+**before** `/usr/bin/mktextfm`. A user-writable `PATH` entry is therefore an execution vector, even with
 `-no-shell-escape`. With `MKTEX*=0`, the same run makes 1 `execve`.
 
 ### E11. bubblewrap (Linux, user namespaces)
@@ -259,6 +266,94 @@ Results:
 
 This needs no new dependency, no external binary and no user namespace.
 
+Two traps came up while building it (B3 in the PR #64 review):
+
+- The first version passed `READ_DIR` for `/etc/ld.so.cache` and failed with `add_rule
+  /etc/ld.so.cache: invalid argument`. A rule on a regular file must use only file rights
+  (`EXECUTE`, `READ_FILE`, `WRITE_FILE`, `TRUNCATE`).
+- `syscall` has no Landlock syscall numbers, no struct types and no `O_PATH` constant on
+  linux/amd64 (`undefined: syscall.O_PATH`). The program hard-codes 444, 445 and 446, which
+  are the same on every architecture, and `O_PATH = 0x200000`.
+
+The program also calls `runtime.LockOSThread()` in `init`. `PR_SET_NO_NEW_PRIVS` and
+`landlock_restrict_self` apply only to the calling thread, so `execve` has to happen on the
+same thread.
+
+### E13. PDF-object file embedding ignores `openin_any=p` (all 3 engines)
+
+This was found by the PR #64 review and reproduced here. Every run used
+`openin_any=p openout_any=p shell_escape=f -no-shell-escape`, and the result was checked
+with `strings` on the PDF (object compression off):
+
+| Engine | Primitive | Result |
+|---|---|---|
+| pdfTeX | `\immediate\pdfobj file {$S/outside/secret.txt}` and `{../../proj/build/parent.txt}` | **EMBEDDED** `OUTSIDE-SECRET` and `PARENT-SECRET` |
+| LuaTeX | `\immediate\pdfextension obj file {$S/outside/secret.txt}` | **EMBEDDED** `OUTSIDE-SECRET` |
+| XeTeX | `\special{dvipdfmx:config z 0}\special{pdf:fstream @x ($S/outside/secret.txt)}` | **EMBEDDED**. xdvipdfmx reads the file. Without `z 0` the stream is Flate-compressed, but the content is the same. |
+| all 3 | the same files under the E12 Landlock trampoline | not embedded: the read is denied |
+
+The review confirmed that PF-DOC-006 on `main` reports 0 diagnostics for all three
+snippets. These come straight from a custom preamble, with no reread needed. The exported
+PDF is what the user shares, so this is an exfiltration channel on **every engine** when
+there is no OS sandbox. The preflight fix is card **LW-159**, which stays best effort
+(D-22).
+
+### E14. Lua links in the build dir (read-back hazard)
+
+`\directlua{lfs.link("$S/outside/secret.txt", "out.pdf")}` (luatex):
+
+- **No sandbox:** the call returns 0 and `out.pdf` is a hard link (`nlink=2`) to the outside
+  file. With `true` as the third argument, it creates a symlink. A Go reader that opens the
+  "PDF" by name would read or copy the outside file.
+- **Under the E12 trampoline:** the hard link fails with `Invalid cross-device link`
+  (Landlock refuses linking across rule boundaries). **The symlink is still created**,
+  because `MAKE_SYM` was granted in the build dir.
+
+### E15. luaotfload cache layering (`TEXMFCACHE`)
+
+An app cache was warmed for the fontspec document (3.7 MB, of which 1.2 MB is
+`generic/names`), then made read-only:
+
+- `TEXMFVAR=<run>/.cache TEXMFCACHE="<run>/.cache:<ro app cache>"` with an empty run cache:
+  luaotfload logs `Font names database not found, generating new one` and takes 12.5 s.
+  The names DB is not read from the read-only layer.
+- The same, but with `generic/names` (1.2 MB) copied into the run cache first: OK in 0.7 s.
+  No regeneration happens, and nothing new is written. The per-font tables come from the
+  read-only layer.
+
+The PR #64 review measured a 600-page book with four Noto CJK fonts: the cache grew from
+4.9 MB to 68 MB, and pass 1 took 36.5 s cold and 2.3 s warm.
+
+### E16. `RLIMIT_FSIZE` also caps the output PDF and the driver
+
+`prlimit --fsize=262144 xetex` on a document that embeds a 600 kB stream exits 1, and
+`big.pdf` is exactly 262144 bytes, which is a truncated PDF. The limit is inherited by
+xdvipdfmx. pdfTeX and LuaTeX write the PDF themselves, so the same applies to them.
+
+## Architect rulings (2026-12-10, PR #64 review)
+
+The architect answered the open questions of the first revision. They are recorded here as
+decided. The ADR stays **Proposed** until the architect merges it.
+
+1. **Trust confirmation.** Whenever there is no OS sandbox (level `none`) and the profile
+   has custom TeX (a custom preamble, user TeX, or plugin TeX that is not part of a signed
+   solver preset), the export requires a per-project "trust this project's TeX"
+   confirmation. This applies to **every engine**, not only lualatex (E8, E13). If the user
+   declines, the export of the custom TeX is blocked.
+2. **TEXMFHOME is isolated.** Personal packages and fonts come in only through an explicit
+   import mechanism, which copies them into the build dir (follow-up card).
+3. **Landlock** lands in the card that comes right after LW-050, and before any release that
+   runs third-party TeX. LW-050 itself brings the trampoline with rlimits and
+   `no_new_privs`.
+4. **Limits.** Defaults are `RLIMIT_AS` 4 GiB and 120 s per pass, both configurable per
+   profile. The disk budget counts only the bytes TeX writes, not the placed assets. The
+   per-file cap scales with the asset size. Every limit is configurable per profile and
+   every limit hit produces a clear diagnostic (for example on `SIGXFSZ`).
+5. **Probe.** The probe stays a follow-up (R-10). It adds the E13 cases and a Landlock
+   self-check.
+6. **MiKTeX** is unsupported for now. It installs packages on demand, which means network
+   access and spawned processes, and it does not read the kpathsea variables in §2.
+
 ## Decision
 
 ### 1. Engine command line
@@ -272,116 +367,159 @@ This is unchanged from I-04.
 - **Do not pass `--safer`.** It breaks fontspec and luaotfload (E6).
 - **Never pass `--nosocket` or `--no-socket`.** They silently cancel `--safer` (E7), and
   sockets cannot be loaded without shell escape anyway (E5).
-- Do not pass `-output-directory`. The cwd is the build dir.
+- **Do not pass `-output-directory`.** The cwd is the build dir.
+- **Never pass `-recorder`.** The `.fls` file it writes lists the absolute paths of every
+  file read, and nothing in the pipeline needs it.
 
 ### 2. Environment: built from an allowlist, never inherited
 
-The engine gets **only** these variables. Every other variable is dropped, including
-`TEXMFOUTPUT` (E4), all `*INPUTS` (`TEXINPUTS`, `BIBINPUTS`, `LUAINPUTS`, …) (E3), `TEXMF*`
-other than those listed, `TEXMFCNF`, `LUA_PATH`, `LUA_CPATH`, `KPATHSEA_DEBUG`, `SELFAUTO*`
-and the user's `PATH`:
+The engine gets **only** the variables in the table below. Every other variable is
+dropped. That includes:
+
+- `TEXMFOUTPUT` (E4);
+- all `*INPUTS` variables, such as `TEXINPUTS`, `BIBINPUTS` and `LUAINPUTS` (E3);
+- `TEXMF*` variables other than those listed, and `TEXMFCNF`;
+- `LUA_PATH`, `LUA_CPATH`, `KPATHSEA_DEBUG`, `SELFAUTO*`, `OSFONTDIR`;
+- the user's `PATH`;
+- **intentionally**, locale variables (`LANG`, `LC_*`) and all other user variables. The
+  engines need no locale: all three compiled under `env -i` with only this list (E11, E12,
+  and the PR #64 review).
 
 | Variable | Value | Why |
 |---|---|---|
 | `openout_any` | `p` | E1 |
-| `openin_any` | `p` | E2 (the distro default `a` leaks) |
+| `openin_any` | `p` | E2 (the distro default `a` leaks). It does not cover E13; see §3. |
 | `shell_escape` | `f` | belt and braces with `-no-shell-escape`; the distro default is `p` |
-| `shell_escape_commands` | empty | nothing allowed even if restricted mode is re-enabled |
-| `MKTEXTFM`, `MKTEXPK`, `MKTEXMF`, `MKTEXTEX`, `MKTEXFMT` | `0` | no kpathsea script spawning, and no PATH lookup of `mktex*` (E10) |
+| `shell_escape_commands` | empty | nothing is allowed even if restricted mode is re-enabled |
+| `MKTEXTFM`, `MKTEXPK`, `MKTEXMF`, `MKTEXTEX`, `MKTEXFMT` | `0` | no kpathsea script spawning, and no `PATH` lookup of `mktex*` (E10) |
 | `PATH` | the engine's own directory (`filepath.Dir(EngineStatus.BinaryPath)`) | xdvipdfmx and `sh` are invoked by absolute path (E10); no user-writable entries |
-| `HOME` (and `USERPROFILE` on Windows) | the build dir | TEXMFHOME, which defaults to `~/texmf`, and Lua `os.getenv("HOME")` point into the build dir (E3, E5); see the accepted choice below |
-| `TEXMFVAR`, `TEXMFCACHE`, `TEXMFCONFIG` | `<build dir>/.texmf-var` (a per-run copy of the app cache; see §6) | luaotfload needs a writable cache (E11) |
+| `HOME` (and `USERPROFILE` on Windows) | the build dir | TEXMFHOME (`~/texmf`) and Lua `os.getenv("HOME")` point into the build dir (ruling 2; E3, E5) |
+| `TEXMFVAR` | `<build dir>/.texmf-var` | the writable per-run luaotfload cache (§6) |
+| `TEXMFCACHE` | `<build dir>/.texmf-var` + the list separator + `<app cache>` | read-only app cache layered behind the per-run cache (§6, E15) |
+| `TEXMFCONFIG` | `<build dir>/.texmf-config` | keeps user config out |
 | `TMPDIR` (Unix), `TMP`, `TEMP` (Windows) | `<build dir>/.tmp` | temp files stay in the build dir |
 | `SystemRoot`, `WINDIR` (Windows only) | copied from the parent | needed by Win32 process start |
 
-`TEXMFCNF` stays unset so kpathsea finds the distribution's `texmf.cnf`. A run under
-`bwrap --clearenv` with only these variables compiled on all 3 engines (E11, E12).
-
-**Accepted choice (TEXMFHOME):** ☐ (a) isolate it, as above: the user's personal
-`~/texmf` packages are not available to exports (recommended) · ☐ (b) set `TEXMFHOME` to
-the user's real `~/texmf`. Those packages become readable by bare name (E3) but not
-writable.
+- **`SOURCE_DATE_EPOCH` is not set.** The determinism convention covers `.tex` and EPUB
+  content, not PDF bytes. The PDF creation date stays the real time. Reproducible PDFs
+  would need their own card, which would also pin `FORCE_SOURCE_DATE`.
+- **`TEXMFCNF` stays unset,** so kpathsea finds the distribution's `texmf.cnf`.
 
 ### 3. Read containment
 
-- `openin_any=p` together with the environment allowlist is the read boundary for **TeX
-  primitives** on all 3 engines (E2, E3).
-- What stays readable is the build dir (generated `.tex` files and read-only asset copies)
-  and the TeX Live and font trees on the kpathsea search path, which are public
-  distribution files.
-- Lua `io` and `lfs` are **not** covered (E5). They are only contained by §7.
+- **For TeX file primitives** (`\openin`, `\input`, `\includegraphics`, the file-dump and
+  MD5 primitives), `openin_any=p` plus the environment allowlist is the read boundary on
+  all 3 engines (E2, E3).
+- **It is not a complete read boundary.** PDF-object embedding bypasses it on every engine
+  (E13): `\pdfobj file`, `\pdfextension obj file`, and xdvipdfmx `pdf:fstream`. Lua `io` and
+  `lfs` also bypass it (E5).
+- **Who contains those:**
+  - The OS sandbox (§7) contains both bypasses.
+  - Without a sandbox, they are reduced only by PF-DOC-006 (LW-159 for E13; D-21 for Lua)
+    and by the ruling-1 trust confirmation.
+- **What stays readable even inside the sandbox:** the build dir (generated `.tex` files,
+  read-only asset copies, imported packages and fonts) and the TeX and font trees granted
+  in §7. Those trees are public distribution files.
 
-### 4. Lua (lualatex)
+### 4. Lua and custom TeX without a sandbox
 
-- No LuaTeX flag contains Lua without breaking fontspec (E6, E7), and a Lua init wrapper is
-  bypassable (E5). The **OS sandbox (§7) is the only Lua boundary**.
-- The pre-TeX filter still applies. PF-DOC-006 errors on Lua in injectable preambles
-  (D-21). PF-ENG-001 errors on Lua for xelatex and pdflatex (D-34). Write-then-reread Lua is
-  a PF-DOC-006 warning (D-22, LW-118) and **does run** (E8).
-- Without an OS sandbox, Lua that passes preflight runs with the user's file permissions.
-
-**Accepted choice (lualatex without an OS sandbox):**
-
-- ☐ (A) Run, and show a "not sandboxed" warning in the export diagnostics (status quo).
-- ☐ (B) Run generated content only. If the profile uses a custom preamble or user TeX,
-  require a one-time per-project "trust this project's TeX" confirmation before the first
-  unsandboxed lualatex run (recommended).
-- ☐ (C) Refuse lualatex for profiles with custom TeX when no sandbox is available, and
-  suggest xelatex.
+- **No LuaTeX flag contains Lua without breaking fontspec** (E6, E7), and a Lua init
+  wrapper can be bypassed (E5). **The OS sandbox (§7) is the only Lua boundary.**
+- **The pre-TeX filter still applies:**
+  - PF-DOC-006 errors on Lua in injectable preambles (D-21).
+  - PF-ENG-001 errors on Lua for xelatex and pdflatex (D-34).
+  - LW-159 adds errors for the E13 embedding forms.
+  - Write-then-reread is a PF-DOC-006 warning (D-22, LW-118), and it **does run** (E8).
+- **When the sandbox level is `none`,** ruling 1 applies to every engine: custom TeX runs
+  only after the per-project trust confirmation. If it is declined, the export of custom TeX
+  is blocked. Generated content (texgen output and signed solver presets) needs no
+  confirmation.
 
 ### 5. Resource limits
 
-| Resource | Limit (default) | Mechanism | Evidence |
-|---|---|---|---|
-| Wall time | 120 s per pass, 3 passes at most (I-04) | `ctx` deadline passed to `CommandRunner.Run` (already honoured, kills the tree) | LW-150 tests |
-| stdout and stderr | 1 MiB each | existing `cappedBuffer` | runner.go |
-| Size of one file | 256 MiB | `RLIMIT_FSIZE` on Unix (§7 trampoline) | E9 |
-| Build dir total | 1 GiB | a Go watchdog stats the build dir every 500 ms and cancels `ctx` when it is over the limit (portable, and covers many small files and Windows) | E9: 273 MB in 5 s |
-| Memory | 4 GiB address space | `RLIMIT_AS` on Linux (trampoline); `JOB_OBJECT_LIMIT_PROCESS_MEMORY` on the existing Windows job; best effort on macOS, where `RLIMIT_AS` is not reliably enforced (unverified) | E9: 2 GiB stops the Lua bomb and fontspec still compiles; 4 GiB leaves room for large books |
-| Pages | no separate limit | a runaway page loop is bounded by time and file size. The PDF page count (ADR-0001 #4) is read after the run | — |
-| Processes | no `RLIMIT_NPROC` | it is per user, not per tree, so it would affect the user's other programs | — |
+All limits are configurable per profile (ruling 4). Each has a default and a diagnostic.
 
-How rlimits are applied (options):
+| Resource | Default | Mechanism | Diagnostic when hit | Evidence |
+|---|---|---|---|---|
+| Wall time | 120 s per pass, 3 passes at most (I-04) | `ctx` deadline passed to `CommandRunner.Run` (already honoured, kills the tree) | "pass N exceeded T s" | LW-150 tests |
+| stdout and stderr | 1 MiB each | existing `cappedBuffer` | log truncated (informational) | runner.go |
+| Size of one file | `max(1 GiB, 2 × placed asset bytes)` | `RLIMIT_FSIZE` on Unix (§7 trampoline). It also applies to the PDF and to xdvipdfmx. | exit by `SIGXFSZ` (signal 25, shell exit 153), or a truncated output: "a file exceeded the per-file limit" | E9, E16 |
+| TeX-written bytes | 1 GiB, counted over the **baseline** | A Go watchdog records the build dir size after `LinkAssets`, the cache placement and the `.tex` writes (the baseline). Every 500 ms it cancels `ctx` when `size − baseline` is over the budget. Portable, so it also covers Windows and many small files. | "the run wrote more than N bytes" | E9: 273 MB in 5 s |
+| Memory | 4 GiB address space | `RLIMIT_AS` on Linux (trampoline). `JOB_OBJECT_LIMIT_PROCESS_MEMORY` on the existing Windows job. Best effort on macOS, where `RLIMIT_AS` is not reliably enforced (unverified). | LuaTeX `not enough memory`, or `ENOMEM`/abort: "the engine ran out of its memory limit" | E9 |
+| Pages | no separate limit | A runaway page loop is bounded by time and bytes. The page count (ADR-0001 #4) is read after the run. | — | — |
+| Processes | no `RLIMIT_NPROC` | It is per user, not per tree, so it would affect the user's other programs. | — | — |
 
-- `syscall.Setrlimit` in the app process: rejected. It is process-wide, so it would limit
-  Luz Writer itself and race with concurrent batch exports.
-- `prlimit(2)` after `Start`: rejected. The child runs unlimited for a moment, and it is
-  Linux-only.
-- The `prlimit` binary: rejected. It is an external tool and needs a new register entry.
-- **Chosen: a self re-exec trampoline.** The app starts `os.Executable()` with a hidden
-  argument such as `__luz-tex-exec`. The trampoline sets rlimits (and Landlock, §7) and
-  `PR_SET_NO_NEW_PRIVS`, then `syscall.Exec`s the engine. It uses the standard library only
-  (E12).
-- Windows has no exec. There, limits come from the Job Object that LW-150 already creates.
+How rlimits are applied:
 
-### 6. luaotfload cache (TEXMFVAR)
+- **`syscall.Setrlimit` in the app:** rejected. It is process-wide, so it would limit the
+  app and race with batch exports.
+- **`prlimit(2)` after `Start`:** rejected. The child runs unlimited for a moment.
+- **The `prlimit` binary:** rejected. It is an external tool.
+- **Chosen: a self re-exec trampoline.** It uses the standard library only (E12); see R-4
+  and R-5. Windows has no `exec`, so there the limits come from the Job Object that LW-150
+  creates.
 
-- luaotfload stores Lua bytecode (`.luc`) in its cache and loads it in later runs. Whatever
-  run can write the cache can **persist code into every later lualatex run**, and with the
-  user's default `~/.texlive20xx/texmf-var` also into the user's own TeX use outside
-  Luz Writer.
-- A read-only cache is fatal (E11).
-- Decision: an app-owned cache `<os.UserCacheDir()>/luz-writer/texmf-var` (about 4.9 MB
-  here) is **copied into the build dir** for each run (`TEXMFVAR=<build>/.texmf-var`) and
-  thrown away with the build dir. Only a trusted warm-up run, which compiles a fixed
-  document that the app generates, writes to the app cache. It runs when the cache is
-  missing or the font set changes.
-- Cost: the first lualatex export after install or a font change takes about 20 s more
-  (E11, cold).
+### 6. luaotfload cache
+
+- **Why the cache matters.** luaotfload stores Lua bytecode (`.luc`) and per-font tables
+  in its cache, and loads them in later runs. A run that can write a shared cache can
+  persist code into every later run.
+- **No sharing with the user's cache.** The user's `~/.texlive20xx/texmf-var` is never
+  used.
+- **Layering.** The app owns a cache at `<os.UserCacheDir()>/luz-writer/texmf-var`, which
+  is **read-only** to user runs. It is layered behind a writable per-run cache:
+  `TEXMFVAR=<build>/.texmf-var` and `TEXMFCACHE=<build>/.texmf-var:<app cache>`.
+- **Seeding the run cache.** Before each lualatex run, the runner copies `generic/names`
+  (the names DB, 1.2 MB here) from the app cache into the per-run cache. luaotfload does
+  not read the names DB from a read-only layer (E15). Per-font tables are read from the
+  app cache, and new ones are written to the per-run cache, which is discarded with the
+  build dir.
+- **Warm-up.** Only a **trusted warm-up run** writes the app cache. It compiles a document
+  that the app generates, which loads the profile's font set (from the solver's font
+  choices and the imported fonts). It runs when the cache is missing or that font set
+  changes. With CJK fonts a cold build takes about 36 s (E15, review), so doing it outside
+  the 120 s pass budget matters.
 
 ### 7. OS-level sandbox
 
 | Platform | Option | Decision |
 |---|---|---|
-| Linux | **Landlock** in the trampoline (§5): read and exec on the TeX and font trees, `/usr`, `/etc/texmf`, `/etc/fonts`, `/var/lib/texmf` and `/etc/ld.so.cache`; read and write on the build dir only; TCP bind and connect denied (ABI ≥ 4); signal and abstract-socket scoping (ABI ≥ 6); best-effort ABI downgrade. Needs kernel ≥ 5.13 with Landlock enabled. | **Now** (E12). No external binary, no user namespace, standard library only. |
-| Linux | bubblewrap | Rejected as the primary mechanism. It is an external binary (it would need a register entry), and it needs unprivileged user namespaces, which recent Ubuntu restricts through AppArmor. Its PID namespace would contain `setsid` children (E11). It could be an optional extra later. |
-| Linux | seccomp | Later. It adds little on top of Landlock plus `-no-shell-escape`, and a syscall allowlist for three engines is fragile. |
-| macOS | `sandbox-exec` with an SBPL profile (deny `file-write*` outside the build dir, deny `network*`) | **Later** (follow-up card). `sandbox-exec` is deprecated but still ships. Not verified here; MacTeX is TeX Live, so §1, §2 and §5 apply as they are. |
-| Windows | AppContainer or a low-integrity token | **Later** (research card). It needs ACL work on the TeX tree and has not been verified with MiKTeX or TeX Live for Windows. The Job Object limits in §5 apply now. |
+| Linux | **Landlock** in the trampoline (§5, R-4, R-5) | **The next card after LW-050** (ruling 3). No external binary, no user namespace, standard library only (E12). |
+| Linux | bubblewrap | Rejected as the primary mechanism. It is an external binary that would need a register entry, and it needs unprivileged user namespaces, which recent Ubuntu restricts through AppArmor. Its PID namespace would contain `setsid` children (E11). It could be an optional extra later. |
+| Linux | seccomp | Later. It adds little on top of Landlock plus `-no-shell-escape`. |
+| macOS | `sandbox-exec` with an SBPL profile (deny `file-write*` outside the build dir, deny `network*`, read only the granted trees) | **Later** (follow-up card). Not verified here. MacTeX is TeX Live, so §1, §2, §5 and §6 apply as they are. |
+| Windows | AppContainer or a low-integrity token | **Later** (research card). The Job Object limits from §5 apply now. |
 
-**Fallback.** When no sandbox can be applied (Landlock missing or disabled, macOS, Windows),
-the run still applies §1, §2, §3, §5 and §6. The runner reports the level it reached
-(`none`, `landlock-fs`, `landlock-fs-net`) to the export diagnostics. The Lua policy (§4)
+The Linux Landlock ruleset:
+
+- **Read and execute (directories):**
+  - The engine's installation, derived from the engine and not hard-coded to `/usr`.
+    `EngineProbe` resolves `kpsewhich -var-value` for `TEXMFROOT`, `TEXMFDIST`, `TEXMFLOCAL`,
+    `TEXMFSYSVAR`, `TEXMFSYSCONFIG` and `SELFAUTOPARENT`, plus the real path of the binary's
+    directory. This covers `/opt/texlive` and `~/texlive` installs.
+  - The system library dirs (`/usr/lib`, `/lib*`).
+  - The system font dirs listed in the fontconfig config (`/usr/share/fonts`,
+    `/usr/local/share/fonts`).
+  - `/etc/fonts`, plus the distribution's `/etc/texmf` and `/var/lib/texmf` when present.
+- **Read (files):** `/etc/ld.so.cache` and `/dev/null`, with file-only rights.
+- **Read (app cache):** the app luaotfload cache, read-only.
+- **Read and write, no execute:** the build dir. All rights are granted except
+  `MAKE_SYM`, `MAKE_CHAR`, `MAKE_BLOCK`, `MAKE_FIFO` and `MAKE_SOCK`, so Lua cannot create
+  a symlink (E14).
+- **Network:** TCP bind and connect are denied (ABI ≥ 4).
+- **Scoping:** signals and abstract unix sockets (ABI ≥ 6).
+- **Older kernels:** the ruleset is downgraded to the rights the kernel's ABI knows, and
+  the level reached is reported.
+
+**User fonts and packages** in `~/.local/share/fonts`, `~/.fonts` and `~/texmf` are not
+granted and not visible (ruling 2). They come in through the import mechanism (a follow-up
+card): the user picks fonts or packages, and they are copied into the project. `LinkAssets`
+places them read-only in the build dir, where kpathsea and fontconfig find them by relative
+path.
+
+**Fallback.** When no sandbox can be applied (Landlock missing or disabled, macOS,
+Windows), the run still applies §1, §2, §3, §5 and §6. The runner reports the level it
+reached (`none`, `landlock-fs`, `landlock-fs-net`) in the export diagnostics, and ruling 1
 applies when the level is `none`.
 
 ### 8. `setsid`-escaping descendants
@@ -392,94 +530,141 @@ applies when the level is `none`.
 - Decision: **accept the gap**. Keep the LW-150 process-group and Job Object kill, which
   `WaitDelay` bounds.
 - Revisit, with `PR_SET_CHILD_SUBREAPER` in the trampoline or a cgroup, if a future change
-  allows any spawning (shell escape, a new external tool).
-- The silent Windows fallback to a direct-child kill should be logged (follow-up).
+  allows any spawning.
+- The silent Windows fallback to a direct-child kill must be logged (follow-up).
 
-### 9. Dependencies
+### 9. Reading results back
 
-There are no new dependencies. The trampoline uses `syscall` only (E12).
-`golang.org/x/sys` is already in `go.mod` as an indirect dependency (v0.30.0). Importing
-it directly for Landlock constants would need an ADR-0001 register entry; this ADR does not
-propose one.
+- The app (unsandboxed Go) reads the PDF and the `.log`, `.aux` and `.toc` files written
+  by an untrusted run. It must not follow a link that the run planted (E14).
+- Every read-back goes through the build dir's `*os.Root` and first checks `Lstat`. The
+  check accepts only a **regular file**, not a symlink, with **`nlink == 1`**, and a size
+  within the limits. Then it opens the file without following links and re-checks the
+  opened file with `Stat` (same `dev`/`ino`).
+- Copying the PDF to the output path is done from that opened handle.
+
+### 10. Dependencies
+
+There are no new dependencies. The trampoline uses `syscall`, `runtime`, `encoding/binary`
+and `unsafe` only. The Landlock syscall numbers (444, 445, 446), the struct layouts and
+`O_PATH` (`0x200000` on Linux) are hard-coded constants, because `syscall` lacks them
+(E12). `golang.org/x/sys` stays an indirect dependency; importing it directly would need an
+ADR-0001 register entry, and this ADR does not propose one.
 
 ## Requirements for LW-050 (multi-pass runner)
 
 1. **R-1** Run every pass with `ExecRunner`, giving the absolute `EngineStatus.BinaryPath`,
    `dir = BuildWorkspace.Dir`, and exactly the §1 arguments. Never pass `--safer`,
-   `--nosocket`, `--no-socket` or `-output-directory`.
-2. **R-2** Pass the §2 environment explicitly. This needs a contract change: a way for
-   `CommandRunner` to take an environment (for example an `Env []string` on a run
-   options struct, or a new method). When the env is empty, `ExecRunner` must set
-   `cmd.Env` to an **empty, non-nil** slice, never inherit.
-3. **R-3** Never set `TEXMFOUTPUT`. A unit test asserts that the built environment has
-   none of the denied names in §2, even when they are set in the parent process.
-4. **R-4** Start each pass through the §5 trampoline on Unix. It sets `RLIMIT_AS = 4 GiB`
-   and `RLIMIT_FSIZE = 256 MiB`, sets `PR_SET_NO_NEW_PRIVS` on Linux, then `exec`s the
-   engine. Landlock is added to the same trampoline by its follow-up card. The trampoline's
-   hidden argument must be refused unless the parent passes it a marker over an inherited
-   pipe, so a user cannot invoke it by accident.
-5. **R-5** Give each pass a 120 s `ctx` deadline. Stop after 3 passes (I-04). Rerun only on
-   "Rerun to get cross-references right" or a change in `.aux`/`.toc`.
-6. **R-6** Run a build-dir size watchdog (1 GiB total) that cancels the pass when the dir is
-   over the limit.
-7. **R-7** Copy the app luaotfload cache into the build dir for lualatex runs (§6). Never
-   point `TEXMFVAR` at the user's home or at the shared app cache.
-8. **R-8** Report the sandbox level and the limits that were applied in the export
-   diagnostics, and apply the accepted §4 Lua policy when the level is `none`.
-9. **R-9** Treat any pass that ends with a non-zero exit, a timeout, a limit kill or a
-   watchdog kill as a failed export of that profile. Other profiles in the batch go on
-   (BLOCK_POLICY).
-10. **R-10** Add an opt-in test (build tag `texproof`) that replays E1, E2, E4, E8 and E10
-    on the installed engines with the R-2 environment and asserts the same results.
+   `--nosocket`, `--no-socket`, `-output-directory` or `-recorder`.
+2. **R-2** Pass the §2 environment explicitly. This needs a contract change so that
+   `CommandRunner` can take an environment (for example `Env []string` on a run options
+   struct). When the env is empty, `ExecRunner` must set `cmd.Env` to an **empty, non-nil**
+   slice and never inherit.
+3. **R-3** Never set `TEXMFOUTPUT`. A unit test asserts that the built environment
+   contains none of the denied names in §2, even when they are set in the parent.
+4. **R-4** On Unix, start each pass through the self re-exec trampoline:
+   - **Dispatch:** `main()` checks for the hidden argument (for example `__luz-tex-exec`)
+     **before `wails.Run`** (`main.go`). The engines package exposes the dispatch function,
+     and its tests call it from a `TestMain` hook, so the trampoline can be tested without
+     the app binary.
+   - **Accidental invocation:** the trampoline refuses to run unless the parent passes a
+     marker over an inherited pipe.
+   - **In the trampoline, in this order:**
+     1. `runtime.LockOSThread()` (from `init`, never unlocked);
+     2. apply the §5 rlimits (`RLIMIT_AS`, `RLIMIT_FSIZE`);
+     3. `prctl(PR_SET_NO_NEW_PRIVS, 1)`;
+     4. the Landlock hook, which LW-050 leaves empty;
+     5. `syscall.Exec` the engine with the §2 environment.
+   - `no_new_privs` and `landlock_restrict_self` are **per-thread**. That is why the thread
+     is locked and `exec` runs on that same thread.
+5. **R-5** (Landlock card, right after LW-050, ruling 3) Fill the R-4 hook with the §7
+   ruleset:
+   - hard-coded syscall numbers and `O_PATH`;
+   - a rule on a regular file gets **file-only rights** (`EXECUTE`, `READ_FILE`,
+     `WRITE_FILE`, `TRUNCATE`), because directory bits on a file give `EINVAL`;
+   - downgrade by ABI;
+   - report the level reached to the parent over the marker pipe;
+   - a **self-check**: in the trampoline, after `restrict_self`, opening a known path that
+     is not granted must fail, or the level is reported as `none`.
+6. **R-6** Give each pass a configurable `ctx` deadline (120 s by default). Stop after 3
+   passes (I-04). Rerun only on "Rerun to get cross-references right" or a change in
+   `.aux`/`.toc`.
+7. **R-7** Run the §5 watchdog on **TeX-written bytes** over the pre-run baseline, and set
+   `RLIMIT_FSIZE` from the placed asset size. Both are configurable per profile.
+8. **R-8** For lualatex, prepare the §6 per-run cache: seed `generic/names`, layer the
+   read-only app cache through `TEXMFCACHE`, and trigger the trusted warm-up when the
+   profile's font set is not cached. Never point `TEXMFVAR` at the user's home or at the
+   app cache.
+9. **R-9** Report the sandbox level and the limits applied in the export diagnostics. Apply
+   ruling 1 (trust confirmation, for any engine) when the level is `none` and the profile
+   has custom TeX.
+10. **R-10** Map every failure to a clear diagnostic and fail that profile only (the rest of
+    the batch goes on, per BLOCK_POLICY). The failures are: a non-zero exit, a timeout, a
+    `SIGXFSZ` or truncated output, an out-of-memory error, a watchdog kill, and a read-back
+    that §9 refuses. Read back results only as §9 says.
+11. **R-11** (the probe, a follow-up, ruling 5) An opt-in test with build tag `texproof`
+    replays E1, E2, E4, E8, E10, **E13 (all 3 engines)** and E14 on the installed engines,
+    with the R-2 environment. When the level is `landlock-*`, it also asserts that E5
+    and E13 are denied.
 
 ## Residual risk after this ADR
 
-- **Without an OS sandbox,** lualatex Lua that passes preflight, for example through aux
-  write-then-reread, can read and write anything the user can (E5, E8). The §4 policy is
-  the only control.
-- **With Landlock,** Lua can still read the granted system trees (public files) and write
-  inside the build dir, including dotfiles there. Nothing outside it is touched.
-- **CPU:** a run can use up to 3 × 120 s per profile, across the batch pool.
-- xelatex's `xdvipdfmx` can call Ghostscript (`rungs`, with `-dSAFER` in `dvipdfmx.cfg`) to
-  convert EPS images. This was not tested here.
-- **Unverified:** macOS and Windows behaviour (MiKTeX does not read kpathsea variables), and
-  `RLIMIT_AS` enforcement on macOS.
+- **Without an OS sandbox,** and once the user has given the ruling-1 confirmation:
+  - any engine can embed any user-readable file into the PDF (E13);
+  - lualatex Lua can read and write anything the user can (E5);
+  - Lua links can point outside, but §9 refuses to read them back.
+- **With Landlock:** Lua and the PDF primitives can read only the granted trees (public
+  distribution files, plus the imported fonts and packages in the build dir), and can
+  write only inside the build dir.
+- **CPU:** a run can use up to 3 × the pass time per profile, across the batch pool.
+- **Untested here:**
+  - malicious font files parsed by luaotfload, XeTeX or xdvipdfmx (contained only by the
+    sandbox);
+  - xdvipdfmx calling Ghostscript (`rungs`, `-dSAFER`) for EPS;
+  - macOS and Windows behaviour;
+  - `RLIMIT_AS` on macOS.
 
 ## Alternatives considered
 
-- **Rely on PF-DOC-006 only.** Rejected by D-22. E8 shows staged code running.
-- **`--safer` on lualatex.** Rejected: it breaks fontspec (E6), and it is cancelled by
-  `--nosocket` (E7).
+- **Rely on PF-DOC-006 only.** Rejected by D-22. E8 and E13 show code running and files
+  embedded.
+- **`--safer` on lualatex.** Rejected: it breaks fontspec (E6), and `--nosocket` cancels it
+  (E7).
 - **A Lua init script (`--lua=`) that wraps `io`, `os` and `lfs`.** Rejected: the `debug`
   library and bytecode loading let document Lua undo it (E5).
 - **Inherit the parent environment and override a few variables.** Rejected:
-  `TEXMFOUTPUT`, `TEXINPUTS` and `PATH` each reopen a hole (E3, E4, E10). An allowlist is
-  closed by default.
+  `TEXMFOUTPUT`, `TEXINPUTS` and `PATH` each reopen a hole (E3, E4, E10).
+- **A read-only shared luaotfload cache alone.** Rejected: it is fatal (E11), and the names
+  DB is not read from a read-only `TEXMFCACHE` layer (E15).
 - **bubblewrap as the primary Linux sandbox.** Rejected for now. See §7.
 - **Containers or VMs.** Rejected: too heavy for an offline desktop app.
 
 ## Consequences
 
-- LW-050 grows by an env-capable runner, a trampoline, a watchdog and cache copying. The
-  `CommandRunner` contract changes, through a contract PR.
-- The first lualatex export pays a one-time cache build of about 20 s.
-- Exports no longer see the user's personal `~/texmf` (if option (a) is accepted), the
-  user's `PATH`, or the user's TeX cache.
-- Linux gets a real Lua boundary. macOS and Windows depend on the §4 policy until their
-  follow-up cards land.
-- If a future feature needs shell escape or external tools, this ADR must be superseded.
+- LW-050 grows by an env-capable runner, the trampoline, the watchdog, the cache seeding
+  and the safe read-back. The `CommandRunner` contract changes, through a contract PR.
+- Exports no longer see the user's `~/texmf`, personal fonts, `PATH`, locale or TeX cache.
+  Personal packages and fonts need the import mechanism.
+- The first lualatex export for a new font set pays a cold cache build in the trusted
+  warm-up (about 16–36 s).
+- On Linux, Landlock becomes the real boundary for Lua, for PDF embedding and for fonts.
+  macOS and Windows rely on the ruling-1 confirmation until their follow-up cards land.
+- If a future feature needs shell escape, external tools or MiKTeX, this ADR must be
+  superseded.
 
 ### Follow-up cards to propose (names only; not created by this ADR)
 
 1. `[ENGINES] CommandRunner run options with explicit env (contract change for R-2)`
-2. `[EXPORTER] TeX exec trampoline: rlimits + no_new_privs (R-4)`. This may be folded into
-   LW-050.
-3. `[EXPORTER] Linux Landlock ruleset in the TeX trampoline (§7)`
-4. `[EXPORTER] Build-dir size watchdog (R-6)`. This may be folded into LW-050.
-5. `[EXPORTER] luaotfload app cache: trusted warm-up and per-run copy (§6, R-7)`
-6. `[ENGINES] Windows Job Object limits (memory, active processes) + log the silent job fallback`
-7. `[EXPORTER] texproof opt-in probe test for the sandbox (R-10; internal/exporter/texsandbox/probe_test.go)`
-8. `[UI] Lua-without-sandbox policy UX (depends on the §4 accepted choice)`
-9. `[EXPORTER] macOS sandbox-exec profile for TeX runs (research + implementation)`
-10. `[EXPORTER] Windows AppContainer / low-integrity TeX runs (research)`
-11. `[QA] xdvipdfmx/Ghostscript EPS conversion under the sandbox`
+2. `[EXPORTER] Linux Landlock ruleset + self-check in the TeX trampoline (R-5; next card after LW-050, ruling 3)`
+3. `[EXPORTER] luaotfload app cache: trusted warm-up per font set and per-run seeding (§6, R-8)`
+4. `[EXPORTER] Import mechanism for personal TeX packages and fonts into the project (ruling 2)`
+5. `[UI] Per-project "trust this project's TeX" confirmation when unsandboxed (ruling 1, R-9)`
+6. `[ENGINES] Windows Job Object limits (memory) + log the silent job fallback`
+7. `[EXPORTER] texproof opt-in sandbox probe incl. E13 and the Landlock self-check (R-11; internal/exporter/texsandbox/probe_test.go, ruling 5)`
+8. `[EXPORTER] macOS sandbox-exec profile for TeX runs (research + implementation)`
+9. `[EXPORTER] Windows AppContainer / low-integrity TeX runs (research)`
+10. `[QA] xdvipdfmx/Ghostscript EPS conversion and malicious font files under the sandbox`
+
+LW-159 (PF-DOC-006 errors for the E13 embedding forms) already exists and is not repeated
+here. The trampoline (R-4), the watchdog (R-7) and the safe read-back (§9) are part of
+LW-050.
