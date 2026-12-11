@@ -132,6 +132,7 @@ func TestExecRunner_NormalExitKillsLeftoverGrandchildren(t *testing.T) {
 // TestRunWith_EnvIsExplicit checks ADR-0002 R-2: RunWith never inherits the
 // parent environment, and an empty Env gives the program an empty one.
 func TestRunWith_EnvIsExplicit(t *testing.T) {
+	withoutSandbox(t) // no build dir; the sandboxed path is in landlock_linux_test.go
 	t.Setenv("TEXMFOUTPUT", "/tmp/should-not-leak")
 	t.Setenv("TEXINPUTS", "/tmp/should-not-leak:")
 	for _, limits := range []*Limits{nil, {}} {

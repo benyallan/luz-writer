@@ -21,15 +21,19 @@ import (
 // and two inherited pipes:
 //
 //   - fd 3, the spec pipe: the parent writes the marker, the limits, the
-//     program path, its argv and its environment, then closes it;
-//   - fd 4, the status pipe: the trampoline writes a message there only if
-//     it fails before exec. It is close-on-exec, so a successful exec closes
-//     it with nothing written.
+//     program path, its argv, its environment and the sandbox plan, then
+//     closes it;
+//   - fd 4, the status pipe: once the sandbox is applied the trampoline
+//     writes the level line ("level=<level> abi=<n>"), and when it fails
+//     before exec it writes a message. It is close-on-exec, so a successful
+//     exec closes it after the level line.
 //
 // main() calls RunTrampolineIfRequested before anything else (before
 // wails.Run). In the trampoline, on one locked OS thread and in this order,
-// it applies RLIMIT_AS and RLIMIT_FSIZE, sets no_new_privs, runs the sandbox
-// hook (empty until LW-161 adds Landlock) and calls syscall.Exec. Without a
+// it applies RLIMIT_AS and RLIMIT_FSIZE, sets no_new_privs, applies the
+// sandbox (Landlock on Linux, LW-161), reports the level it reached and
+// calls syscall.Exec. It refuses to exec when the level is below the one
+// the parent's trust gate assumed. Without a
 // valid marker on fd 3 it refuses to run, so starting the app with the
 // argument by accident does nothing.
 
@@ -49,6 +53,8 @@ const (
 	trampolineSetupFailed = 126
 	// trampolineExecFailed is its exit code when the exec itself failed.
 	trampolineExecFailed = 127
+	// statusLevelPrefix starts the level line on the status pipe.
+	statusLevelPrefix = "level="
 )
 
 // specMagic starts every spec; it is the marker that tells the trampoline it
@@ -80,6 +86,8 @@ type trampolineSpec struct {
 	path   string
 	argv   []string
 	env    []string
+	// sandbox is the OS sandbox to apply (landlock_*.go).
+	sandbox sandboxPlan
 }
 
 // trampolineMain is the trampoline body. It returns an exit code only when
@@ -120,17 +128,33 @@ func trampolineMain(stderr io.Writer) int {
 	if err := setNoNewPrivs(); err != nil {
 		return fail(trampolineSetupFailed, "set no_new_privs", err)
 	}
-	if err := sandboxHook(); err != nil {
+	level, abi, err := applySandbox(spec.sandbox)
+	if err != nil {
 		return fail(trampolineSetupFailed, "sandbox", err)
 	}
+	if req := spec.sandbox.required; req != "" && sandboxRank(level) < sandboxRank(req) {
+		// The parent's trust gate assumed req; running below it would run
+		// custom TeX unconfined without the user's confirmation.
+		return fail(trampolineSetupFailed, "sandbox",
+			fmt.Errorf("reached level %s (landlock ABI %d), below the required %s", level, abi, req))
+	}
+	_, _ = fmt.Fprintf(statusFile, "%s%s abi=%d\n", statusLevelPrefix, level, abi)
 	err = syscall.Exec(spec.path, spec.argv, spec.env)
 	return fail(trampolineExecFailed, "exec "+spec.path, err)
 }
 
-// sandboxHook is where the OS sandbox is applied, after no_new_privs and
-// before exec. It is empty until the Landlock card (LW-161, ADR-0002 R-5)
-// fills it; until then the sandbox level is SandboxLevelNone.
-func sandboxHook() error { return nil }
+// sandboxRank orders the sandbox levels; an unknown level ranks lowest.
+func sandboxRank(level string) int {
+	switch level {
+	case SandboxLevelNone:
+		return 0
+	case SandboxLevelLandlockFS:
+		return 1
+	case SandboxLevelLandlockFSNet:
+		return 2
+	}
+	return -1
+}
 
 // refuse reports an accidental invocation and returns its exit code.
 func refuse(stderr io.Writer) int {
@@ -168,7 +192,8 @@ func applyLimit(resource int, v uint64) error {
 }
 
 // encodeSpec serialises a spec: specMagic, the two limits as uint64, then
-// the path, argv and env as length-prefixed strings (big endian).
+// the path, argv, env, the required sandbox level and the sandbox grants as
+// length-prefixed strings (big endian).
 func encodeSpec(s trampolineSpec) []byte {
 	var b bytes.Buffer
 	b.Write(specMagic[:])
@@ -187,6 +212,8 @@ func encodeSpec(s trampolineSpec) []byte {
 	writeStr(s.path)
 	writeList(s.argv)
 	writeList(s.env)
+	writeStr(s.sandbox.required)
+	writeList(s.sandbox.grants)
 	return b.Bytes()
 }
 
@@ -241,6 +268,12 @@ func decodeSpec(raw []byte) (trampolineSpec, error) {
 	if s.env, err = readList(); err != nil {
 		return s, err
 	}
+	if s.sandbox.required, err = readStr(); err != nil {
+		return s, err
+	}
+	if s.sandbox.grants, err = readList(); err != nil {
+		return s, err
+	}
 	if r.Len() != 0 || s.path == "" || len(s.argv) == 0 {
 		return s, errBadSpec
 	}
@@ -258,6 +291,10 @@ type trampolineRun struct {
 	statusR *os.File
 	statusW *os.File // child's end of the status pipe
 	status  chan []byte
+	// required is the sandbox level the run must reach ("" for none).
+	required string
+	// level is the level the trampoline reported, once wait returned.
+	level string
 }
 
 // newTrampolineRun rewrites cmd, already built for the program with its
@@ -269,9 +306,17 @@ func newTrampolineRun(cmd *exec.Cmd, limits Limits) (*trampolineRun, error) {
 	if err != nil {
 		return nil, fmt.Errorf("%w: locate own executable: %v", ErrTrampoline, err)
 	}
+	plan, err := planSandbox(cmd)
+	if err != nil {
+		// Fail closed: without a safe grant set the run is not sandboxed,
+		// and the trust gate already assumed it would be.
+		return nil, fmt.Errorf("%w: sandbox level %s: %v", ErrTrampoline, SandboxLevelNone, err)
+	}
 	t := &trampolineRun{
-		payload: encodeSpec(trampolineSpec{limits: limits, path: cmd.Path, argv: cmd.Args, env: cmd.Env}),
-		status:  make(chan []byte, 1),
+		payload: encodeSpec(trampolineSpec{limits: limits, path: cmd.Path, argv: cmd.Args, env: cmd.Env,
+			sandbox: plan}),
+		status:   make(chan []byte, 1),
+		required: plan.required,
 	}
 	if len(t.payload) > maxSpecBytes {
 		return nil, fmt.Errorf("%w: arguments and environment too large", ErrTrampoline)
@@ -310,10 +355,20 @@ func (t *trampolineRun) started() {
 	}()
 }
 
-// wait returns the trampoline's failure, if it reported one. It is called
-// after the process was waited for, so the status pipe is at EOF.
+// wait records the level the trampoline reported and returns its failure,
+// if it reported one. It is called after the process was waited for, so the
+// status pipe is at EOF.
 func (t *trampolineRun) wait() error {
 	msg := <-t.status
+	if rest, ok := bytes.CutPrefix(msg, []byte(statusLevelPrefix)); ok {
+		line, after, _ := bytes.Cut(rest, []byte("\n"))
+		level, _, _ := bytes.Cut(line, []byte(" "))
+		t.level = string(level)
+		msg = after
+		if len(msg) == 0 && t.required != "" && sandboxRank(t.level) < sandboxRank(t.required) {
+			return fmt.Errorf("%w: sandbox reached level %s, below the required %s", ErrTrampoline, t.level, t.required)
+		}
+	}
 	if len(msg) == 0 {
 		return nil
 	}

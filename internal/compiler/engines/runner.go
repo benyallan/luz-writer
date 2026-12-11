@@ -77,9 +77,8 @@ var ErrTrampoline = errors.New("engines: sandbox trampoline failed")
 // executable act as the sandbox trampoline (see RunTrampolineIfRequested).
 const TrampolineArg = "__luz-tex-exec"
 
-// The sandbox levels a run can reach (ADR-0002 §7). Until the Landlock card
-// (LW-161) fills the trampoline's sandbox hook, every run is at
-// SandboxLevelNone.
+// The sandbox levels a run can reach (ADR-0002 §7): Landlock on Linux
+// (landlock-fs, or landlock-fs-net from Landlock ABI 4), none elsewhere.
 const (
 	SandboxLevelNone          = "none"
 	SandboxLevelLandlockFS    = "landlock-fs"
@@ -87,8 +86,12 @@ const (
 )
 
 // SandboxLevel reports the OS sandbox level RunWith with Limits reaches on
-// this machine. It is SandboxLevelNone on every platform for now.
-func SandboxLevel() string { return SandboxLevelNone }
+// this machine. On Linux it is probed once per process: the kernel's
+// Landlock ABI, then a self-check that a restricted thread really cannot
+// open an ungranted path. It is SandboxLevelNone when Landlock is missing,
+// disabled or ineffective, and on every other platform. A run that cannot
+// reach this level is refused, never run below it (ErrTrampoline).
+func SandboxLevel() string { return sandboxLevel() }
 
 // DefaultMaxOutputBytes is how much stdout and how much stderr ExecRunner
 // keeps when MaxOutputBytes is zero. Anything past it is discarded.

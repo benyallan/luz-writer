@@ -16,12 +16,25 @@ import (
 	"time"
 )
 
+// withoutSandbox makes RunWith apply no OS sandbox until the test ends.
+// The tests that use it check the trampoline's limits, argv and errors with
+// programs that need more than a TeX run is granted (/proc, /dev/zero, no
+// build dir); landlock_linux_test.go covers the sandbox itself.
+func withoutSandbox(t *testing.T) {
+	t.Helper()
+	old := planSandbox
+	planSandbox = func(*exec.Cmd) (sandboxPlan, error) { return sandboxPlan{}, nil }
+	t.Cleanup(func() { planSandbox = old })
+}
+
 func TestTrampoline_SpecRoundTrip(t *testing.T) {
 	in := trampolineSpec{
 		limits: Limits{AddressSpace: 4 << 30, FileSize: 1 << 30},
 		path:   "/usr/bin/lualatex",
 		argv:   []string{"/usr/bin/lualatex", "-no-shell-escape", "main.tex", ""},
 		env:    []string{"openout_any=p", "PATH=/usr/bin"},
+		sandbox: sandboxPlan{required: SandboxLevelLandlockFSNet,
+			grants: []string{"x/usr/bin", "r/etc/fonts", "w/tmp/build"}},
 	}
 	raw := encodeSpec(in)
 	out, err := decodeSpec(raw)
@@ -127,6 +140,7 @@ func TestRunWith_TrampolineAppliesLimitsAndNoNewPrivs(t *testing.T) {
 	if runtime.GOOS != "linux" {
 		t.Skip("reads /proc")
 	}
+	withoutSandbox(t)
 	limits := Limits{AddressSpace: 3 << 30, FileSize: 5 << 20}
 	out, stderr, err := ExecRunner{}.RunWith(context.Background(),
 		RunOptions{Dir: t.TempDir(), Limits: &limits},
@@ -150,6 +164,7 @@ func TestRunWith_TrampolineKeepsArgv0AndEnv(t *testing.T) {
 	if runtime.GOOS != "linux" {
 		t.Skip("reads /proc")
 	}
+	withoutSandbox(t)
 	t.Setenv("TEXMFOUTPUT", "/should/not/leak")
 	out, _, err := ExecRunner{}.RunWith(context.Background(),
 		RunOptions{Env: []string{"A=1", "openout_any=p"}, Limits: &Limits{}},
@@ -170,6 +185,7 @@ func TestRunWith_TrampolineKeepsArgv0AndEnv(t *testing.T) {
 }
 
 func TestRunWith_FileSizeLimitIsReported(t *testing.T) {
+	withoutSandbox(t)
 	dir := t.TempDir()
 	limits := Limits{FileSize: 1 << 20}
 	_, _, err := ExecRunner{}.RunWith(context.Background(),
@@ -188,6 +204,7 @@ func TestRunWith_FileSizeLimitIsReported(t *testing.T) {
 }
 
 func TestRunWith_TrampolineExecFailureIsReported(t *testing.T) {
+	withoutSandbox(t)
 	_, _, err := ExecRunner{}.RunWith(context.Background(),
 		RunOptions{Limits: &Limits{}}, "/nonexistent/luz-engine")
 	if !errors.Is(err, ErrTrampoline) || !strings.Contains(err.Error(), "exec /nonexistent/luz-engine") {
@@ -196,6 +213,7 @@ func TestRunWith_TrampolineExecFailureIsReported(t *testing.T) {
 }
 
 func TestRunWith_TrampolineHonoursContext(t *testing.T) {
+	withoutSandbox(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
 	defer cancel()
 	start := time.Now()

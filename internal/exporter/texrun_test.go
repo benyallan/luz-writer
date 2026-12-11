@@ -129,8 +129,8 @@ func TestRunTex_ExactCommandLineAndDir(t *testing.T) {
 	if res.PDFPath != filepath.Join(ws.Dir, "main.pdf") || res.Log != fakeLogDone {
 		t.Fatalf("result %+v", res)
 	}
-	if res.SandboxLevel != engines.SandboxLevelNone {
-		t.Fatalf("sandbox level %q, want none until LW-161", res.SandboxLevel)
+	if res.SandboxLevel != engines.SandboxLevel() {
+		t.Fatalf("sandbox level %q, want %q", res.SandboxLevel, engines.SandboxLevel())
 	}
 	wantLimits := TexLimits{PassTimeout: DefaultTexPassTimeout, MaxPasses: 3, AddressSpaceBytes: DefaultTexAddressSpace,
 		FileSizeBytes: minTexFileSize, WriteBudgetBytes: DefaultTexWriteBudget}
