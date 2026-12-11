@@ -283,14 +283,15 @@ same thread.
 ### E13. PDF-object file embedding ignores `openin_any=p` (all 3 engines)
 
 This was found by the PR #64 review and reproduced here. Every run used
-`openin_any=p openout_any=p shell_escape=f -no-shell-escape`, and the result was checked
-with `strings` on the PDF (object compression off):
+`openin_any=p openout_any=p shell_escape=f -no-shell-escape`. For pdfTeX and LuaTeX, the
+result was checked with `strings` on the PDF (object compression off). For XeTeX, see that
+row:
 
 | Engine | Primitive | Result |
 |---|---|---|
 | pdfTeX | `\immediate\pdfobj file {$S/outside/secret.txt}` and `{../../proj/build/parent.txt}` | **EMBEDDED** `OUTSIDE-SECRET` and `PARENT-SECRET` |
 | LuaTeX | `\immediate\pdfextension obj file {$S/outside/secret.txt}` | **EMBEDDED** `OUTSIDE-SECRET` |
-| XeTeX | `\special{dvipdfmx:config z 0}\special{pdf:fstream @x ($S/outside/secret.txt)}` | **EMBEDDED**. xdvipdfmx reads the file. Without `z 0` the stream is Flate-compressed, but the content is the same. |
+| XeTeX | `\special{dvipdfmx:config z 0}\special{pdf:fstream @x ($S/outside/secret.txt)}` | **EMBEDDED**. xdvipdfmx reads the file. Without `z 0` the stream is Flate-compressed. In this run `strings` found the secret after `z 0`. In the reviewer's run the stream stayed compressed even with `z 0`, and the secret appeared only after inflating the PDF streams. The probe (R-11) must inflate the streams before searching. |
 | all 3 | the same files under the E12 Landlock trampoline | not embedded: the read is denied |
 
 The review confirmed that PF-DOC-006 on `main` reports 0 diagnostics for all three
@@ -406,7 +407,16 @@ denylist. All five were reproduced there:
 - `\let` aliases of the blocked primitives.
 
 Image and PDF inclusion also ignores `openin_any=p` on two engines, unlike pdfTeX
-`\includegraphics` (E2). This was checked here with the same settings as E13, using an
+`\includegraphics` (E2).
+
+**A stock-package example** (PR #64 round-3 review, reproduced here): with no sandbox,
+`\usepackage{graphicx}` plus `\includegraphics{$S/outside/img.pdf}` works on **xelatex**.
+It exits 0, the log shows `File: $S/outside/img.pdf Graphic file`, and the outside PDF is
+embedded. lualatex and pdflatex refuse it (`! Package luatex.def Error` and
+`! Package pdftex.def Error: File ... not found`). xelatex passes the path to
+xdvipdfmx/`\XeTeXpdffile`, which ignore `openin_any`.
+
+The primitives themselves: This was checked here with the same settings as E13, using an
 absolute path to a PDF in `$S/outside`:
 
 | Engine | Primitive | No sandbox | Landlock trampoline (E12) |
@@ -532,6 +542,17 @@ dropped. That includes:
   only after the per-project trust confirmation. If it is declined, the export of custom TeX
   is blocked. Generated content (texgen output and signed solver presets) needs no
   confirmation.
+- **The generated-content exemption relies on one condition:** every file argument that
+  generated TeX emits (`\includegraphics`, `\input`, font `Path`) is a project-relative
+  `assets/...` path whose file is a read-only copy in the build dir, placed by
+  `BuildWorkspace.LinkAssets`. `LinkAssets` enforces this: it accepts only `assets/`
+  paths, reads them through the project `os.Root`, and never places a symlink
+  (`buildws.go`).
+  - texgen must never emit an absolute or `../` path. If it ever did, xelatex would embed
+    the target (E19).
+  - PF-AST-004 is on `main` (LW-043, `fd7bf74`). It reports absolute, rooted and `../`
+    `\includegraphics` paths in the AST and in custom TeX
+    (`internal/preflight/rule_ast004.go`), so it is a second check on this condition.
 
 ### 5. Resource limits
 
@@ -692,16 +713,16 @@ ADR-0001 register entry, and this ADR does not propose one.
 
 R-5 and R-11 belong to follow-up cards and are listed after this section.
 
-1. **R-1** Run every pass with `ExecRunner`, giving the absolute `EngineStatus.BinaryPath`,
+- **R-1** Run every pass with `ExecRunner`, giving the absolute `EngineStatus.BinaryPath`,
    `dir = BuildWorkspace.Dir`, and exactly the §1 arguments. Never pass `--safer`,
    `--nosocket`, `--no-socket`, `-output-directory` or `-recorder`.
-2. **R-2** Pass the §2 environment explicitly. This needs a contract change so that
+- **R-2** Pass the §2 environment explicitly. This needs a contract change so that
    `CommandRunner` can take an environment (for example `Env []string` on a run options
    struct). When the env is empty, `ExecRunner` must set `cmd.Env` to an **empty, non-nil**
    slice and never inherit.
-3. **R-3** Never set `TEXMFOUTPUT`. A unit test asserts that the built environment
+- **R-3** Never set `TEXMFOUTPUT`. A unit test asserts that the built environment
    contains none of the denied names in §2, even when they are set in the parent.
-4. **R-4** On Unix, start each pass through the self re-exec trampoline:
+- **R-4** On Unix, start each pass through the self re-exec trampoline:
    - **Dispatch:** `main()` checks for the hidden argument (for example `__luz-tex-exec`)
      **before `wails.Run`** (`main.go`). The engines package exposes the dispatch function,
      and its tests call it from a `TestMain` hook, so the trampoline can be tested without
@@ -717,20 +738,20 @@ R-5 and R-11 belong to follow-up cards and are listed after this section.
      5. `syscall.Exec` the engine with the §2 environment.
    - `no_new_privs` and `landlock_restrict_self` are **per-thread**. That is why the thread
      is locked and `exec` runs on that same thread.
-5. **R-6** Give each pass a configurable `ctx` deadline (120 s by default). Stop after 3
+- **R-6** Give each pass a configurable `ctx` deadline (120 s by default). Stop after 3
    passes (I-04). Rerun only on "Rerun to get cross-references right" or a change in
    `.aux`/`.toc`.
-6. **R-7** Run the §5 watchdog on **TeX-written bytes** over the pre-run baseline, and set
+- **R-7** Run the §5 watchdog on **TeX-written bytes** over the pre-run baseline, and set
    `RLIMIT_FSIZE` from the placed asset size. Both are configurable per profile.
-7. **R-8** For lualatex, prepare the §6 per-run cache: write the 0444 `./luaotfload.conf`
+- **R-8** For lualatex, prepare the §6 per-run cache: write the 0444 `./luaotfload.conf`
    (`location-precedence = texmf`, `update-live = false`), seed `generic/names`, layer the
    read-only app cache through `TEXMFCACHE`, and trigger the sandboxed, trusted warm-up when
    the profile's font set is not cached. Never point `TEXMFVAR` at the user's home or at the
    app cache.
-8. **R-9** Report the sandbox level and the limits applied in the export diagnostics. Apply
+- **R-9** Report the sandbox level and the limits applied in the export diagnostics. Apply
    ruling 1 (trust confirmation, for any engine) when the level is `none` and the profile
    has custom TeX.
-9. **R-10** Map every failure to a clear diagnostic and fail that profile only (the rest of
+- **R-10** Map every failure to a clear diagnostic and fail that profile only (the rest of
    the batch goes on, per BLOCK_POLICY). The failures are: a non-zero exit, a timeout, a
    `SIGXFSZ` or truncated output, an out-of-memory error, a watchdog kill, and a read-back
    that §9 refuses. Read back results only as §9 says.
