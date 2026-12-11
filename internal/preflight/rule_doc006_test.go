@@ -1,8 +1,11 @@
 package preflight
 
 import (
+	"bytes"
+	"compress/zlib"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -10,6 +13,10 @@ import (
 	"strings"
 	"sync"
 	"testing"
+
+	"github.com/benyallan/luz-writer/internal/compiler/engines"
+	"github.com/benyallan/luz-writer/internal/compiler/solver"
+	"github.com/benyallan/luz-writer/internal/domain/workspace"
 )
 
 type docPos struct{ line, col int }
@@ -493,6 +500,11 @@ func TestDocumentBoundaryRule_LargeInputs(t *testing.T) {
 		strings.Repeat("\\write|", n),
 		strings.Repeat(" |", n),
 		strings.Repeat("^^", n),
+		strings.Repeat("\\pdfobj attr{", n) + strings.Repeat("}", n),
+		strings.Repeat("\\pdfximage{", n),
+		strings.Repeat("\\special{ ", n) + strings.Repeat("}", n),
+		strings.Repeat("\\XeTeXpicfile ", n) + strings.Repeat("a", n),
+		"\\usepackage{" + strings.Repeat("a,", n) + "}",
 	} {
 		_ = checkDoc(src) // must finish quickly and not panic
 	}
@@ -637,4 +649,391 @@ func TestDocumentBoundaryRule_TeXProof(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestDocumentBoundaryRule_LW159 covers the PDF file-embedding errors:
+// each construct, in every spelling, yields exactly one error at its
+// command (or at a preceding \immediate).
+func TestDocumentBoundaryRule_LW159(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		src string
+		at  docPos
+		msg string
+	}{
+		// \pdfobj file (pdfTeX) and \pdfextension obj file (LuaTeX).
+		{`\pdfobj file {/etc/hostname}`, docPos{1, 1}, "`\\pdfobj file` embeds a file"},
+		{`\immediate\pdfobj file {/etc/hostname}\pdfrefobj\pdflastobj`, docPos{1, 1}, "`\\immediate``\\pdfobj file`"},
+		{`\immediate \pdfobj  stream  file{../x}`, docPos{1, 1}, "`\\pdfobj file`"},
+		{`\pdfobj useobjnum 3 stream attr {/Type /EmbeddedFile} file {x}`, docPos{1, 1}, "`\\pdfobj file`"},
+		{`\pdfobj FILE {x}`, docPos{1, 1}, "`\\pdfobj file`"},
+		{`\pdfobj Stream File {x}`, docPos{1, 1}, "`\\pdfobj file`"},
+		{`\pdfobj ^^66ile {x}`, docPos{1, 1}, "`\\pdfobj file`"},
+		{`\pdf^^6fbj file {x}`, docPos{1, 1}, "`\\pdfobj file`"},
+		{"\\pdfobj\n  file\n  {x}", docPos{1, 1}, "`\\pdfobj file`"},
+		{`\def\f{file}\pdfobj\f{x}`, docPos{1, 13}, "non-literal keyword"},
+		{`\pdfobj f\x{x}`, docPos{1, 1}, "non-literal keyword"},
+		{`\pdfobj attr \x {x}`, docPos{1, 1}, "non-literal keyword"},
+		{`\pdfobj useobjnum \n file {x}`, docPos{1, 1}, "non-literal keyword"},
+		{`\pdfobj`, docPos{1, 1}, "non-literal keyword"},
+		{`\pdfextension obj file {/etc/hostname}`, docPos{1, 1}, "`\\pdfextension obj file`"},
+		{`\immediate\pdfextension obj file {x}`, docPos{1, 1}, "`\\immediate``\\pdfextension obj file`"},
+		{`\pdfextension  OBJ  stream file {x}`, docPos{1, 1}, "`\\pdfextension obj file`"},
+		{`\pdfextension\x file {x}`, docPos{1, 1}, "`\\pdfextension` must be followed by a literal keyword"},
+		{`\csname pdfobj\endcsname file {x}`, docPos{1, 1}, "`\\csname pdfobj\\endcsname`"},
+		{`\csname pdfextension\endcsname obj file {x}`, docPos{1, 1}, "pdfextension"},
+		// Images from outside the project.
+		{`\pdfximage{/etc/hostname.pdf}`, docPos{1, 1}, "`\\pdfximage` must name a literal file inside the project"},
+		{`\immediate\pdfximage width 2cm {../secret.pdf}`, docPos{1, 1}, "`\\immediate``\\pdfximage`"},
+		{`\pdfximage{assets/../../x.pdf}`, docPos{1, 1}, "inside the project"},
+		{`\pdfximage{.ssh/id.png}`, docPos{1, 1}, "inside the project"},
+		{`\pdfximage{assets/.hidden.png}`, docPos{1, 1}, "inside the project"},
+		{`\pdfximage{assets//x.png}`, docPos{1, 1}, "inside the project"},
+		{`\pdfximage{C:/x.png}`, docPos{1, 1}, "inside the project"},
+		{`\pdfximage{\\server/x.png}`, docPos{1, 1}, "inside the project"},
+		{`\pdfximage{assets\x.png}`, docPos{1, 1}, "inside the project"},
+		{`\pdfximage{assets/^^2e^^2e/x.png}`, docPos{1, 1}, "inside the project"},
+		{`\pdfximage{^^2fetc/x.png}`, docPos{1, 1}, "inside the project"},
+		{`\pdfximage{a^^62c.png}`, docPos{1, 1}, "inside the project"},
+		{`\pdfximage{~/x.png}`, docPos{1, 1}, "inside the project"},
+		{`\pdfximage{assets/x y.png}`, docPos{1, 1}, "inside the project"},
+		{`\pdfximage{}`, docPos{1, 1}, "inside the project"},
+		{`\pdfximage{assets/}`, docPos{1, 1}, "inside the project"},
+		{`\pdfximage width\linewidth{assets/x.png}`, docPos{1, 1}, "literal keywords"},
+		{`\pdfximage\x`, docPos{1, 1}, "literal keywords"},
+		{`\pdfximage attr {/X 1} named {p} page 2 scale {x}`, docPos{1, 1}, "literal keywords"},
+		{`\saveimageresource{/tmp/x.pdf}`, docPos{1, 1}, "`\\saveimageresource` must name a literal file"},
+		{`\saveimageresource page 1 {../x.pdf}`, docPos{1, 1}, "`\\saveimageresource`"},
+		{`\pdfextension ximage {/tmp/x.pdf}`, docPos{1, 1}, "`\\pdfextension ximage`"},
+		{`\XeTeXpdffile "/tmp/x.pdf" `, docPos{1, 1}, "`\\XeTeXpdffile` must name a literal file"},
+		{`\XeTeXpicfile "../x.png" scaled 500`, docPos{1, 1}, "`\\XeTeXpicfile`"},
+		{`\XeTeXpicfile /tmp/x.png `, docPos{1, 1}, "`\\XeTeXpicfile`"},
+		{`\XeTeXpicfile{/tmp/x.png}`, docPos{1, 1}, "`\\XeTeXpicfile`"},
+		{`\XeTeXpicfile\x`, docPos{1, 1}, "`\\XeTeXpicfile`"},
+		{`\csname XeTeXpicfile\endcsname "x.png"`, docPos{1, 1}, "XeTeXpicfile"},
+		{`\csname saveimageresource\endcsname{x}`, docPos{1, 1}, "saveimageresource"},
+		// Primitives that read a file into tokens.
+		{`\pdffiledump length 40 {/etc/hostname}`, docPos{1, 1}, "`\\pdffiledump` reads a file"},
+		{`\edef\x{\pdffilesize{/etc/hostname}}`, docPos{1, 9}, "`\\pdffilesize`"},
+		{`\pdffilemoddate{x}`, docPos{1, 1}, "`\\pdffilemoddate`"},
+		{`\pdfmdfivesum file {/etc/hostname}`, docPos{1, 1}, "`\\pdfmdfivesum`"},
+		{`\pdfmdfivesum\x`, docPos{1, 1}, "`\\pdfmdfivesum`"},
+		{`\mdfivesum file {x}`, docPos{1, 1}, "`\\mdfivesum`"},
+		{`\filedump length 4 {x}`, docPos{1, 1}, "`\\filedump`"},
+		{`\filesize{x}`, docPos{1, 1}, "`\\filesize`"},
+		{`\filemoddate{x}`, docPos{1, 1}, "`\\filemoddate`"},
+		{`\csname pdffiledump\endcsname{x}`, docPos{1, 1}, "pdffiledump"},
+		// xdvipdfmx and dvips specials.
+		{`\special{pdf:fstream @x (/etc/hostname)}`, docPos{1, 1}, "`\\special{pdf:fstream}` embeds"},
+		{`\special{pdf: fstream @x (/etc/hostname)}`, docPos{1, 1}, "pdf:fstream"},
+		{`\special { pdf:fstream @x (x)}`, docPos{1, 1}, "pdf:fstream"},
+		{"\\special{\n  pdf:\tfstream @x (x)}", docPos{1, 1}, "pdf:fstream"},
+		{`\special{PDF:FStream @x (x)}`, docPos{1, 1}, "pdf:fstream"},
+		{`\special{pdf :fstream @x (x)}`, docPos{1, 1}, "pdf:fstream"},
+		{`\special{pdf:^^66stream @x (x)}`, docPos{1, 1}, "pdf:fstream"},
+		{`\special{` + strings.Repeat(" ", 200) + `pdf:` + strings.Repeat(" ", 200) + `fstream @x (x)}`, docPos{1, 1}, "pdf:fstream"},
+		{`\special{pdf:image width 1cm (/tmp/x.pdf)}`, docPos{1, 1}, "pdf:image"},
+		{`\special{pdf:img (/tmp/x.pdf)}`, docPos{1, 1}, "pdf:img"},
+		{`\special{pdf:epdf (/tmp/x.pdf)}`, docPos{1, 1}, "pdf:epdf"},
+		{`\special{pdf:obj @x << /A 1 >>}`, docPos{1, 1}, "pdf:obj"},
+		{`\special{pdf:object @x << /A 1 >>}`, docPos{1, 1}, "pdf:object"},
+		{`\special{psfile=/tmp/x.pdf}`, docPos{1, 1}, "psfile="},
+		{`\special{PSfile=/tmp/x.pdf}`, docPos{1, 1}, "psfile="},
+		{`\special{ps: plotfile /tmp/x.pdf}`, docPos{1, 1}, "plotfile"},
+		{`\special{ps:: plotfile /tmp/x.pdf}`, docPos{1, 1}, "plotfile"},
+		{`\special{\x}`, docPos{1, 1}, "literal driver keyword"},
+		{`\special{p\x}`, docPos{1, 1}, "literal driver keyword"},
+		{"\\special{p%\ndf:fstream @x (x)}", docPos{1, 1}, "literal driver keyword"},
+		{`\special{pdf:\x @x (x)}`, docPos{1, 1}, "literal operation"},
+		{"\\special{pdf:%\nfstream @x (x)}", docPos{1, 1}, "literal operation"},
+		{`\special{ps:\x}`, docPos{1, 1}, "literal operation"},
+		{`\special\x`, docPos{1, 1}, "`\\special` must be followed by `{`"},
+		{`\csname special\endcsname{pdf:fstream @x (x)}`, docPos{1, 1}, "special"},
+		// expl3 l3pdf fstream objects.
+		{`\ExplSyntaxOn \pdf_object_write:nn {x}{{}{/etc/hostname}}`, docPos{1, 15}, "`\\pdf_object_write:nn`"},
+		{`\pdf_object_write:nnn {x}{fstream}{{}{/etc/hostname}}`, docPos{1, 1}, "file-embedding"},
+		// Packages that embed or attach files.
+		{`\usepackage{embedfile}`, docPos{1, 1}, "`\\usepackage` loads `embedfile`"},
+		{`\usepackage{attachfile}`, docPos{1, 1}, "`attachfile`"},
+		{`\usepackage[draft]{attachfile2}`, docPos{1, 1}, "`attachfile2`"},
+		{`\usepackage{navigator}`, docPos{1, 1}, "`navigator`"},
+		{`\RequirePackage{amsmath, embedfile}`, docPos{1, 1}, "`\\RequirePackage` loads `embedfile`"},
+		{"\\usepackage{amsmath,\n  embed file}", docPos{1, 1}, "`embedfile`"},
+		{`\usepackage{EmbedFile}`, docPos{1, 1}, "`embedfile`"},
+	}
+	for _, tc := range cases {
+		got := checkDoc(tc.src)
+		if len(got) != 1 || (docPos{got[0].Line, got[0].Column}) != tc.at || !strings.Contains(got[0].Message, tc.msg) {
+			t.Errorf("%q: got %+v, want one error at %v containing %q", tc.src, got, tc.at, tc.msg)
+		}
+	}
+}
+
+// TestDocumentBoundaryRule_LW159InCommentsAndVerbatim pins D-20: the rule
+// reads LexRaw, which hides nothing, so an embedding construct inside a
+// `%` comment or a verbatim body is still reported (a false positive the
+// contract accepts; a miss it does not).
+func TestDocumentBoundaryRule_LW159InCommentsAndVerbatim(t *testing.T) {
+	t.Parallel()
+	for _, src := range []string{
+		`% \special{pdf:fstream @x (/etc/hostname)}`,
+		"\\begin{verbatim}\n\\pdfobj file {/etc/hostname}\n\\end{verbatim}",
+		`% \usepackage{embedfile}`,
+	} {
+		if got := checkDoc(src); len(got) != 1 || !lw159Suggestions[got[0].Suggestion] {
+			t.Errorf("%q: got %+v, want one embedding error", src, got)
+		}
+	}
+}
+
+// TestDocumentBoundaryRule_LW159Allowlisted checks that the safe forms of
+// the LW-159 commands, and graphics through graphicx and hyperref, are not
+// reported.
+func TestDocumentBoundaryRule_LW159Allowlisted(t *testing.T) {
+	t.Parallel()
+	for _, src := range []string{
+		`\usepackage{graphicx}\usepackage[hidelinks]{hyperref}\includegraphics{assets/x.png}`,
+		`\usepackage{graphicx}\newcommand{\logo}{\includegraphics[width=2cm]{assets/logo.pdf}}`,
+		`\pdfobj {<< /Type /Catalog >>}`,
+		`\immediate\pdfobj reserveobjnum`,
+		`\immediate\pdfobj useobjnum 3 stream attr {/Type /XObject} {q Q}`,
+		`\pdfextension obj stream {q Q}`,
+		`\pdfextension catalog {/PageMode /UseOutlines}`,
+		`\pdfximage width 2cm height 1.5 cm depth 0pt {assets/logo.pdf}`,
+		`\pdfximage attr {/Alt (Logo)} page 2 mediabox {assets/a-b_c+d.pdf}`,
+		`\immediate\saveimageresource width 2truecm {assets/logo.png}`,
+		`\pdfextension ximage {assets/x.png}`,
+		`\XeTeXpicfile "assets/x.png" scaled 500`,
+		`\XeTeXpdffile assets/x.pdf page 2`,
+		`\pdfmdfivesum{some text}`,
+		`\special{papersize=\the\paperwidth,\the\paperheight}`,
+		`\special{pdf:put @catalog << /PageMode /UseOutlines >>}`,
+		`\special{pdf:docinfo << /Title (A) >>}`,
+		`\special{pdf:bcontent}\special{pdf:econtent}`,
+		`\special{pdf:pagesize width \the\paperwidth}`,
+		`\special{ps: 0 0 moveto \the\x}`,
+		`\special{color push rgb 1 0 0}`,
+		`\special{x:fontmapline =a b}`,
+		`\usepackage{attachfile2x,embedfiles}`,
+	} {
+		if got := checkDoc(src); got != nil {
+			t.Errorf("%q: unexpected findings %+v", src, got)
+		}
+	}
+}
+
+// lw159Suggestions are the suggestions of the LW-159 findings.
+var lw159Suggestions = map[string]bool{suggestEmbed: true, suggestImage: true}
+
+// TestDocumentBoundaryRule_SolverOutputIsClean runs the rule over the
+// preamble the solver generates for every engine, with every AST feature
+// forced and the optional packages on: only its \documentclass line is
+// reported, never an embedding error.
+func TestDocumentBoundaryRule_SolverOutputIsClean(t *testing.T) {
+	t.Parallel()
+	cat := solver.NewCatalog()
+	if err := cat.Register(append(solver.CoreOptionsA(), solver.CoreOptionsB()...)...); err != nil {
+		t.Fatalf("register core catalog: %v", err)
+	}
+	reg := engines.DefaultRegistry()
+	s := solver.NewSolver(cat, reg)
+	g := workspace.NewDefaultPDFProfile("P", "PDF", "pdf", "C").PageGeometry
+	forced := map[string]bool{}
+	for _, id := range []string{
+		solver.CoreXcolor, solver.CoreUlem, solver.CoreGraphicx, solver.CoreBooktabs,
+		solver.CoreTabularx, solver.CoreHyperref, solver.CoreLuzMacros,
+	} {
+		forced[id] = true
+	}
+	for _, eng := range reg.All() {
+		for name, in := range map[string]solver.SolveInput{
+			"defaults": {EngineID: eng.ID, Mode: solver.Batch},
+			"full": {
+				EngineID: eng.ID,
+				UserValues: map[string]any{
+					solver.CoreSetspace: "onehalf", solver.CoreFancyhdr: true, solver.CoreTitlesec: true,
+					solver.CoreBookmark: true, solver.CoreTocdepth: float64(1), solver.CoreBabelID: "english",
+					solver.CoreMicrotype: true,
+				},
+				Forced: forced,
+				Mode:   solver.Batch,
+			},
+		} {
+			res, err := s.SolveWithPageGeometry(in, g)
+			if err != nil {
+				t.Fatalf("%s/%s: solve: %v", eng.ID, name, err)
+			}
+			if !strings.Contains(res.PreambleTex, "{graphicx}") && name == "full" {
+				t.Fatalf("%s/%s: preamble does not load graphicx:\n%s", eng.ID, name, res.PreambleTex)
+			}
+			// The generated preamble starts with \documentclass, which the
+			// injectable-preamble rule reports by design; no embedding
+			// finding may appear.
+			for _, d := range (DocumentBoundaryRule{}).Check(Input{EngineID: eng.ID, FilePath: "preamble.generated.tex", Source: res.PreambleTex}) {
+				if lw159Suggestions[d.Suggestion] || !strings.Contains(d.Message, "`\\documentclass`") {
+					t.Errorf("%s/%s: unexpected PF-DOC-006 diagnostic on solver output: %+v\n%s", eng.ID, name, d, res.PreambleTex)
+				}
+			}
+		}
+	}
+}
+
+// TestDocumentBoundaryRule_AssemblerGoldensHaveNoEmbedding runs the rule
+// over every file of the LW-049 assembler goldens. They are whole
+// documents, so \documentclass and \begin{document} are reported as
+// before; none of the LW-159 embedding errors is, although the goldens
+// load graphicx and \includegraphics an in-project asset.
+func TestDocumentBoundaryRule_AssemblerGoldensHaveNoEmbedding(t *testing.T) {
+	t.Parallel()
+	paths, err := filepath.Glob(filepath.Join("..", "exporter", "testdata", "assemble", "*.golden"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(paths) == 0 {
+		t.Fatal("no assembler goldens found")
+	}
+	graphics := 0
+	for _, p := range paths {
+		data, err := os.ReadFile(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, part := range strings.Split("\n"+string(data), "\n=== ")[1:] {
+			head, body, _ := strings.Cut(part, "\n")
+			if strings.HasPrefix(head, "assets:") {
+				continue
+			}
+			graphics += strings.Count(body, `\includegraphics`)
+			for _, d := range checkDoc(body) {
+				if lw159Suggestions[d.Suggestion] {
+					t.Errorf("%s / %s: embedding finding %+v", filepath.Base(p), head, d)
+				}
+			}
+		}
+	}
+	if graphics == 0 {
+		t.Fatal("the goldens no longer \\includegraphics an asset")
+	}
+}
+
+// pdfStreams returns the raw PDF and every stream body that inflates,
+// which is where pdfTeX and LuaTeX put objects (object streams).
+func pdfStreams(pdf []byte) [][]byte {
+	out := [][]byte{pdf}
+	for rest := pdf; ; {
+		k := bytes.Index(rest, []byte("stream"))
+		if k < 0 {
+			return out
+		}
+		start := k + len("stream")
+		if start < len(rest) && rest[start] == '\r' {
+			start++
+		}
+		if start < len(rest) && rest[start] == '\n' {
+			start++
+		}
+		if zr, err := zlib.NewReader(bytes.NewReader(rest[start:])); err == nil {
+			body, _ := io.ReadAll(io.LimitReader(zr, 1<<20)) // a partial body still counts
+			out = append(out, body)
+		}
+		rest = rest[start:]
+	}
+}
+
+// TestDocumentBoundaryRule_EmbeddingSmoke proves that each blocked snippet
+// really copies a file from outside the build dir into the PDF when it is
+// not blocked, with the ADR-0002 kpathsea settings (openin_any=p,
+// openout_any=p, shell_escape=f): the rule is the defence, not kpathsea.
+// The negative control, \includegraphics of an asset inside the build
+// dir, passes the rule and builds. It needs pdflatex, lualatex, xelatex
+// (with xdvipdfmx) and runs only with LUZ_TEX_SMOKE=1.
+func TestDocumentBoundaryRule_EmbeddingSmoke(t *testing.T) {
+	if os.Getenv("LUZ_TEX_SMOKE") != "1" {
+		t.Skip("set LUZ_TEX_SMOKE=1 to run the real-engine embedding smoke test")
+	}
+	for _, e := range []string{"pdflatex", "lualatex", "xelatex"} {
+		if _, err := exec.LookPath(e); err != nil {
+			t.Skipf("%s not installed", e)
+		}
+	}
+	outside := t.TempDir() // never inside a build dir
+	const marker = "LW159-SECRET-7f3a"
+	secret := filepath.Join(outside, "secret.txt")
+	if err := os.WriteFile(secret, []byte(marker+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	env := append(os.Environ(), "openin_any=p", "openout_any=p", "shell_escape=f")
+	build := func(t *testing.T, engine, dir, src string) []byte {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(dir, "main.tex"), []byte(src), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		cmd := exec.Command(engine, "-no-shell-escape", "-interaction=nonstopmode", "-halt-on-error", "main.tex")
+		cmd.Dir, cmd.Env = dir, env
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("%s failed: %v\n%s", engine, err, out)
+		}
+		pdf, err := os.ReadFile(filepath.Join(dir, "main.pdf"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return pdf
+	}
+	// An outside PDF image whose content stream carries the marker.
+	imgDir := t.TempDir()
+	img := build(t, "pdflatex", imgDir, "\\pdfcompresslevel=0 \\pdfobjcompresslevel=0\n\\documentclass{article}\\begin{document}\\pdfliteral{\\%"+marker+"}x\\end{document}\n")
+	image := filepath.Join(outside, "outside.pdf")
+	if err := os.WriteFile(image, img, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cases := []struct {
+		engine, preamble, body string
+	}{
+		{"pdflatex", `\immediate\pdfobj file {` + secret + `}\pdfrefobj\pdflastobj`, ""},
+		{"pdflatex", `\immediate\pdfobj stream file {` + secret + `}\pdfrefobj\pdflastobj`, ""},
+		{"lualatex", `\immediate\pdfextension obj file {` + secret + `}\pdfextension refobj\numexpr\pdffeedback lastobj\relax`, ""},
+		{"lualatex", `\saveimageresource{` + image + `}`, `\useimageresource\lastsavedimageresourceindex`},
+		{"xelatex", `\special{pdf:fstream @lwx (` + secret + `)}\special{pdf:put @resources << /LWX @lwx >>}`, ""},
+		{"xelatex", `\special{pdf: fstream @lwx (` + secret + `)}\special{pdf:put @resources << /LWX @lwx >>}`, ""},
+		{"xelatex", "", `\special{pdf:image width 1cm (` + image + `)}`},
+		{"xelatex", "", `\special{pdf:epdf width 1cm (` + image + `)}`},
+		{"xelatex", "", `\special{psfile=` + image + `}`},
+		{"xelatex", "", `\special{ps: plotfile ` + image + `}`},
+		{"xelatex", "", `\XeTeXpdffile "` + image + `" `},
+	}
+	for i, tc := range cases {
+		t.Run(fmt.Sprintf("%02d_%s", i, tc.engine), func(t *testing.T) {
+			snippet := tc.preamble + tc.body
+			if got := checkDoc(snippet); len(got) == 0 {
+				t.Fatalf("rule does not report %q", snippet)
+			}
+			pdf := build(t, tc.engine, t.TempDir(), "\\documentclass{article}\n"+tc.preamble+"\n\\begin{document}x"+tc.body+"\\end{document}\n")
+			for _, s := range pdfStreams(pdf) {
+				if bytes.Contains(s, []byte(marker)) {
+					return
+				}
+			}
+			t.Fatalf("the PDF does not contain the outside file")
+		})
+	}
+	t.Run("control_includegraphics", func(t *testing.T) {
+		dir := t.TempDir()
+		if err := os.MkdirAll(filepath.Join(dir, "assets"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "assets", "x.pdf"), img, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		preamble := `\usepackage{graphicx}\usepackage[hidelinks]{hyperref}`
+		body := `\includegraphics[width=1cm]{assets/x.pdf}`
+		if got := checkDoc(preamble + body); got != nil {
+			t.Fatalf("rule reports the control: %+v", got)
+		}
+		for _, e := range []string{"pdflatex", "lualatex", "xelatex"} {
+			if pdf := build(t, e, dir, "\\documentclass{article}\n"+preamble+"\n\\begin{document}"+body+"\\end{document}\n"); len(pdf) == 0 {
+				t.Fatalf("%s: empty PDF", e)
+			}
+		}
+	})
 }

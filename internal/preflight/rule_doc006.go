@@ -8,7 +8,8 @@ import (
 )
 
 // DocumentBoundaryRule is PF-DOC-006: an injectable (custom) preamble must
-// not contain document boundaries, shell escapes, pipe filenames or Lua.
+// not contain document boundaries, shell escapes, pipe filenames, Lua or
+// PDF file embedding.
 //
 // The rule is an allowlist (D-21): the guarded commands below are accepted
 // only in a plainly literal form, and anything else is an error. It reads
@@ -57,7 +58,20 @@ import (
 //   - outside the arguments checked above, a `|` that starts a word: the
 //     unit before it (spaces and `"` skipped) is not an ASCII letter, a
 //     digit, another `|` or a delimiter command such as `\left`, which
-//     covers pipe filenames given to other commands (`\usepackage{|cmd}`).
+//     covers pipe filenames given to other commands (`\usepackage{|cmd}`);
+//   - PDF file embedding (LW-159), which `openin_any=p` does not stop:
+//     `\pdfobj` and `\pdfextension obj` unless followed by literal
+//     keywords other than `file` and then `{`; `\pdfximage`,
+//     `\pdfextension ximage`, `\saveimageresource`, `\XeTeXpicfile` and
+//     `\XeTeXpdffile` unless their keywords are literal and their filename
+//     is a literal project-relative path (no leading `/`, no segment
+//     starting with `.`, no `^^` notation, no space); `\pdffiledump`,
+//     `\pdffilesize`, `\pdffilemoddate`, `\filedump`, `\filesize`,
+//     `\filemoddate` anywhere, and `\pdfmdfivesum`/`\mdfivesum` unless
+//     followed by `{`; `\special` whose literal head is `pdf:` fstream,
+//     image, img, epdf, obj or object, `psfile=` or `ps: plotfile`, or
+//     whose key or operation is not literal; expl3 `\pdf_object_write*`;
+//     and the embedfile, attachfile, attachfile2 and navigator packages.
 //
 // `\immediate` before `\write`, `\openin` or `\openout` is part of the
 // construct, so `\immediate\write18` is one error, reported at
@@ -113,7 +127,9 @@ type docUnit struct {
 	cmd  string // the decoded control sequence, with its backslash (uCmd)
 	// rawBreak is set when the source of the unit is, or for a control
 	// symbol ends in, an undecoded line break: only those end a comment.
-	rawBreak  bool
+	rawBreak bool
+	// enc is set when the character (uChar) was written in `^^` notation.
+	enc       bool
 	line, col int
 }
 
@@ -193,7 +209,7 @@ func docUnits(src string) []docUnit {
 					c, next, enc = rune(src[w.pos]), w.pos+1, false
 				}
 				if c != 0 && c != 0x7F {
-					us = append(us, docUnit{kind: uChar, r: c, rawBreak: !enc && (c == '\n' || c == '\r'), line: w.line, col: w.col})
+					us = append(us, docUnit{kind: uChar, r: c, rawBreak: !enc && (c == '\n' || c == '\r'), enc: enc, line: w.line, col: w.col})
 				}
 				w.advance(next - w.pos)
 			}
@@ -239,6 +255,8 @@ const (
 	suggestEnv      = "Use a literal environment name such as `\\begin{center}`."
 	suggestPipe     = "Remove the `|`: a filename starting with `|` runs a shell command."
 	suggestOpenout  = "Remove it: an injectable preamble must not write files."
+	suggestEmbed    = "Remove it: an injectable preamble must not embed or read files outside the project into the PDF."
+	suggestImage    = "Use \\includegraphics with a project asset, or give a literal relative path such as `{assets/logo.pdf}`: ASCII letters, digits and ./-_+ only, no leading `/`, no segment starting with `.`."
 	suggestPackage  = "Use literal names and options such as `\\usepackage[a5paper,margin=2cm]{geometry}`: ASCII letters, digits, spaces and ./-_+,= only."
 )
 
@@ -286,7 +304,8 @@ func isExpl3Forbidden(name string) bool {
 	// `\__lua_now:n`, which expl3 defines as `\tex_directlua:D`.
 	name = strings.TrimLeft(name, "_")
 	return strings.HasPrefix(name, "lua_") || strings.HasPrefix(name, "sys_shell_") ||
-		(strings.HasPrefix(name, "tex_") && strings.HasSuffix(name, ":D"))
+		(strings.HasPrefix(name, "tex_") && strings.HasSuffix(name, ":D")) ||
+		strings.HasPrefix(name, "pdf_object_write")
 }
 
 // guardedNames are names that \csname must not build: they are checked
@@ -297,11 +316,15 @@ var guardedNames = map[string]bool{
 	"@@input": true, "@input": true, "@iinput": true, "@input@": true,
 	"usepackage": true, "RequirePackage": true, "LoadClass": true,
 	"RequirePackageWithOptions": true, "LoadClassWithOptions": true,
+	// LW-159: PDF file embedding.
+	"pdfobj": true, "pdfextension": true, "pdfximage": true, "saveimageresource": true,
+	"XeTeXpicfile": true, "XeTeXpdffile": true, "special": true,
 }
 
 func isGuardedName(name string) bool {
 	_, forbidden := forbiddenCommands[`\`+name]
-	return forbidden || guardedNames[name] || isWriteName(name) || isLuaName(name) || isExpl3Forbidden(name)
+	_, reads := fileReadCommands[`\`+name]
+	return forbidden || reads || guardedNames[name] || isWriteName(name) || isLuaName(name) || isExpl3Forbidden(name)
 }
 
 // isWriteName reports whether name is "write" followed only by characters
@@ -342,7 +365,7 @@ func (a *docAnalysis) check() {
 		case isLuaName(name):
 			a.report(a.us[i], "`"+name+"` runs Lua code", suggestLua)
 		case isExpl:
-			a.report(a.us[i], "`\\"+expl+"` is an expl3 Lua, shell or TeX-primitive command", expl3Suggestion(expl))
+			a.report(a.us[i], "`\\"+expl+"` is an expl3 Lua, shell, TeX-primitive or PDF file-embedding command", expl3Suggestion(expl))
 		case name == `\write`:
 			a.checkWrite(i, next)
 		case name == `\openin`:
@@ -351,6 +374,18 @@ func (a *docAnalysis) check() {
 			a.checkOpenout(i, next)
 		case packageCommands[name]:
 			a.checkPackage(i, next, name)
+		case name == `\pdfobj`:
+			a.checkPdfObj(i, next, name)
+		case name == `\pdfextension`:
+			a.checkPdfExtension(i, next)
+		case name == `\pdfximage` || name == `\saveimageresource`:
+			a.checkImage(i, next, name)
+		case name == `\XeTeXpicfile` || name == `\XeTeXpdffile`:
+			a.checkXeTeXImage(i, next, name)
+		case name == `\special`:
+			a.checkSpecial(i, next)
+		case fileReadCommands[name] != "":
+			a.checkFileRead(i, next, name)
 		case name == `\begin` || name == `\end`:
 			a.checkEnv(i, next, name)
 		case name == `\csname` || name == `\begincsname`:
@@ -421,6 +456,8 @@ func expl3Suggestion(name string) string {
 		return suggestLua
 	case strings.HasPrefix(name, "sys_shell_"):
 		return suggestShell
+	case strings.HasPrefix(name, "pdf_object_write"):
+		return suggestEmbed
 	}
 	return "Remove it: TeX primitives through expl3 names bypass the preamble checks."
 }
@@ -574,6 +611,7 @@ func (a *docAnalysis) checkPackage(i, next int, name string) {
 		}
 	}
 	if good {
+		a.checkEmbedPackages(i, next, j, name)
 		return
 	}
 	a.cover(i, j+1)
@@ -748,4 +786,386 @@ func (a *docAnalysis) startsWord(i int) bool {
 		return !isASCIIAlnum(u.r) && u.r != '|'
 	}
 	return true
+}
+
+// LW-159: PDF file embedding. `openin_any=p` does not stop an engine from
+// copying a readable file into the PDF (D-21: anything not plainly safe is
+// an error), so the embedding forms below are errors before the TeX run.
+
+// fileReadCommands read a file's bytes or metadata into tokens. The value
+// is the keyword-free form that stays allowed (`\pdfmdfivesum{text}`
+// hashes text, not a file), or "-" when every use is an error.
+var fileReadCommands = map[string]string{
+	`\pdffiledump`: "-", `\pdffilesize`: "-", `\pdffilemoddate`: "-",
+	`\filedump`: "-", `\filesize`: "-", `\filemoddate`: "-",
+	`\pdfmdfivesum`: "{", `\mdfivesum`: "{",
+}
+
+// embedPackages embed or attach files to the PDF.
+var embedPackages = map[string]bool{"embedfile": true, "attachfile": true, "attachfile2": true, "navigator": true}
+
+// embedSpecialOps are the xdvipdfmx `pdf:` operations that read a file
+// (fstream; image and its aliases img and epdf) or write raw PDF objects
+// (obj, object).
+var embedSpecialOps = map[string]bool{"fstream": true, "image": true, "img": true, "epdf": true, "obj": true, "object": true}
+
+// groupLimit bounds the units skipped for a braced keyword argument, such
+// as `attr {...}`; a longer group is an error, which keeps the scan linear.
+const groupLimit = 4096
+
+// skipGroup returns the index after the balanced group whose `{` is unit
+// i, and whether it closed within groupLimit.
+func (a *docAnalysis) skipGroup(i int) (int, bool) {
+	depth := 0
+	for k := i; k < len(a.us) && k-i < groupLimit; k++ {
+		switch a.us[k].kind {
+		case uBegin:
+			depth++
+		case uEnd:
+			depth--
+			if depth == 0 {
+				return k + 1, true
+			}
+		}
+	}
+	return i, false
+}
+
+// keyword reads a TeX keyword (ASCII letters, matched case-insensitively
+// as scan_keyword does) at unit i after spaces, and returns it in lower
+// case with the index after it; "" when no letter is there.
+func (a *docAnalysis) keyword(i int) (string, int) {
+	i = a.skipSpace(i)
+	var b strings.Builder
+	for ; i < len(a.us) && a.us[i].kind == uChar && isASCIILetter(a.us[i].r) && b.Len() < 32; i++ {
+		b.WriteRune(a.us[i].r)
+	}
+	return strings.ToLower(b.String()), i
+}
+
+// digits skips a literal decimal number at unit i after spaces.
+func (a *docAnalysis) digits(i int) (int, bool) {
+	i = a.skipSpace(i)
+	j := i
+	for j < len(a.us) && a.us[j].kind == uChar && '0' <= a.us[j].r && a.us[j].r <= '9' {
+		j++
+	}
+	return j, j > i
+}
+
+// checkPdfObj accepts `\pdfobj` (and `\pdfextension obj`) followed by
+// literal keywords other than `file` and then `{`: reserveobjnum,
+// useobjnum <n>, stream and attr {...}. `file` embeds a file, and any
+// other spelling (a control sequence, an unknown word) may expand to it.
+func (a *docAnalysis) checkPdfObj(i, next int, name string) {
+	j := next
+	for {
+		k := a.skipSpace(j)
+		if k < len(a.us) && a.us[k].kind == uBegin {
+			return
+		}
+		word, after := a.keyword(k)
+		ok := true
+		switch word {
+		case "reserveobjnum":
+			return
+		case "useobjnum":
+			after, ok = a.digits(after)
+		case "stream":
+		case "attr":
+			if g := a.skipSpace(after); g < len(a.us) && a.us[g].kind == uBegin {
+				after, ok = a.skipGroup(g)
+			} else {
+				ok = false
+			}
+		case "file":
+			a.cover(i, after)
+			a.reportAt(i, "`"+name+" file` embeds a file in the PDF (`openin_any` does not apply)", suggestEmbed)
+			return
+		default:
+			ok = false
+		}
+		if !ok {
+			a.cover(i, after+1)
+			a.reportAt(i, "`"+name+"` must be followed by literal keywords and `{`: a non-literal keyword can expand to `file`, which embeds a file in the PDF", suggestEmbed)
+			return
+		}
+		j = after
+	}
+}
+
+// checkPdfExtension reads the LuaTeX `\pdfextension` keyword: obj and
+// ximage are checked like `\pdfobj` and `\pdfximage`; a keyword that is
+// not literal is an error.
+func (a *docAnalysis) checkPdfExtension(i, next int) {
+	word, after := a.keyword(next)
+	switch word {
+	case "":
+		a.cover(i, after+1)
+		a.reportAt(i, "`\\pdfextension` must be followed by a literal keyword: one built by expansion can be `obj file`, which embeds a file in the PDF", suggestEmbed)
+	case "obj":
+		a.checkPdfObj(i, after, `\pdfextension obj`)
+	case "ximage":
+		a.checkImage(i, after, `\pdfextension ximage`)
+	}
+}
+
+// checkImage accepts `\pdfximage` (and `\saveimageresource`,
+// `\pdfextension ximage`) whose keywords are literal and whose filename
+// is a literal project-relative path (see relativeName).
+func (a *docAnalysis) checkImage(i, next int, name string) {
+	j := next
+	for {
+		k := a.skipSpace(j)
+		if k < len(a.us) && a.us[k].kind == uBegin {
+			end, ok := a.relativeName(k)
+			if !ok {
+				a.cover(i, end+1)
+				a.reportAt(i, "`"+name+"` must name a literal file inside the project: an absolute, parent (`..`) or hidden path embeds a file from outside it", suggestImage)
+			}
+			return
+		}
+		word, after := a.keyword(k)
+		ok := true
+		switch word {
+		case "width", "height", "depth":
+			after, ok = a.dimension(after)
+		case "attr", "named":
+			if g := a.skipSpace(after); g < len(a.us) && a.us[g].kind == uBegin {
+				after, ok = a.skipGroup(g)
+			} else {
+				ok = false
+			}
+		case "page", "colorspace", "pagebox":
+			after, ok = a.digits(after)
+		case "mediabox", "cropbox", "bleedbox", "trimbox", "artbox", "immediate":
+		default:
+			ok = false
+		}
+		if !ok {
+			a.cover(i, after+1)
+			a.reportAt(i, "`"+name+"` must use literal keywords and a literal filename: a non-literal one can name a file outside the project", suggestImage)
+			return
+		}
+		j = after
+	}
+}
+
+// dimension skips a literal dimension such as `-1.5 cm` or `2truept`.
+func (a *docAnalysis) dimension(i int) (int, bool) {
+	i = a.skipSpace(i)
+	j := i
+	for j < len(a.us) && a.us[j].kind == uChar && strings.ContainsRune("0123456789.,+-", a.us[j].r) {
+		j++
+	}
+	if j == i {
+		return j, false
+	}
+	unit, after := a.keyword(j)
+	if unit == "true" { // `2 true cm`
+		unit, after = a.keyword(after)
+	}
+	unit = strings.TrimPrefix(unit, "true") // `2truecm`
+	return after, len(unit) == 2
+}
+
+// relativeName checks the filename group whose `{` is unit i: ASCII
+// letters, digits and ./-_+ written plainly (not in `^^` notation), no
+// space, no leading `/` and no path segment that starts with `.` (which
+// rules out `..` and hidden files). Drive letters, UNC paths and
+// backslashes are excluded by the character set. It returns the index
+// after `}`, or of the first offending unit, and whether the name passes.
+func (a *docAnalysis) relativeName(i int) (int, bool) {
+	segStart := true
+	chars := 0
+	for j := i + 1; j < len(a.us); j++ {
+		u := a.us[j]
+		switch {
+		case u.kind == uEnd:
+			return j + 1, chars > 0 && !segStart
+		case u.kind != uChar || u.enc || !isFileChar(u.r):
+			return j, false
+		case u.r == '/':
+			if segStart {
+				return j, false // a leading `/` or an empty segment
+			}
+			segStart = true
+		case segStart && u.r == '.':
+			return j, false
+		default:
+			segStart = false
+			chars++
+		}
+	}
+	return len(a.us), false
+}
+
+// checkXeTeXImage accepts `\XeTeXpicfile` and `\XeTeXpdffile` whose
+// filename, braced, quoted or bare, is a literal project-relative path.
+func (a *docAnalysis) checkXeTeXImage(i, next int, name string) {
+	n := len(a.us)
+	k := a.skipSpace(next)
+	end, ok := k, false
+	switch {
+	case k < n && a.us[k].kind == uBegin:
+		end, ok = a.relativeName(k)
+	case k < n && isChar(a.us[k], '"'):
+		end, ok = a.relativeRun(k+1, func(u docUnit) bool { return isChar(u, '"') })
+	default:
+		end, ok = a.relativeRun(k, func(u docUnit) bool { return isSpaceUnit(u) })
+	}
+	if !ok {
+		a.cover(i, end+1)
+		a.reportAt(i, "`"+name+"` must name a literal file inside the project: an absolute, parent (`..`) or hidden path embeds a file from outside it", suggestImage)
+	}
+}
+
+// relativeRun checks an unbraced filename from unit i up to a unit that
+// stop accepts (or the end of the source), with the rules of relativeName.
+func (a *docAnalysis) relativeRun(i int, stop func(docUnit) bool) (int, bool) {
+	segStart := true
+	chars := 0
+	j := i
+	for ; j < len(a.us) && !stop(a.us[j]); j++ {
+		u := a.us[j]
+		switch {
+		case u.kind != uChar || u.enc || !isFileChar(u.r):
+			return j, false
+		case u.r == '/':
+			if segStart {
+				return j, false
+			}
+			segStart = true
+		case segStart && u.r == '.':
+			return j, false
+		default:
+			segStart = false
+			chars++
+		}
+	}
+	return j + 1, chars > 0 && !segStart
+}
+
+// checkFileRead reports the primitives that read a file into tokens.
+// `\pdfmdfivesum{text}` hashes text and stays allowed; any other form,
+// such as `\pdfmdfivesum file {...}` or a keyword built by expansion, is
+// an error.
+func (a *docAnalysis) checkFileRead(i, next int, name string) {
+	if fileReadCommands[name] == "{" {
+		if k := a.skipSpace(next); k < len(a.us) && a.us[k].kind == uBegin {
+			return
+		}
+	}
+	a.reportAt(i, "`"+name+"` reads a file outside the TeX input checks", suggestEmbed)
+}
+
+// specialHeadLimit bounds the non-space characters read from a `\special`
+// argument.
+const specialHeadLimit = 64
+
+// checkSpecial reads the literal head of `\special{...}`: up to its first
+// control sequence, brace, `%` or specialHeadLimit characters, and reports
+// the driver commands that embed files: `pdf:` fstream, image, img, epdf,
+// obj and object (any space after `pdf:`, as xdvipdfmx skips it),
+// `psfile=` and `ps: plotfile`, matched case-insensitively. A head that
+// ends before its key (`\special{\x}`) or its `pdf:`/`ps:` operation is
+// not literal, and is an error too: it can expand to one of them.
+func (a *docAnalysis) checkSpecial(i, next int) {
+	n := len(a.us)
+	k := a.skipSpace(next)
+	if k >= n || a.us[k].kind != uBegin {
+		a.cover(i, k+1)
+		a.report(a.us[i], "`\\special` must be followed by `{`", suggestEmbed)
+		return
+	}
+	var b strings.Builder
+	literal := true
+	j := k + 1
+	// White space does not count toward the limit, so padding cannot push
+	// the key or the operation out of the head.
+	for chars := 0; j < n && chars < specialHeadLimit; j++ {
+		u := a.us[j]
+		if u.kind == uEnd {
+			break
+		}
+		if u.kind != uChar || u.r == '%' {
+			literal = false
+			break
+		}
+		if !isSpaceUnit(u) {
+			chars++
+		}
+		b.WriteRune(u.r)
+	}
+	head := strings.ToLower(strings.TrimLeft(b.String(), " \t\r\n\f"))
+	if msg := specialVerdict(head, literal); msg != "" {
+		a.cover(i, j+1)
+		a.report(a.us[i], msg, suggestEmbed)
+	}
+}
+
+// specialVerdict returns the error for a `\special` head (lower case, no
+// leading space), or "" when it is allowed. literal is false when the
+// head was cut by a control sequence, a brace or `%`.
+func specialVerdict(head string, literal bool) string {
+	cut := strings.IndexAny(head, ":=")
+	if cut < 0 {
+		if !literal {
+			return "`\\special` must start with a literal driver keyword: one built by expansion can embed a file in the PDF"
+		}
+		return ""
+	}
+	key := strings.TrimRight(head[:cut], " \t\r\n\f")
+	rest := strings.TrimLeft(head[cut+1:], " \t\r\n\f")
+	switch {
+	case head[cut] == '=' && key == "psfile":
+		return "`\\special{psfile=...}` embeds a file in the PDF (`openin_any` does not apply)"
+	case head[cut] == ':' && key == "pdf":
+		op := leadingLetters(rest)
+		if embedSpecialOps[op] {
+			return "`\\special{pdf:" + op + "}` embeds a file or raw object in the PDF (`openin_any` does not apply)"
+		}
+		if op == "" && !literal {
+			return "`\\special{pdf:...}` must name a literal operation: one built by expansion can embed a file in the PDF"
+		}
+	case head[cut] == ':' && key == "ps":
+		rest = strings.TrimLeft(strings.TrimPrefix(rest, ":"), " \t\r\n\f")
+		if strings.HasPrefix(rest, "plotfile") {
+			return "`\\special{ps: plotfile ...}` embeds a file in the PDF (`openin_any` does not apply)"
+		}
+		if rest == "" && !literal {
+			return "`\\special{ps:...}` must name a literal operation: one built by expansion can embed a file in the PDF"
+		}
+	}
+	return ""
+}
+
+func leadingLetters(s string) string {
+	end := 0
+	for end < len(s) && isASCIILetter(rune(s[end])) {
+		end++
+	}
+	return s[:end]
+}
+
+// checkEmbedPackages reports the packages that embed or attach files in a
+// literal name list whose `}` is unit end. LaTeX drops the spaces of a
+// name, and a case-insensitive file system loads `EmbedFile.sty` as
+// embedfile, so names are compared without spaces and in lower case.
+func (a *docAnalysis) checkEmbedPackages(i, next, end int, cmd string) {
+	start := end - 1
+	for start >= next && a.us[start].kind != uBegin {
+		start--
+	}
+	var b strings.Builder
+	for k := start + 1; k < end; k++ {
+		if r := a.us[k].r; !isSpaceUnit(a.us[k]) {
+			b.WriteRune(r)
+		}
+	}
+	for _, pkg := range strings.Split(strings.ToLower(b.String()), ",") {
+		if embedPackages[pkg] {
+			a.report(a.us[i], "`"+cmd+"` loads `"+pkg+"`, which embeds files in the PDF", suggestEmbed)
+		}
+	}
 }
