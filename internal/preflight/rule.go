@@ -3,6 +3,8 @@ package preflight
 import (
 	"cmp"
 	"slices"
+
+	"github.com/benyallan/luz-writer/internal/compiler/ast"
 )
 
 // Input is the material a Rule analyzes.
@@ -20,6 +22,9 @@ type Input struct {
 	// ProjectRoot is the absolute project directory, used to resolve and
 	// confine referenced files.
 	ProjectRoot string
+	// Docs are the AST documents in the scope being checked (rules that
+	// read the project content, such as PF-AST-004, walk them).
+	Docs []ast.Document
 }
 
 // Rule is one preflight check (PF-*). Implementations must be pure,
