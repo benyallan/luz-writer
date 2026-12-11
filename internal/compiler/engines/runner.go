@@ -21,6 +21,75 @@ type CommandRunner interface {
 	Run(ctx context.Context, dir string, name string, args ...string) (stdout, stderr []byte, err error)
 }
 
+// RunOptions configures one RunWith call (ADR-0002 R-2, R-4).
+type RunOptions struct {
+	// Dir is the working directory. Empty means the caller's.
+	Dir string
+	// Env is the complete environment of the program, as "KEY=value"
+	// entries. It is used as is and never merged with the parent's: nil and
+	// empty both mean an empty environment.
+	Env []string
+	// Limits, when non-nil, runs the program through the sandbox trampoline
+	// (TrampolineSupported), which applies them before it execs the program.
+	// Where the trampoline is not supported the program runs directly and
+	// the limits are not applied; callers report that (ADR-0002 R-9).
+	Limits *Limits
+}
+
+// Limits are the per-process resource limits the trampoline applies with
+// setrlimit before exec (ADR-0002 §5). Zero means not limited.
+type Limits struct {
+	// AddressSpace is RLIMIT_AS, in bytes.
+	AddressSpace uint64
+	// FileSize is RLIMIT_FSIZE, in bytes: the largest file the program (and
+	// its children) may write. Going past it raises SIGXFSZ.
+	FileSize uint64
+}
+
+// EnvRunner is a CommandRunner that can also run a program with an explicit
+// environment and, optionally, under the sandbox trampoline. It is separate
+// from CommandRunner so that existing fakes keep compiling; code that must
+// not inherit the parent environment (the TeX runner) requires it.
+type EnvRunner interface {
+	CommandRunner
+	// RunWith is Run with the options in opts. The program never inherits
+	// the parent environment.
+	RunWith(ctx context.Context, opts RunOptions, name string, args ...string) (stdout, stderr []byte, err error)
+}
+
+var _ EnvRunner = ExecRunner{}
+
+// ErrFileSizeLimit is wrapped by RunWith's error when the program was
+// killed by SIGXFSZ: it tried to write a file larger than Limits.FileSize.
+var ErrFileSizeLimit = errors.New("engines: program exceeded the file size limit (SIGXFSZ)")
+
+// ErrCrashed is wrapped by RunWith's error when the program died from a
+// crash signal (SIGSEGV, SIGBUS, SIGABRT). Under an address-space limit
+// this usually means it ran out of memory.
+var ErrCrashed = errors.New("engines: program crashed")
+
+// ErrTrampoline is wrapped by RunWith's error when the sandbox trampoline
+// could not set up the run (a limit, no_new_privs, the sandbox hook or the
+// exec itself failed). The program never started in that case.
+var ErrTrampoline = errors.New("engines: sandbox trampoline failed")
+
+// TrampolineArg is the hidden first argument that makes the Luz Writer
+// executable act as the sandbox trampoline (see RunTrampolineIfRequested).
+const TrampolineArg = "__luz-tex-exec"
+
+// The sandbox levels a run can reach (ADR-0002 §7). Until the Landlock card
+// (LW-161) fills the trampoline's sandbox hook, every run is at
+// SandboxLevelNone.
+const (
+	SandboxLevelNone          = "none"
+	SandboxLevelLandlockFS    = "landlock-fs"
+	SandboxLevelLandlockFSNet = "landlock-fs-net"
+)
+
+// SandboxLevel reports the OS sandbox level RunWith with Limits reaches on
+// this machine. It is SandboxLevelNone on every platform for now.
+func SandboxLevel() string { return SandboxLevelNone }
+
 // DefaultMaxOutputBytes is how much stdout and how much stderr ExecRunner
 // keeps when MaxOutputBytes is zero. Anything past it is discarded.
 const DefaultMaxOutputBytes = 1 << 20 // 1 MiB
@@ -59,7 +128,33 @@ func (ExecRunner) LookPath(name string) (string, error) {
 // LookPath. Output beyond MaxOutputBytes is dropped. When ctx is done the
 // process and all of its descendants are killed (see newProcessTree for how
 // each platform does it).
+//
+// The program inherits the parent environment. Use RunWith to pass an
+// explicit one.
 func (r ExecRunner) Run(ctx context.Context, dir string, name string, args ...string) ([]byte, []byte, error) {
+	return r.run(ctx, runSpec{dir: dir, inheritEnv: true}, name, args)
+}
+
+// RunWith is like Run, but the program gets exactly opts.Env (an empty,
+// non-nil environment when opts.Env is empty) and, when opts.Limits is set
+// and the platform supports it, starts through the sandbox trampoline
+// (ADR-0002 R-2, R-4). Its error wraps ErrFileSizeLimit, ErrCrashed or
+// ErrTrampoline when one of those applies.
+func (r ExecRunner) RunWith(ctx context.Context, opts RunOptions, name string, args ...string) ([]byte, []byte, error) {
+	env := make([]string, len(opts.Env))
+	copy(env, opts.Env)
+	return r.run(ctx, runSpec{dir: opts.Dir, env: env, limits: opts.Limits}, name, args)
+}
+
+// runSpec is what run needs besides the program and its arguments.
+type runSpec struct {
+	dir        string
+	env        []string // used when inheritEnv is false; never nil then
+	inheritEnv bool
+	limits     *Limits
+}
+
+func (r ExecRunner) run(ctx context.Context, spec runSpec, name string, args []string) ([]byte, []byte, error) {
 	if !filepath.IsAbs(name) {
 		if strings.ContainsRune(name, filepath.Separator) || strings.ContainsRune(name, '/') {
 			return nil, nil, fmt.Errorf("engines: run %q: %w", name, ErrRelativePath)
@@ -78,7 +173,22 @@ func (r ExecRunner) Run(ctx context.Context, dir string, name string, args ...st
 	stderr := &cappedBuffer{limit: limit}
 
 	cmd := exec.CommandContext(ctx, name, args...)
-	cmd.Dir = dir
+	cmd.Dir = spec.dir
+	if !spec.inheritEnv {
+		// Never nil: a nil Env would make os/exec inherit the parent's.
+		cmd.Env = spec.env
+		if cmd.Env == nil {
+			cmd.Env = []string{}
+		}
+	}
+	var tramp *trampolineRun
+	if spec.limits != nil && TrampolineSupported() {
+		var err error
+		if tramp, err = newTrampolineRun(cmd, *spec.limits); err != nil {
+			return nil, nil, err
+		}
+		defer tramp.close()
+	}
 	cmd.Stdout = stdout
 	cmd.Stderr = stderr
 	// If the program leaves children holding the pipes open after it is
@@ -92,8 +202,19 @@ func (r ExecRunner) Run(ctx context.Context, dir string, name string, args ...st
 	if err := tree.start(); err != nil {
 		return stdout.Bytes(), stderr.Bytes(), err
 	}
+	if tramp != nil {
+		tramp.started()
+	}
 	err := cmd.Wait()
 	tree.release()
+	if tramp != nil {
+		if terr := tramp.wait(); terr != nil {
+			return stdout.Bytes(), stderr.Bytes(), terr
+		}
+	}
+	if err != nil && !spec.inheritEnv {
+		err = classifyExit(err)
+	}
 	return stdout.Bytes(), stderr.Bytes(), err
 }
 

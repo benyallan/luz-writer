@@ -16,3 +16,6 @@ func newProcessTree(cmd *exec.Cmd) *processTree { return &processTree{cmd: cmd} 
 func (t *processTree) start() error { return t.cmd.Start() }
 
 func (t *processTree) release() {}
+
+// classifyExit has nothing to add on these platforms.
+func classifyExit(err error) error { return err }
