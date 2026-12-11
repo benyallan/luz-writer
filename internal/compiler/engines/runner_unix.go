@@ -4,6 +4,7 @@ package engines
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"syscall"
@@ -50,4 +51,24 @@ func (t *processTree) release() {
 		return
 	}
 	_ = t.kill()
+}
+
+// classifyExit wraps err with ErrFileSizeLimit or ErrCrashed when the
+// program was killed by SIGXFSZ or by a crash signal.
+func classifyExit(err error) error {
+	var ee *exec.ExitError
+	if !errors.As(err, &ee) {
+		return err
+	}
+	ws, ok := ee.Sys().(syscall.WaitStatus)
+	if !ok || !ws.Signaled() {
+		return err
+	}
+	switch ws.Signal() {
+	case syscall.SIGXFSZ:
+		return fmt.Errorf("%w: %w", ErrFileSizeLimit, err)
+	case syscall.SIGSEGV, syscall.SIGBUS, syscall.SIGABRT:
+		return fmt.Errorf("%w (%v): %w", ErrCrashed, ws.Signal(), err)
+	}
+	return err
 }

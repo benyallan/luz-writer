@@ -177,3 +177,7 @@ func newKillOnCloseJob() (syscall.Handle, error) {
 	}
 	return job, nil
 }
+
+// classifyExit has nothing to add on Windows: there is no RLIMIT_FSIZE and
+// no signal status.
+func classifyExit(err error) error { return err }

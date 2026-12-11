@@ -6,6 +6,8 @@ import (
 	"github.com/wailsapp/wails/v2"
 	"github.com/wailsapp/wails/v2/pkg/options"
 	"github.com/wailsapp/wails/v2/pkg/options/assetserver"
+
+	"github.com/benyallan/luz-writer/internal/compiler/engines"
 )
 
 // assets embeds the Vite build output. frontend/dist/.gitkeep is committed so the
@@ -15,6 +17,11 @@ import (
 var assets embed.FS
 
 func main() {
+	// When this process was started as the TeX sandbox trampoline
+	// (ADR-0002 R-4), this applies the limits and execs the engine; it never
+	// returns then. It must run before wails.Run.
+	engines.RunTrampolineIfRequested()
+
 	// Create an instance of the app structure
 	app := NewApp()
 

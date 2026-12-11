@@ -128,3 +128,29 @@ func TestExecRunner_NormalExitKillsLeftoverGrandchildren(t *testing.T) {
 	}
 	assertGone(t, readPID(t, pidFile, 0))
 }
+
+// TestRunWith_EnvIsExplicit checks ADR-0002 R-2: RunWith never inherits the
+// parent environment, and an empty Env gives the program an empty one.
+func TestRunWith_EnvIsExplicit(t *testing.T) {
+	t.Setenv("TEXMFOUTPUT", "/tmp/should-not-leak")
+	t.Setenv("TEXINPUTS", "/tmp/should-not-leak:")
+	for _, limits := range []*Limits{nil, {}} {
+		for _, tc := range []struct {
+			env  []string
+			want string
+		}{
+			{nil, ""},
+			{[]string{}, ""},
+			{[]string{"A=1", "B=two words"}, "A=1\nB=two words\n"},
+		} {
+			out, _, err := ExecRunner{}.RunWith(context.Background(),
+				RunOptions{Env: tc.env, Limits: limits}, "/usr/bin/env")
+			if err != nil {
+				t.Fatalf("RunWith(env %q, trampoline %v): %v", tc.env, limits != nil, err)
+			}
+			if string(out) != tc.want {
+				t.Errorf("RunWith(env %q, trampoline %v): child env %q, want %q", tc.env, limits != nil, out, tc.want)
+			}
+		}
+	}
+}
