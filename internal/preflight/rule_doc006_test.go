@@ -505,6 +505,10 @@ func TestDocumentBoundaryRule_LargeInputs(t *testing.T) {
 		strings.Repeat("\\special{ ", n) + strings.Repeat("}", n),
 		strings.Repeat("\\XeTeXpicfile ", n) + strings.Repeat("a", n),
 		"\\usepackage{" + strings.Repeat("a,", n) + "}",
+		strings.Repeat("\\def\\x{", n),
+		strings.Repeat("\\let\\x{", n),
+		strings.Repeat("\\cs_set_eq:Nc{", n),
+		strings.Repeat("\\def\\x#1", n),
 	} {
 		_ = checkDoc(src) // must finish quickly and not panic
 	}
@@ -714,7 +718,8 @@ func TestDocumentBoundaryRule_LW159(t *testing.T) {
 		{`\csname saveimageresource\endcsname{x}`, docPos{1, 1}, "saveimageresource"},
 		// Primitives that read a file into tokens.
 		{`\pdffiledump length 40 {/etc/hostname}`, docPos{1, 1}, "`\\pdffiledump` reads a file"},
-		{`\edef\x{\pdffilesize{/etc/hostname}}`, docPos{1, 9}, "`\\pdffilesize`"},
+		{`\edef\x{\pdffilesize{/etc/hostname}}`, docPos{1, 1}, "`\\edef` defines a macro that uses `\\pdffilesize`"},
+		{`\x{\pdffilesize{/etc/hostname}}`, docPos{1, 4}, "`\\pdffilesize`"},
 		{`\pdffilemoddate{x}`, docPos{1, 1}, "`\\pdffilemoddate`"},
 		{`\pdfmdfivesum file {/etc/hostname}`, docPos{1, 1}, "`\\pdfmdfivesum`"},
 		{`\pdfmdfivesum\x`, docPos{1, 1}, "`\\pdfmdfivesum`"},
@@ -760,6 +765,81 @@ func TestDocumentBoundaryRule_LW159(t *testing.T) {
 		{`\RequirePackage{amsmath, embedfile}`, docPos{1, 1}, "`\\RequirePackage` loads `embedfile`"},
 		{"\\usepackage{amsmath,\n  embed file}", docPos{1, 1}, "`embedfile`"},
 		{`\usepackage{EmbedFile}`, docPos{1, 1}, "`embedfile`"},
+	}
+	for _, tc := range cases {
+		got := checkDoc(tc.src)
+		if len(got) != 1 || (docPos{got[0].Line, got[0].Column}) != tc.at || !strings.Contains(got[0].Message, tc.msg) {
+			t.Errorf("%q: got %+v, want one error at %v containing %q", tc.src, got, tc.at, tc.msg)
+		}
+	}
+}
+
+// TestDocumentBoundaryRule_LW159Review1 covers the five bypasses of
+// review 1 of PR #67 (B1-B5), each one error at its command.
+func TestDocumentBoundaryRule_LW159Review1(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		src string
+		at  docPos
+		msg string
+	}{
+		// B1: LuaTeX matches \pdfextension keywords by prefix.
+		{`\pdfextension objfile {/abs}`, docPos{1, 1}, "`\\pdfextension objfile` is not a known safe keyword"},
+		{`\immediate\pdfextension objstream file {/abs}`, docPos{1, 1}, "`\\immediate``\\pdfextension objstream`"},
+		{`\pdfextension OBJFILE {/abs}`, docPos{1, 1}, "`\\pdfextension objfile`"},
+		{`\pdfextension ximagepage 1 {/abs}`, docPos{1, 1}, "`\\pdfextension ximagepage`"},
+		{`\pdfextension mapfile {/abs/x.map}`, docPos{1, 1}, "`\\pdfextension mapfile`"},
+		{`\pdfextension literalx {q}`, docPos{1, 1}, "`\\pdfextension literalx`"},
+		// B2: xdvipdfmx html:<img src> and other driver keys.
+		{`\special{html:<img src="/abs/outside.pdf">}`, docPos{1, 1}, "`\\special{html:...}` uses a driver key outside the allowlist"},
+		{`\special{HTML: <IMG SRC=/abs/x.pdf>}`, docPos{1, 1}, "`\\special{html:...}`"},
+		{`\special{ html:<a name="x">}`, docPos{1, 1}, "`\\special{html:...}`"},
+		{`\special{foo=bar}`, docPos{1, 1}, "`\\special{foo=...}`"},
+		{`\def\x#1{\special{#1}}`, docPos{1, 1}, "`\\def` defines a macro that uses `\\special`"},
+		{`\newcommand{\x}[1]{\special{#1}}`, docPos{1, 20}, "`\\special` must start with a literal driver keyword"},
+		{`\newcommand{\x}[1]{\special{pdf:#1}}`, docPos{1, 20}, "literal operation"},
+		// B3: blocked packages loaded through the input commands.
+		{`\input{embedfile.sty}`, docPos{1, 1}, "`\\input` loads `embedfile`"},
+		{`\input embedfile.sty `, docPos{1, 1}, "`\\input` loads `embedfile`"},
+		{`\input{embedfile}`, docPos{1, 1}, "`embedfile`"},
+		{`\input{EmbedFile.STY}`, docPos{1, 1}, "`embedfile`"},
+		{`\input{sub/dir/attachfile2.sty}`, docPos{1, 1}, "`attachfile2`"},
+		{`\InputIfFileExists{embedfile.sty}{}{}`, docPos{1, 1}, "`\\InputIfFileExists` loads `embedfile`"},
+		{`\IfFileExists{attachfile.sty}{}{}`, docPos{1, 1}, "`\\IfFileExists` loads `attachfile`"},
+		{`\include{navigator}`, docPos{1, 1}, "`\\include` loads `navigator`"},
+		{`\makeatletter\@@input embedfile.sty `, docPos{1, 14}, "`\\@@input` loads `embedfile`"},
+		{`\makeatletter\@input{media9.sty}`, docPos{1, 14}, "`\\@input` loads `media9`"},
+		{`\makeatletter\@iinput{pdfbase.sty}`, docPos{1, 14}, "`pdfbase`"},
+		{`\makeatletter\@input@{embedfile.sty}`, docPos{1, 14}, "`\\@input@` loads `embedfile`"},
+		{`\usepackage{embedfile.sty}`, docPos{1, 1}, "`\\usepackage` loads `embedfile`"},
+		{`\RequirePackageWithOptions{attachfile2}`, docPos{1, 1}, "`attachfile2`"},
+		// B4: more packages that embed files.
+		{`\usepackage{pdfbase}`, docPos{1, 1}, "`\\usepackage` loads `pdfbase`"},
+		{`\usepackage[final]{media9}`, docPos{1, 1}, "`media9`"},
+		{`\usepackage{movie15}`, docPos{1, 1}, "`movie15`"},
+		{`\usepackage{embedall}`, docPos{1, 1}, "`embedall`"},
+		{`\ExplSyntaxOn \pdffile_embed_file:nnn {a}{/abs}{b}`, docPos{1, 15}, "`\\pdffile_embed_file:nnn`"},
+		// B5: literal aliases and definitions (coordinator ruling).
+		{`\let\x\pdfobj{}\immediate\x file{/abs}`, docPos{1, 1}, "`\\let` copies or redefines `\\pdfobj`"},
+		{`\let\x=\pdfobj`, docPos{1, 1}, "`\\pdfobj`"},
+		{`\let \x = \special{}`, docPos{1, 1}, "`\\let` copies or redefines `\\special`"},
+		{`\global\let\x\XeTeXpdffile`, docPos{1, 8}, "`\\XeTeXpdffile`"},
+		{`\let\x\saveimageresource`, docPos{1, 1}, "`\\saveimageresource`"},
+		{`\let\x\pdfximage`, docPos{1, 1}, "`\\pdfximage`"},
+		{`\let\x\pdffiledump`, docPos{1, 1}, "`\\pdffiledump`"},
+		{`\let\x\pdfextension`, docPos{1, 1}, "`\\pdfextension`"},
+		{`\let\x\XeTeXpicfile`, docPos{1, 1}, "`\\XeTeXpicfile`"},
+		{`\let\pdfobj\relax`, docPos{1, 1}, "`\\pdfobj`"},
+		{`\futurelet\x\relax\special`, docPos{1, 1}, "`\\futurelet` copies or redefines `\\special`"},
+		{`\LetLtxMacro\x\special`, docPos{1, 1}, "`\\LetLtxMacro`"},
+		{`\NewCommandCopy{\x}{\pdfobj}`, docPos{1, 1}, "`\\NewCommandCopy`"},
+		{`\ExplSyntaxOn \cs_set_eq:NN \x \pdfobj`, docPos{1, 15}, "`\\cs_set_eq:NN` copies or redefines `\\pdfobj`"},
+		{`\cs_new_eq:Nc \x {special}`, docPos{1, 1}, "`\\cs_new_eq:Nc` copies or redefines `\\special`"},
+		{`\def\pdfobj{}`, docPos{1, 1}, "`\\def` copies or redefines `\\pdfobj`"},
+		{`\def\x{\pdfobj{}}`, docPos{1, 1}, "`\\def` defines a macro that uses `\\pdfobj`"},
+		{`\gdef\x#1#2{\special{color push}}`, docPos{1, 1}, "`\\gdef` defines a macro that uses `\\special`"},
+		{`\xdef\x{\noexpand\pdfximage}`, docPos{1, 1}, "`\\xdef`"},
+		{`\long\def\x{\XeTeXpicfile "a.png"}`, docPos{1, 6}, "`\\def`"},
 	}
 	for _, tc := range cases {
 		got := checkDoc(tc.src)
@@ -815,6 +895,19 @@ func TestDocumentBoundaryRule_LW159Allowlisted(t *testing.T) {
 		`\special{color push rgb 1 0 0}`,
 		`\special{x:fontmapline =a b}`,
 		`\usepackage{attachfile2x,embedfiles}`,
+		`\pdfextension literal direct {q}\pdfextension catalog {/A 1}\pdfextension refobj 3`,
+		`\pdfextension annot width 1cm {/Subtype /Text}\pdfextension dest name {x} xyz`,
+		`\special{dvipdfmx:config z 0}\special{header=l3backend-dvips.pro}\special{pst: x}`,
+		`\special{background rgb 1 1 1}\special{landscape}\special{" 1 0 0 setrgbcolor a=b}`,
+		`\input{chapters/embedfile-notes}\input{media9x}`,
+		`\let\x\relax\let\pdfobjx\relax\def\x{\relax}\def\x#1{#1}`,
+		`\newcommand{\x}{\special{color push rgb 1 0 0}}`,
+		`\ExplSyntaxOn \cs_set_eq:NN \x \relax \ExplSyntaxOff`,
+		// hyperref's xdvipdfmx and dvips driver specials.
+		`\special{pdf:docinfo<</Title(A)>>}\special{pdf:docview<</PageMode/UseOutlines>>}`,
+		`\special{pdf:dest (x) [@thispage /XYZ @xpos @ypos null]}\special{pdf:bann<</Type/Annot>>}\special{pdf:eann}`,
+		`\special{pdf:outline 1 <</Title (A)>>}\special{pdf:put @catalog<</PageLabels<<>>>>}`,
+		`\special{ps:SDict begin H.S end}\special{ps::[begin] 0 0 moveto}`,
 	} {
 		if got := checkDoc(src); got != nil {
 			t.Errorf("%q: unexpected findings %+v", src, got)
@@ -1001,6 +1094,19 @@ func TestDocumentBoundaryRule_EmbeddingSmoke(t *testing.T) {
 		{"xelatex", "", `\special{psfile=` + image + `}`},
 		{"xelatex", "", `\special{ps: plotfile ` + image + `}`},
 		{"xelatex", "", `\XeTeXpdffile "` + image + `" `},
+		// Review 1 of PR #67: B1-B5.
+		{"lualatex", `\immediate\pdfextension objfile {` + secret + `}\pdfextension refobj\numexpr\pdffeedback lastobj\relax`, ""},
+		{"lualatex", `\immediate\pdfextension objstream file {` + secret + `}\pdfextension refobj\numexpr\pdffeedback lastobj\relax`, ""},
+		{"xelatex", "", `\special{html:<img src="` + image + `">}`},
+		{"xelatex", "", `\special{html:<IMG SRC="` + image + `">}`},
+		{"xelatex", `\def\x#1{\special{#1}}`, `\x{pdf:fstream @lwx (` + secret + `)}\x{pdf:put @resources << /LWX @lwx >>}`},
+		{"lualatex", `\makeatletter\input{embedfile.sty}\makeatother\embedfile{` + secret + `}`, ""},
+		{"lualatex", `\InputIfFileExists{embedfile.sty}{}{}\embedfile{` + secret + `}`, ""},
+		{"pdflatex", `\makeatletter\input{attachfile2.sty}\makeatother`, `\attachfile{` + secret + `}`},
+		{"pdflatex", `\usepackage{pdfbase}\ExplSyntaxOn\pbs_pdfobj:nnn{}{fstream}{{}{` + secret + `}}\pbs_pdfobj:nnn{}{dict}{/X~\pbs_pdflastobj:}\ExplSyntaxOff`, ""},
+		{"lualatex", `\usepackage{media9}`, `\includemedia[addresource=` + secret + `,width=1cm,height=1cm]{x}{` + secret + `}`},
+		{"pdflatex", `\let\x\pdfobj{}\immediate\x file{` + secret + `}\pdfrefobj\pdflastobj`, ""},
+		{"xelatex", `\let\x\special{}`, `\x{pdf:fstream @lwx (` + secret + `)}\x{pdf:put @resources << /LWX @lwx >>}`},
 	}
 	for i, tc := range cases {
 		t.Run(fmt.Sprintf("%02d_%s", i, tc.engine), func(t *testing.T) {

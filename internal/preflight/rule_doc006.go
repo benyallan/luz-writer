@@ -70,8 +70,17 @@ import (
 //     `\filemoddate` anywhere, and `\pdfmdfivesum`/`\mdfivesum` unless
 //     followed by `{`; `\special` whose literal head is `pdf:` fstream,
 //     image, img, epdf, obj or object, `psfile=` or `ps: plotfile`, or
-//     whose key or operation is not literal; expl3 `\pdf_object_write*`;
-//     and the embedfile, attachfile, attachfile2 and navigator packages.
+//     whose key or operation is not literal (a `#` parameter included);
+//     `\special` whose key (a word before `:` or `=`) is not one of
+//     specialKeys, such as xdvipdfmx `html:`; `\pdfextension` with any
+//     keyword outside pdfExtensionSafe (LuaTeX matches by prefix, so
+//     `objfile` is `obj file`); expl3 `\pdf_object_write*` and
+//     `\pdffile_embed_file*`; the packages in embedPackages, whether
+//     loaded by `\usepackage` or by an input command
+//     (`\input{embedfile.sty}`); and a literal alias or definition of an
+//     embedding command: `\let`, `\futurelet`, `\LetLtxMacro`,
+//     `\NewCommandCopy` and the expl3 `\cs_*_eq` functions naming one, and
+//     `\def`/`\edef`/`\gdef`/`\xdef` whose target or body names one.
 //
 // `\immediate` before `\write`, `\openin` or `\openout` is part of the
 // construct, so `\immediate\write18` is one error, reported at
@@ -147,6 +156,9 @@ type docAnalysis struct {
 	// covered marks units inside the arguments of guarded commands, which
 	// their own check reports.
 	covered []bool
+	// aliased marks embedding commands already reported as the source of
+	// an alias (`\let\x\pdfobj`), so they are not reported twice.
+	aliased []bool
 	found   []docFinding
 	seen    map[docFinding]bool
 }
@@ -155,6 +167,7 @@ func newDocAnalysis(src string) *docAnalysis {
 	a := &docAnalysis{us: docUnits(src), seen: map[docFinding]bool{}}
 	n := len(a.us)
 	a.covered = make([]bool, n)
+	a.aliased = make([]bool, n)
 	a.nextLine = make([]int, n+1)
 	a.nextLine[n] = n
 	for i := n - 1; i >= 0; i-- {
@@ -305,7 +318,7 @@ func isExpl3Forbidden(name string) bool {
 	name = strings.TrimLeft(name, "_")
 	return strings.HasPrefix(name, "lua_") || strings.HasPrefix(name, "sys_shell_") ||
 		(strings.HasPrefix(name, "tex_") && strings.HasSuffix(name, ":D")) ||
-		strings.HasPrefix(name, "pdf_object_write")
+		strings.HasPrefix(name, "pdf_object_write") || strings.HasPrefix(name, "pdffile_embed_file")
 }
 
 // guardedNames are names that \csname must not build: they are checked
@@ -354,14 +367,21 @@ func (a *docAnalysis) report(u docUnit, message, suggestion string) {
 
 func (a *docAnalysis) check() {
 	for i := 0; i < len(a.us); i++ {
-		if a.us[i].kind != uCmd {
+		if a.us[i].kind != uCmd || a.aliased[i] {
 			continue
 		}
 		name, next := a.commandName(i)
 		if f, ok := forbiddenCommands[name]; ok {
 			a.report(a.us[i], f[0], f[1])
 		}
-		switch expl, isExpl := a.expl3Name(i); {
+		expl, isExpl := a.expl3Name(i)
+		if args, ok := aliasCommands[name]; ok {
+			a.checkAlias(i, next, name, args)
+		} else if isAliasExpl3(expl) {
+			// expl3Name read the characters after the command unit: skip them.
+			a.checkAlias(i, i+1+utf8.RuneCountInString(expl)-utf8.RuneCountInString(a.us[i].cmd[1:]), `\`+expl, 2)
+		}
+		switch {
 		case isLuaName(name):
 			a.report(a.us[i], "`"+name+"` runs Lua code", suggestLua)
 		case isExpl:
@@ -395,6 +415,8 @@ func (a *docAnalysis) check() {
 				if end, good := a.fileArg(next, bare); !good {
 					a.cover(i, end)
 					a.report(a.us[i], "`"+name+"` must name a literal file", suggestFile)
+				} else {
+					a.checkEmbedInput(i, next, end, name)
 				}
 			}
 		}
@@ -456,7 +478,7 @@ func expl3Suggestion(name string) string {
 		return suggestLua
 	case strings.HasPrefix(name, "sys_shell_"):
 		return suggestShell
-	case strings.HasPrefix(name, "pdf_object_write"):
+	case strings.HasPrefix(name, "pdf_object_write"), strings.HasPrefix(name, "pdffile_embed_file"):
 		return suggestEmbed
 	}
 	return "Remove it: TeX primitives through expl3 names bypass the preamble checks."
@@ -802,7 +824,21 @@ var fileReadCommands = map[string]string{
 }
 
 // embedPackages embed or attach files to the PDF.
-var embedPackages = map[string]bool{"embedfile": true, "attachfile": true, "attachfile2": true, "navigator": true}
+var embedPackages = map[string]bool{
+	"embedfile": true, "embedall": true, "attachfile": true, "attachfile2": true, "navigator": true,
+	"pdfbase": true, "media9": true, "movie15": true,
+}
+
+// embedPackageName returns the package a file name loads, for
+// embedPackages: its base name, without spaces, in lower case and
+// without a `.sty` extension.
+func embedPackageName(name string) string {
+	name = strings.ToLower(name)
+	if k := strings.LastIndexByte(name, '/'); k >= 0 {
+		name = name[k+1:]
+	}
+	return strings.TrimSuffix(name, ".sty")
+}
 
 // embedSpecialOps are the xdvipdfmx `pdf:` operations that read a file
 // (fstream; image and its aliases img and epdf) or write raw PDF objects
@@ -907,7 +943,24 @@ func (a *docAnalysis) checkPdfExtension(i, next int) {
 		a.checkPdfObj(i, after, `\pdfextension obj`)
 	case "ximage":
 		a.checkImage(i, after, `\pdfextension ximage`)
+	default:
+		if !pdfExtensionSafe[word] {
+			a.cover(i, after+1)
+			a.reportAt(i, "`\\pdfextension "+word+"` is not a known safe keyword: LuaTeX matches keywords by prefix (`objfile` reads as `obj file`, which embeds a file in the PDF)", suggestEmbed)
+		}
 	}
+}
+
+// pdfExtensionSafe are the LuaTeX `\pdfextension` keywords that neither
+// read a file nor start an object (D-21 allowlist). The word must match
+// exactly: LuaTeX's scan_keyword matches a prefix and reads the rest of
+// the letters as the next keyword, so `objfile` is `obj file`. mapfile
+// and mapline are left out: they name font files by path.
+var pdfExtensionSafe = map[string]bool{
+	"literal": true, "dest": true, "annot": true, "save": true, "restore": true, "setmatrix": true,
+	"refobj": true, "refximage": true, "colorstack": true, "startlink": true, "endlink": true,
+	"startthread": true, "endthread": true, "thread": true, "outline": true, "glyphtounicode": true,
+	"catalog": true, "info": true, "names": true, "trailer": true, "trailerid": true, "linkstate": true,
 }
 
 // checkImage accepts `\pdfximage` (and `\saveimageresource`,
@@ -1088,7 +1141,8 @@ func (a *docAnalysis) checkSpecial(i, next int) {
 		if u.kind == uEnd {
 			break
 		}
-		if u.kind != uChar || u.r == '%' {
+		// A macro parameter (`\def\x#1{\special{#1}}`) is filled in later.
+		if u.kind != uChar || u.r == '%' || u.r == '#' {
 			literal = false
 			break
 		}
@@ -1117,6 +1171,9 @@ func specialVerdict(head string, literal bool) string {
 	}
 	key := strings.TrimRight(head[:cut], " \t\r\n\f")
 	rest := strings.TrimLeft(head[cut+1:], " \t\r\n\f")
+	if isSpecialKey(key) && !specialKeys[key] {
+		return "`\\special{" + key + head[cut:cut+1] + "...}` uses a driver key outside the allowlist of keys that read no file (xdvipdfmx embeds the file of `html:<img src=...>`)"
+	}
 	switch {
 	case head[cut] == '=' && key == "psfile":
 		return "`\\special{psfile=...}` embeds a file in the PDF (`openin_any` does not apply)"
@@ -1138,6 +1195,33 @@ func specialVerdict(head string, literal bool) string {
 		}
 	}
 	return ""
+}
+
+// specialKeys are the driver keys a `\special` may start with, before a
+// `:` or `=` (D-21 allowlist): xdvipdfmx `pdf:` (whose file operations
+// are checked above), `x:` and `dvipdfmx:`, dvips `ps:`/`pst:`/`header=`,
+// and `papersize=`, `color`, `background`, `landscape`, `em:` and `src:`,
+// none of which reads a user file. `html:` is left out on purpose:
+// xdvipdfmx embeds the file named by `<img src=...>`.
+var specialKeys = map[string]bool{
+	"pdf": true, "x": true, "dvipdfmx": true, "ps": true, "pst": true, "header": true,
+	"papersize": true, "color": true, "background": true, "landscape": true, "em": true, "src": true,
+	"psfile": true, // reported by specialVerdict itself
+}
+
+// isSpecialKey reports whether key is a single word that a driver would
+// read as a command name (ASCII letters and digits). Raw PostScript such
+// as `" 1 0 0 setrgbcolor a=b` is not a key and is left alone.
+func isSpecialKey(key string) bool {
+	if key == "" {
+		return false
+	}
+	for _, r := range key {
+		if !isASCIIAlnum(r) {
+			return false
+		}
+	}
+	return true
 }
 
 func leadingLetters(s string) string {
@@ -1163,9 +1247,151 @@ func (a *docAnalysis) checkEmbedPackages(i, next, end int, cmd string) {
 			b.WriteRune(r)
 		}
 	}
-	for _, pkg := range strings.Split(strings.ToLower(b.String()), ",") {
-		if embedPackages[pkg] {
+	for _, pkg := range strings.Split(b.String(), ",") {
+		if pkg = embedPackageName(pkg); embedPackages[pkg] {
 			a.report(a.us[i], "`"+cmd+"` loads `"+pkg+"`, which embeds files in the PDF", suggestEmbed)
 		}
 	}
+}
+
+// checkEmbedInput reports a literal filename given to an input command
+// (`\input{embedfile.sty}`) that loads one of embedPackages: input
+// commands load a package as well as `\usepackage` does. The units from
+// next to end hold the filename, braced or bare.
+func (a *docAnalysis) checkEmbedInput(i, next, end int, cmd string) {
+	var b strings.Builder
+	for k := next; k < end && k < len(a.us); k++ {
+		if u := a.us[k]; u.kind == uChar && !isSpaceUnit(u) {
+			b.WriteRune(u.r)
+		}
+	}
+	if pkg := embedPackageName(b.String()); embedPackages[pkg] {
+		a.report(a.us[i], "`"+cmd+"` loads `"+pkg+"`, which embeds files in the PDF", suggestEmbed)
+	}
+}
+
+// embedNames are the commands that embed or read files in the PDF; an
+// alias of one (`\let\x\pdfobj`) is an error, because the checks above
+// follow only the literal name.
+var embedNames = map[string]bool{
+	`\pdfobj`: true, `\pdfextension`: true, `\pdfximage`: true, `\saveimageresource`: true,
+	`\XeTeXpicfile`: true, `\XeTeXpdffile`: true, `\special`: true,
+}
+
+func isEmbedName(name string) bool {
+	_, reads := fileReadCommands[name]
+	return embedNames[name] || reads
+}
+
+// aliasCommands copy or define a control sequence; the value is how many
+// arguments after the command may name an embedding command: the target
+// and the source of `\let` (an optional `=` between them is skipped),
+// the two tokens after the target of `\futurelet`, and only the target
+// of `\def` and its variants, whose body (after the parameter text) is
+// then scanned too: a definition that names an embedding command is an
+// error even when the use inside is complete (coordinator ruling on
+// review B5 of PR #67).
+var aliasCommands = map[string]int{
+	`\let`: 2, `\futurelet`: 3, `\LetLtxMacro`: 2, `\NewCommandCopy`: 2, `\RenewCommandCopy`: 2,
+	`\DeclareCommandCopy`: 2, `\def`: 1, `\edef`: 1, `\gdef`: 1, `\xdef`: 1,
+}
+
+// isAliasExpl3 reports whether name (an expl3 name without backslash) is
+// one of the expl3 copy functions, such as `cs_set_eq:NN` or
+// `cs_new_eq:Nc`.
+func isAliasExpl3(name string) bool {
+	name = strings.TrimLeft(name, "_")
+	for _, p := range []string{"cs_new_eq:", "cs_set_eq:", "cs_gset_eq:", "cs_new_protected_eq:"} {
+		if strings.HasPrefix(name, p) {
+			return true
+		}
+	}
+	return false
+}
+
+// checkAlias reads up to n arguments from unit next (a control sequence,
+// a braced group or one character; spaces and `=` are skipped) and
+// reports cmd when one of them is, or a braced one holds only, an
+// embedding command name (as `{pdfobj}` for an expl3 `c` argument).
+func (a *docAnalysis) checkAlias(i, next int, cmd string, n int) {
+	j := next
+	for range n {
+		for j < len(a.us) && (isSpaceUnit(a.us[j]) || isChar(a.us[j], '=')) {
+			j++
+		}
+		if j >= len(a.us) {
+			return
+		}
+		switch u := a.us[j]; u.kind {
+		case uCmd:
+			if isEmbedName(u.cmd) {
+				a.aliasHit(i, j, cmd, u.cmd)
+				return
+			}
+			j++
+		case uBegin:
+			end, ok := a.skipGroup(j)
+			if !ok {
+				return
+			}
+			var b strings.Builder
+			hit := -1
+			for k := j + 1; k < end-1; k++ {
+				switch v := a.us[k]; {
+				case v.kind == uCmd && isEmbedName(v.cmd):
+					hit = k
+				case v.kind == uChar && !isSpaceUnit(v):
+					b.WriteRune(v.r)
+				}
+			}
+			if hit >= 0 {
+				a.aliasHit(i, hit, cmd, a.us[hit].cmd)
+				return
+			}
+			if isEmbedName(`\` + b.String()) {
+				a.aliasHit(i, -1, cmd, `\`+b.String())
+				return
+			}
+			j = end
+		default:
+			j++
+		}
+	}
+	if n == 1 {
+		a.checkDefBody(i, j, cmd)
+	}
+}
+
+// defParamLimit bounds the parameter text read before a `\def` body.
+const defParamLimit = 64
+
+// checkDefBody reports a `\def` (or `\edef`, `\gdef`, `\xdef`) whose
+// body, the group after the parameter text that starts at unit j, names
+// an embedding command.
+func (a *docAnalysis) checkDefBody(i, j int, cmd string) {
+	for k := 0; j < len(a.us) && a.us[j].kind != uBegin; j, k = j+1, k+1 {
+		if k >= defParamLimit || a.us[j].kind == uEnd {
+			return
+		}
+	}
+	if j >= len(a.us) {
+		return
+	}
+	end, ok := a.skipGroup(j)
+	if !ok {
+		return
+	}
+	for k := j + 1; k < end-1; k++ {
+		if u := a.us[k]; u.kind == uCmd && isEmbedName(u.cmd) {
+			a.aliased[k] = true
+			a.report(a.us[i], "`"+cmd+"` defines a macro that uses `"+u.cmd+"`, which embeds or reads files in the PDF: the checks follow only the literal use", suggestEmbed)
+		}
+	}
+}
+
+func (a *docAnalysis) aliasHit(i, src int, cmd, name string) {
+	if src >= 0 {
+		a.aliased[src] = true
+	}
+	a.report(a.us[i], "`"+cmd+"` copies or redefines `"+name+"`, which embeds or reads files in the PDF: the checks follow only the literal name", suggestEmbed)
 }
