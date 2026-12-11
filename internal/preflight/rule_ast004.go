@@ -20,17 +20,22 @@ import (
 // It checks two sources:
 //
 //   - the assetPath of every bookImage node in Input.Docs. The path must
-//     stay inside the project, lie under assets/ (the only tree the
-//     exporter copies into the build workspace, see
-//     exporter.BuildWorkspace.LinkAssets) and name an existing regular
-//     file. Diagnostics carry the document's file, nodes/<nodeId>.ast.json,
-//     and name the block;
-//   - the literal file argument of `\includegraphics`, `\input`,
-//     `\include` and `\addbibresource` in Input.Source, read with Lex, so
-//     references inside `%` comments and verbatim material are ignored.
-//     `\includegraphics{x}` without an extension tries x.pdf, x.png and
-//     x.jpg in that order; `\input{x}` and `\include{x}` try x.tex and then
-//     x, unless x already ends in .tex; `\addbibresource` is taken as is.
+//     stay inside the project, be a clean path under assets/ as
+//     fsutil.CheckAssetPath defines it (the exporter copies exactly the
+//     paths that check accepts into the build workspace, see
+//     exporter.BuildWorkspace.LinkAssets, and refuses the rest, so
+//     "assets/./a.png", "assets//a.png" and `assets\a.png` are reported
+//     here too) and name an existing regular file. Diagnostics carry the
+//     document's file, nodes/<nodeId>.ast.json, and name the block;
+//   - the literal file argument of `\includegraphics`, `\includepdf`
+//     (pdfpages), `\input`, `\include` and `\addbibresource` in
+//     Input.Source, read with Lex, so references inside `%` comments and
+//     verbatim material are ignored. `\includegraphics{x}` without an
+//     extension tries x.pdf, x.png and x.jpg in that order;
+//     `\includepdf{x}` tries x.pdf and then x, as pdfpages does on every
+//     engine, even when x already ends in .pdf; `\input{x}` and
+//     `\include{x}` try x.tex and then x, unless x already ends in .tex;
+//     `\addbibresource` is taken as is.
 //     The first candidate that exists decides, as in TeX, so a candidate
 //     that escapes the project is reported even when a later one exists
 //     inside it. The primitive form `\input file` is read too.
@@ -60,6 +65,7 @@ const (
 	astMissingSuggestion = "add the file to the project or correct the path"
 	astAssetsSuggestion  = `move the image under the project's assets/ directory`
 	astEncodedSuggestion = "write the file name as plain text, without ^^ notation"
+	astCleanSuggestion   = `write the path as assets/<dir>/<file>, with "/" separators and no empty, "." or ".." segment`
 )
 
 // astImageExtensions are the extensions tried, in order, for an
@@ -67,7 +73,7 @@ const (
 var astImageExtensions = []string{".pdf", ".png", ".jpg"}
 
 // astAssetsPrefix is the directory every bookImage assetPath must lie under.
-const astAssetsPrefix = "assets/"
+const astAssetsPrefix = fsutil.AssetsDir + "/"
 
 // Code returns "PF-AST-004".
 func (AssetRule) Code() string { return astRuleCode }
@@ -121,6 +127,9 @@ func checkDocAssets(r *assetResolver, doc ast.Document) []PreFlightDiagnostic {
 			report("which is outside project", astOutsideSuggestion)
 		case !strings.HasPrefix(rel, astAssetsPrefix):
 			report("which is not under assets/, so the exporter does not copy it", astAssetsSuggestion)
+		case fsutil.CheckAssetPath(rel) != nil:
+			report(`which is not a clean path under assets/ (an empty, "." or ".." segment, a backslash or a NUL byte), so the exporter refuses to copy it`,
+				astCleanSuggestion)
 		case st == resolveMissing:
 			report("which is not found", astMissingSuggestion)
 		case st == resolveError:
@@ -210,6 +219,8 @@ func texCandidates(cmd, arg string) []string {
 			}
 			return c
 		}
+	case `\includepdf`:
+		return []string{arg + ".pdf", arg}
 	case `\input`, `\include`:
 		if !strings.HasSuffix(arg, ".tex") {
 			return []string{arg + ".tex", arg}
@@ -226,9 +237,9 @@ type texFileRef struct {
 }
 
 // texFileRefs returns the literal file arguments of every
-// `\includegraphics`, `\input`, `\include` and `\addbibresource` in toks,
-// in source order. Non-literal arguments and `#` macro parameters are
-// skipped.
+// `\includegraphics`, `\includepdf`, `\input`, `\include` and
+// `\addbibresource` in toks, in source order. Non-literal arguments and `#`
+// macro parameters are skipped.
 func texFileRefs(toks []Token) []texFileRef {
 	var refs []texFileRef
 	for i, t := range toks {
@@ -236,7 +247,7 @@ func texFileRefs(toks []Token) []texFileRef {
 			continue
 		}
 		switch t.Value {
-		case `\includegraphics`, `\input`, `\include`, `\addbibresource`:
+		case `\includegraphics`, `\includepdf`, `\input`, `\include`, `\addbibresource`:
 		default:
 			continue
 		}
@@ -253,7 +264,7 @@ func texFileRefs(toks []Token) []texFileRef {
 // toks[i]. Before the mandatory argument it skips what TeX skips (see
 // skipArgSpace), the star of `\includegraphics*` and the optional
 // arguments: up to two for `\includegraphics` (the old bounding-box form
-// takes two) and one for `\addbibresource`. Braces nested in the argument
+// takes two) and one for `\includepdf` and `\addbibresource`. Braces nested in the argument
 // are dropped, as in `{{fig.v2}.png}`. For `\input` without a brace group
 // the primitive form is read: the file name runs up to the next space.
 // ok is false when the argument is missing or holds a control sequence.
@@ -266,7 +277,7 @@ func fileArg(toks []Token, i int, cmd string) (arg string, ok bool) {
 		if strings.HasPrefix(rest, "*") {
 			i, rest = skipArgSpace(toks, i, rest[1:])
 		}
-	case `\addbibresource`:
+	case `\includepdf`, `\addbibresource`:
 		maxOpt = 1
 	}
 	for n := 0; n < maxOpt && strings.HasPrefix(rest, "["); n++ {

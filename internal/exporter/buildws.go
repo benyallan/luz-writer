@@ -11,7 +11,6 @@ import (
 	"path"
 	"path/filepath"
 	"slices"
-	"strings"
 	"sync"
 	"time"
 
@@ -33,7 +32,7 @@ const (
 	buildDirName = "build"
 	// assetsDirName is the project directory whose files LinkAssets accepts, and the
 	// directory inside the workspace where they are placed at the same relative path.
-	assetsDirName = "assets"
+	assetsDirName = fsutil.AssetsDir
 	// runIDTimeLayout is the timestamp part of a RunID (UTC, sortable, no separators that
 	// are special in TeX or on Windows).
 	runIDTimeLayout = "20060102T150405Z"
@@ -161,13 +160,8 @@ func newRunID(now time.Time) (string, error) {
 	return now.UTC().Format(runIDTimeLayout) + "-" + hex.EncodeToString(b[:]), nil
 }
 
-// checkSegment rejects anything that is not a single, plain path segment.
-func checkSegment(s string) error {
-	if s == "" || s == "." || s == ".." || strings.ContainsAny(s, "/\\\x00") || !filepath.IsLocal(s) {
-		return fmt.Errorf("%q is not a single path segment: %w", s, fsutil.ErrPathTraversal)
-	}
-	return nil
-}
+// checkSegment rejects anything that is not a single, plain path segment (fsutil.CheckSegment).
+func checkSegment(s string) error { return fsutil.CheckSegment(s) }
 
 // LinkAssets makes the project assets named by rel available inside the workspace.
 //
@@ -231,20 +225,11 @@ func (b *BuildWorkspace) LinkAssets(projectRoot string, rel []string) error {
 	return nil
 }
 
-// assetName checks that rel is a clean relative path below assets/ and returns it with the
-// OS separator.
+// assetName checks that rel is a clean relative path below assets/ (fsutil.CheckAssetPath, the
+// rule preflight PF-AST-004 shares) and returns it with the OS separator.
 func assetName(rel string) (string, error) {
-	if strings.IndexByte(rel, 0) >= 0 || strings.Contains(rel, `\`) {
-		return "", fmt.Errorf("%q is not a slash-separated relative path: %w", rel, fsutil.ErrPathTraversal)
-	}
-	segs := strings.Split(rel, "/")
-	if len(segs) < 2 || segs[0] != assetsDirName {
-		return "", fmt.Errorf("%q is not below %s/: %w", rel, assetsDirName, fsutil.ErrPathTraversal)
-	}
-	for _, s := range segs {
-		if err := checkSegment(s); err != nil {
-			return "", err
-		}
+	if err := fsutil.CheckAssetPath(rel); err != nil {
+		return "", err
 	}
 	return filepath.FromSlash(rel), nil
 }

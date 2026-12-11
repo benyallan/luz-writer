@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/benyallan/luz-writer/internal/compiler/ast"
+	"github.com/benyallan/luz-writer/internal/platform/fsutil"
 )
 
 const astTestNode = "01JAAAAAAAAAAAAAAAAAAAAAAA"
@@ -377,10 +378,118 @@ func TestTexCandidates(t *testing.T) {
 		{`\input`, "a.cfg", []string{"a.cfg.tex", "a.cfg"}},
 		{`\include`, "c", []string{"c.tex", "c"}},
 		{`\addbibresource`, "refs.bib", []string{"refs.bib"}},
+		{`\includepdf`, "doc", []string{"doc.pdf", "doc"}},
+		{`\includepdf`, "doc.pdf", []string{"doc.pdf.pdf", "doc.pdf"}},
 	}
 	for _, tt := range tests {
 		if got := texCandidates(tt.cmd, tt.arg); !reflect.DeepEqual(got, tt.want) {
 			t.Errorf("texCandidates(%s, %q) = %q, want %q", tt.cmd, tt.arg, got, tt.want)
 		}
 	}
+}
+
+// PF-AST-004 and exporter.BuildWorkspace.LinkAssets share
+// fsutil.CheckAssetPath (LW-157): a bookImage assetPath passes preflight
+// exactly when the exporter would copy it. Every file named below exists in
+// the project (at its cleaned path), so a finding can only come from the
+// path's form, not from a missing file.
+func TestAssetRule_BookImageAgreesWithExporter(t *testing.T) {
+	cases := []struct {
+		rel string
+		ok  bool
+	}{
+		{"assets/a.png", true},
+		{"assets/fig/a.png", true},
+		{"assets/deep/er/a b.png", true},
+		{"assets/.hidden.png", true},
+		{"assets/a..b.png", true},
+		{"assets/ä ç.png", true},
+
+		{"a.png", false},
+		{"figs/a.png", false},
+		{"assetsx/a.png", false},
+		{"Assets/a.png", false},
+		{"./assets/a.png", false},
+		{"assets//a.png", false},
+		{"assets/./a.png", false},
+		{"assets/fig/../a.png", false},
+		{"assets/fig/./a.png", false},
+		{"assets/fig//a.png", false},
+		{"assets/a.png/", false},
+		{`assets\a.png`, false},
+		{`assets/fig\a.png`, false},
+		{"assets/a\x00.png", false},
+		{"../assets/a.png", false},
+		{"/etc/passwd", false},
+		{"assets/../../a.png", false},
+	}
+	var files []string
+	for _, c := range cases {
+		if !strings.Contains(c.rel, "\x00") && filepath.IsLocal(c.rel) {
+			files = append(files, filepath.ToSlash(filepath.Clean(c.rel)))
+		}
+	}
+	root := astProject(t, files...)
+	for _, c := range cases {
+		if exp := fsutil.CheckAssetPath(c.rel) == nil; exp != c.ok {
+			t.Errorf("fsutil.CheckAssetPath(%q) ok = %v, table says %v", c.rel, exp, c.ok)
+		}
+		got := AssetRule{}.Check(Input{ProjectRoot: root, Docs: []ast.Document{astDoc(c.rel)}})
+		if c.ok && len(got) != 0 {
+			t.Errorf("%q: exporter accepts it, but PF-AST-004 reports %+v", c.rel, got)
+		}
+		if !c.ok && len(got) != 1 {
+			t.Errorf("%q: exporter refuses it, want one PF-AST-004 error, got %+v", c.rel, got)
+		}
+		for _, d := range got {
+			if d.RuleCode != astRuleCode || d.Severity != SeverityError {
+				t.Errorf("%q: header = %q %q", c.rel, d.RuleCode, d.Severity)
+			}
+		}
+	}
+}
+
+func TestAssetRule_BookImageUncleanPath(t *testing.T) {
+	root := astProject(t, "assets/fig.png")
+	got := AssetRule{}.Check(Input{ProjectRoot: root, Docs: []ast.Document{astDoc("assets/./fig.png", "assets//fig.png")}})
+	assertAst(t, got, []astHit{
+		{astNode, 0, 0, `"assets/./fig.png", which is not a clean path under assets/`},
+		{astNode, 0, 0, `"assets//fig.png", which is not a clean path under assets/`},
+	})
+}
+
+// pdfpages \includepdf reads a file like \includegraphics: xelatex embeds an
+// absolute path, so it is reported before TeX runs (LW-157, PR #67 review).
+func TestAssetRule_IncludePDF(t *testing.T) {
+	root := astProject(t, "docs/a.pdf", "docs/b.pdf", "docs/plain", "x.png")
+	secret := astOutsideFile(t)
+	astSymlink(t, root, "docs/link.pdf", secret)
+	astSymlink(t, root, "first.pdf", secret)
+	if err := os.WriteFile(filepath.Join(root, "first"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	src := strings.Join([]string{
+		`\includepdf{docs/a}`,                                          // found as docs/a.pdf
+		`\includepdf[pages=-]{docs/b.pdf}`,                             // docs/b.pdf.pdf missing, docs/b.pdf found
+		`\includepdf[pagecommand={\thispagestyle{empty}}]{docs/plain}`, // found without an extension
+		`\includepdf{/etc/passwd}`,
+		`\includepdf[pages=1]{../secret}`,
+		`\includepdf { docs/link }`,
+		`\includepdf{first}`, // first.pdf escapes, although first exists inside
+		`\includepdf{missing}`,
+		`\includepdf{^^2fetc/passwd}`,
+		`\includepdf{\jobname}`, // not literal: skipped
+		`% \includepdf{/etc/passwd}`,
+		`\includepdf{` + secret + `}`,
+	}, "\n")
+	assertAst(t, checkAstTex(root, src), []astHit{
+		{astTex, 4, 1, `\includepdf file "/etc/passwd.pdf" is outside project`},
+		{astTex, 5, 1, `\includepdf file "../secret.pdf" is outside project`},
+		{astTex, 6, 1, `\includepdf file "docs/link.pdf" is outside project`},
+		{astTex, 7, 1, `\includepdf file "first.pdf" is outside project`},
+		{astTex, 8, 1, `\includepdf file "missing" not found (tried "missing.pdf", "missing")`},
+		{astTex, 9, 1, `\includepdf file argument "^^2fetc/passwd" uses ^^ notation`},
+		{astTex, 12, 1, `\includepdf file "` + secret + `.pdf" is outside project`},
+	})
 }
