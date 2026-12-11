@@ -510,6 +510,10 @@ func TestDocumentBoundaryRule_LargeInputs(t *testing.T) {
 		strings.Repeat("\\let\\x{", n),
 		strings.Repeat("\\cs_set_eq:Nc{", n),
 		strings.Repeat("\\def\\x#1", n),
+		"\\def\\x{" + strings.Repeat("\\let{", n),
+		"\\def\\x{" + strings.Repeat("\\def\\y{", n),
+		strings.Repeat("\\use:c{", n),
+		strings.Repeat("\\exp_args:Ncccc", n),
 	} {
 		_ = checkDoc(src) // must finish quickly and not panic
 	}
@@ -797,8 +801,10 @@ func TestDocumentBoundaryRule_LW159Review1(t *testing.T) {
 		{`\special{ html:<a name="x">}`, docPos{1, 1}, "`\\special{html:...}`"},
 		{`\special{foo=bar}`, docPos{1, 1}, "`\\special{foo=...}`"},
 		{`\def\x#1{\special{#1}}`, docPos{1, 1}, "`\\def` defines a macro that uses `\\special`"},
-		{`\newcommand{\x}[1]{\special{#1}}`, docPos{1, 20}, "`\\special` must start with a literal driver keyword"},
-		{`\newcommand{\x}[1]{\special{pdf:#1}}`, docPos{1, 20}, "literal operation"},
+		{`\newcommand{\x}[1]{\special{#1}}`, docPos{1, 1}, "`\\newcommand` defines a macro that uses `\\special`"},
+		{`\x{\special{#1}}`, docPos{1, 4}, "`\\special` must start with a literal driver keyword"},
+		{`\newcommand{\x}[1]{\special{pdf:#1}}`, docPos{1, 1}, "`\\newcommand` defines a macro that uses `\\special`"},
+		{`\x{\special{pdf:#1}}`, docPos{1, 4}, "literal operation"},
 		// B3: blocked packages loaded through the input commands.
 		{`\input{embedfile.sty}`, docPos{1, 1}, "`\\input` loads `embedfile`"},
 		{`\input embedfile.sty `, docPos{1, 1}, "`\\input` loads `embedfile`"},
@@ -860,7 +866,8 @@ func TestDocumentBoundaryRule_LW159Review2(t *testing.T) {
 		msg string
 	}{
 		// C1: pdftexcmds and expl3 file reads (Lua io under LuaTeX).
-		{`\makeatletter\edef\z{\pdf@filedump{0}{19}{/abs}}`, docPos{1, 22}, "`\\pdf@filedump` reads a file"},
+		{`\makeatletter\edef\z{\pdf@filedump{0}{19}{/abs}}`, docPos{1, 14}, "`\\edef` defines a macro that uses `\\pdf@filedump`"},
+		{`\makeatletter\pdf@filedump{0}{19}{/abs}`, docPos{1, 14}, "`\\pdf@filedump` reads a file"},
 		{`\pdf@filesize{/abs}`, docPos{1, 1}, "`\\pdf@filesize`"},
 		{`\pdf@filemoddate{/abs}`, docPos{1, 1}, "`\\pdf@filemoddate`"},
 		{`\pdf@filemdfivesum{/abs}`, docPos{1, 1}, "`\\pdf@filemdfivesum`"},
@@ -912,6 +919,154 @@ func TestDocumentBoundaryRule_LW159Review2(t *testing.T) {
 		got := checkDoc(tc.src)
 		if len(got) != 1 || (docPos{got[0].Line, got[0].Column}) != tc.at || !strings.Contains(got[0].Message, tc.msg) {
 			t.Errorf("%q: got %+v, want one error at %v containing %q", tc.src, got, tc.at, tc.msg)
+		}
+	}
+}
+
+// dangerousNameSet lists every name of the review 3 set, built from the
+// rule's own tables, so an addition to a table is tested in every
+// position by TestDocumentBoundaryRule_DangerousNameMatrix.
+func dangerousNameSet() map[string]nameGroup {
+	set := map[string]nameGroup{}
+	for n := range embedNames {
+		set[n] = groupEmbed
+	}
+	for n := range fileReadCommands {
+		set[n] = groupEmbed
+	}
+	for _, p := range expl3FileReads {
+		set[`\`+p+":n"] = groupEmbed
+	}
+	for _, p := range expl3EmbedPrefixes {
+		set[`\`+p+":nn"] = groupEmbed
+	}
+	for _, n := range []string{
+		`\@onefilewithoptions`, `\load@onefilewithoptions`, `\load@onefile@withoptions`,
+		`\@missing@onefilewithoptions`, `\@fileswithoptions`, `\@fileswith@ptions`,
+		`\@fileswith@pti@ns`, `\@@fileswith@pti@ns`, `\@loadwithoptions`,
+	} {
+		set[n] = groupLoader
+	}
+	for n := range aliasCommands {
+		set[n] = groupAlias
+	}
+	for _, n := range []string{`\global`, `\cs_set_eq:NN`, `\cs_new_eq:Nc`, `\cs_gset_eq:cN`, `\cs_set:Npn`, `\cs_gset:Npx`, `\cs_new_protected:cpn`, `\cs_set_nopar:Npe`} {
+		set[n] = groupAlias
+	}
+	return set
+}
+
+// caretEncode writes the first letter of a control-sequence name in `^^`
+// notation (`\pdfobj` -> `\^^70dfobj`).
+func caretEncode(name string) string {
+	return fmt.Sprintf(`\^^%02x%s`, name[1], name[2:])
+}
+
+// TestDocumentBoundaryRule_DangerousNameMatrix runs every name of the
+// dangerous set through every position a name can take (review 3 of
+// PR #67): each combination is exactly one error.
+func TestDocumentBoundaryRule_DangerousNameMatrix(t *testing.T) {
+	t.Parallel()
+	set := dangerousNameSet()
+	positions := []struct {
+		name string
+		make func(cs, bare string) string
+	}{
+		{"csname", func(_, b string) string { return `\csname ` + b + `\endcsname` }},
+		{"csname caret", func(cs, _ string) string { return `\csname ` + caretEncode(cs)[1:] + `\endcsname` }},
+		{"let source", func(cs, _ string) string { return `\let\lwx` + cs + ` ` }},
+		{"let source caret", func(cs, _ string) string { return `\let\lwx` + caretEncode(cs) + ` ` }},
+		{"let source =", func(cs, _ string) string { return `\let\lwx = ` + cs + ` ` }},
+		{"global let source", func(cs, _ string) string { return `\global\let\lwx` + cs + ` ` }},
+		{"let target", func(cs, _ string) string { return `\let` + cs + `\relax` }},
+		{"let csname target", func(cs, _ string) string { return `\expandafter\let\csname lwx\endcsname` + cs + ` ` }},
+		{"futurelet", func(cs, _ string) string { return `\futurelet\lwx\relax` + cs + ` ` }},
+		{"cs_set_eq:NN", func(cs, _ string) string { return `\cs_set_eq:NN \lwx ` + cs + ` ` }},
+		{"cs_new_eq:Nc", func(_, b string) string { return `\cs_new_eq:Nc \lwx {` + b + `}` }},
+		{"NewCommandCopy", func(cs, _ string) string { return `\NewCommandCopy{\lwx}{` + cs + `}` }},
+		{"LetLtxMacro", func(cs, _ string) string { return `\LetLtxMacro\lwx` + cs + ` ` }},
+		{"def body", func(cs, _ string) string { return `\def\lwx{` + cs + `}` }},
+		{"edef body", func(cs, _ string) string { return `\edef\lwx#1{` + cs + `}` }},
+		{"newcommand body", func(cs, _ string) string { return `\newcommand\lwx[1]{` + cs + `}` }},
+		{"cs_set:Npn body", func(cs, _ string) string { return `\cs_set:Npn \lwx #1 {` + cs + `}` }},
+		{"cs_gset:Npx body", func(cs, _ string) string { return `\cs_gset:Npx \lwx {` + cs + `}` }},
+		{"use:c", func(_, b string) string { return `\use:c{` + b + `}` }},
+		{"exp_args:Nc", func(_, b string) string { return `\exp_args:Nc \lwx {` + b + `}` }},
+	}
+	for cs, g := range set {
+		bare := cs[1:]
+		srcs := map[string]string{}
+		for _, p := range positions {
+			srcs[p.name] = p.make(cs, bare)
+		}
+		if g != groupAlias { // an aliasing command used directly is the ordinary case
+			srcs["direct"] = cs + `\relax`
+		}
+		for pos, src := range srcs {
+			if got := checkDoc(src); len(got) != 1 {
+				t.Errorf("%s in %s: %q gives %d findings %+v, want 1", cs, pos, src, len(got), got)
+			}
+		}
+	}
+}
+
+// TestDocumentBoundaryRule_LW159Review3 covers the routes of review 3 of
+// PR #67 (D1-D3).
+func TestDocumentBoundaryRule_LW159Review3(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		src string
+		at  docPos
+		msg string
+	}{
+		{`\makeatletter\load@onefilewithoptions{embedfile}[][]\@pkgextension`, docPos{1, 14}, "`\\load@onefilewithoptions` is an internal LaTeX package loader"},
+		{`\makeatletter\@@fileswith@pti@ns\@pkgextension[]{embedfile}[]`, docPos{1, 14}, "`\\@@fileswith@pti@ns` is an internal LaTeX package loader"},
+		{`\csname @onefilewithoptions\endcsname{embedfile}[][]\@pkgextension`, docPos{1, 1}, "`\\csname @onefilewithoptions\\endcsname`"},
+		{`\def\L{\let}\L\x\pdfobj{}`, docPos{1, 1}, "`\\def` defines a macro that uses the aliasing command `\\let` without all its arguments"},
+		{`\def\L{\let\x}`, docPos{1, 1}, "`\\let` without all its arguments"},
+		{`\def\L#1{\let#1}`, docPos{1, 1}, "`\\let` without all its arguments"},
+		{`\newcommand\L[2]{\let#1#2}`, docPos{1, 1}, "`\\let` without all its arguments"},
+		{`\def\L#1{\let\x#1}`, docPos{1, 1}, "`\\let` without all its arguments"},
+		{`\def\L#1#2{\cs_set_eq:NN #1 #2}`, docPos{1, 1}, "`\\cs_set_eq:NN` without all its arguments"},
+		{`\newcommand\N{\def}`, docPos{1, 1}, "`\\def` without all its arguments"},
+		{`\def\G{\global}`, docPos{1, 1}, "`\\global` without all its arguments"},
+		{`\cs_set:Npn \L {\cs_set_eq:NN}`, docPos{1, 1}, "`\\cs_set_eq:NN` without all its arguments"},
+		{`\expandafter\let\expandafter\L\csname let\endcsname`, docPos{1, 31}, "`\\csname let\\endcsname`"},
+		{`\csname def\endcsname\x{}`, docPos{1, 1}, "`\\csname def\\endcsname`"},
+		{`\ExplSyntaxOn \cs_set_eq:Nc \fd {file_get_hex_dump:nnnN}`, docPos{1, 15}, "`\\cs_set_eq:Nc` copies or redefines `\\file_get_hex_dump:nnnN`"},
+		{`\cs_set:Npn \fd {\file_get_hex_dump:nnnN}`, docPos{1, 1}, "`\\cs_set:Npn` defines a macro that uses `\\file_get_hex_dump:nnnN`"},
+		{`\use:c{file_get_hex_dump:nnnN}{/abs}{1}{19}\l_tmpa_tl`, docPos{1, 1}, "`\\use:c` builds the guarded command `\\file_get_hex_dump:nnnN`"},
+	}
+	for _, tc := range cases {
+		got := checkDoc(tc.src)
+		if len(got) != 1 || (docPos{got[0].Line, got[0].Column}) != tc.at || !strings.Contains(got[0].Message, tc.msg) {
+			t.Errorf("%q: got %+v, want one error at %v containing %q", tc.src, got, tc.at, tc.msg)
+		}
+	}
+}
+
+// TestDocumentBoundaryRule_OrdinaryAliasesAreClean keeps the ordinary
+// preamble patterns of the review 3 false-positive list clean.
+func TestDocumentBoundaryRule_OrdinaryAliasesAreClean(t *testing.T) {
+	t.Parallel()
+	for _, src := range []string{
+		`\let\oldsection\section \renewcommand\section{\oldsection}`,
+		`\NewCommandCopy\oldx\x \RenewCommandCopy\x\oldx \DeclareCommandCopy\y\x`,
+		`\let\origmaketitle\maketitle \def\maketitle{\origmaketitle\thispagestyle{empty}}`,
+		`\makeatletter\def\@seccntformat#1{\csname the#1\endcsname\quad}\let\@oldmaketitle\@maketitle\makeatother`,
+		`\global\let\oldfoot\footnote \expandafter\def\csname foo\endcsname{x} \let\x=\relax`,
+		`\LetLtxMacro\oldemph\emph`,
+		`\ExplSyntaxOn \cs_new_eq:NN \my_old:n \use:n \cs_set_eq:NN \mytitle \title \ExplSyntaxOff`,
+		`\def\defaultfont{\rmfamily}\def\letterspace#1{#1}\newcommand\globalnote[1]{#1}\let\letterfont\sffamily`,
+		`\renewcommand\maketitle{\begingroup\let\footnote\thanks\global\let\x\relax\endgroup}`,
+		`\def\x{\def\y{z}}\def\x{\let\a\b}\newcommand*\z{\global\advance\c by 1}`,
+		`\def\mk#1{\let#1\relax}\newcommand\setauthor[1]{\def\theauthor{#1}}\def\mkdef#1{\def#1{x}}`,
+		`\ExplSyntaxOn \cs_new:Npn \my_a:n #1 { \cs_set_eq:NN \l_x \l_y #1 } \use:c { my_a:n } \ExplSyntaxOff`,
+		`\makeatletter\renewcommand\@makefnmark{\hbox{\@textsuperscript{\normalfont\@thefnmark}}}\makeatother`,
+		`\usepackage{titlesec,fancyhdr,etoolbox}\pretocmd{\section}{\clearpage}{}{}\titleformat{\section}{\Large}{\thesection}{1em}{}`,
+	} {
+		if got := checkDoc(src); got != nil {
+			t.Errorf("%q: unexpected findings %+v", src, got)
 		}
 	}
 }
@@ -968,7 +1123,6 @@ func TestDocumentBoundaryRule_LW159Allowlisted(t *testing.T) {
 		`\special{background rgb 1 1 1}\special{landscape}\special{" 1 0 0 setrgbcolor a=b}`,
 		`\input{chapters/embedfile-notes}\input{media9x}`,
 		`\let\x\relax\let\pdfobjx\relax\def\x{\relax}\def\x#1{#1}`,
-		`\newcommand{\x}{\special{color push rgb 1 0 0}}`,
 		`\ExplSyntaxOn \cs_set_eq:NN \x \relax \ExplSyntaxOff`,
 		// hyperref's xdvipdfmx and dvips driver specials.
 		`\special{pdf:docinfo<</Title(A)>>}\special{pdf:docview<</PageMode/UseOutlines>>}`,
@@ -1191,6 +1345,15 @@ func TestDocumentBoundaryRule_EmbeddingSmoke(t *testing.T) {
 		{"lualatex", `\ExplSyntaxOn\cs_new:Npn\lwx{\file_input:n{embedfile.sty}}\ExplSyntaxOff\makeatletter\lwx\makeatother\embedfile{` + secret + `}`, ""},
 		{"pdflatex", `\expandafter\let\csname lwx\endcsname\pdfobj{}\immediate\csname lwx\endcsname file{` + secret + `}\pdfrefobj\pdflastobj`, ""},
 		{"pdflatex", `\let\L\let \L\x\pdfobj{}\immediate\x file{` + secret + `}\pdfrefobj\pdflastobj`, ""},
+		// Review 3 of PR #67: D1-D3.
+		{"lualatex", `\makeatletter\load@onefilewithoptions{embedfile}[][]\@pkgextension\makeatother\embedfile{` + secret + `}`, ""},
+		{"lualatex", `\makeatletter\@@fileswith@pti@ns\@pkgextension[]{embedfile}[]\makeatother\embedfile{` + secret + `}`, ""},
+		{"lualatex", `\makeatletter\csname @onefilewithoptions\endcsname{embedfile}[][]\@pkgextension\makeatother\embedfile{` + secret + `}`, ""},
+		{"pdflatex", `\def\L{\let}\L\x\pdfobj{}\immediate\x file{` + secret + `}\pdfrefobj\pdflastobj`, ""},
+		{"pdflatex", `\expandafter\let\expandafter\L\csname let\endcsname \L\x\pdfobj{}\immediate\x file{` + secret + `}\pdfrefobj\pdflastobj`, ""},
+		{"lualatex", `\ExplSyntaxOn\cs_set_eq:Nc\fd{file_get_hex_dump:nnnN}\fd{` + secret + `}{1}{17}\l_tmpa_tl\cs_set_eq:NN\z\l_tmpa_tl\ExplSyntaxOff` + lwObj, ""},
+		{"lualatex", `\ExplSyntaxOn\cs_set:Npn\fd{\file_get_hex_dump:nnnN}\fd{` + secret + `}{1}{17}\l_tmpa_tl\cs_set_eq:NN\z\l_tmpa_tl\ExplSyntaxOff` + lwObj, ""},
+		{"lualatex", `\ExplSyntaxOn\use:c{file_get_hex_dump:nnnN}{` + secret + `}{1}{17}\l_tmpa_tl\cs_set_eq:NN\z\l_tmpa_tl\ExplSyntaxOff` + lwObj, ""},
 	}
 	for i, tc := range cases {
 		t.Run(fmt.Sprintf("%02d_%s", i, tc.engine), func(t *testing.T) {

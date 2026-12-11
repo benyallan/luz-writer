@@ -87,9 +87,16 @@ import (
 //     `\file_timestamp` and their variants); LaTeX's internal package
 //     loaders (`\@onefilewithoptions`, `\@fileswithoptions`, ...); expl3
 //     `\file_input:n` and its variants unless given a literal braced
-//     filename that loads none of embedPackages; and an alias of an
-//     aliasing command (`\let\L\let`), where a `\csname...\endcsname`
-//     target counts as one argument.
+//     filename that loads none of embedPackages;
+//   - a dangerous name (groupOf: an embedding or file-read command, a
+//     LaTeX package loader such as `\load@onefilewithoptions`, or an
+//     aliasing command such as `\let`, `\def`, `\global` or
+//     `\cs_set_eq:NN`) in any position: a package loader used directly;
+//     a literal `\csname...\endcsname` or expl3 `c` argument naming one;
+//     an argument of an alias command naming one, in N or braced form; a
+//     definition body (`\def`, `\newcommand`, `\cs_set:Npn`, ...) naming
+//     an embedding command or a loader, or an aliasing command without all
+//     its arguments (`\def\L{\let}`, `\def\L#1#2{\let#1#2}`).
 //
 // `\immediate` before `\write`, `\openin` or `\openout` is part of the
 // construct, so `\immediate\write18` is one error, reported at
@@ -168,8 +175,11 @@ type docAnalysis struct {
 	// aliased marks embedding commands already reported as the source of
 	// an alias (`\let\x\pdfobj`), so they are not reported twice.
 	aliased []bool
-	found   []docFinding
-	seen    map[docFinding]bool
+	// match[i] is the index of the `}` that closes the `{` at unit i, or
+	// -1 when it is unclosed; computed once so that skipGroup is O(1).
+	match []int
+	found []docFinding
+	seen  map[docFinding]bool
 }
 
 func newDocAnalysis(src string) *docAnalysis {
@@ -177,6 +187,20 @@ func newDocAnalysis(src string) *docAnalysis {
 	n := len(a.us)
 	a.covered = make([]bool, n)
 	a.aliased = make([]bool, n)
+	a.match = make([]int, n)
+	var open []int
+	for i, u := range a.us {
+		a.match[i] = -1
+		switch u.kind {
+		case uBegin:
+			open = append(open, i)
+		case uEnd:
+			if len(open) > 0 {
+				a.match[open[len(open)-1]] = i
+				open = open[:len(open)-1]
+			}
+		}
+	}
 	a.nextLine = make([]int, n+1)
 	a.nextLine[n] = n
 	for i := n - 1; i >= 0; i-- {
@@ -364,7 +388,8 @@ var guardedNames = map[string]bool{
 func isGuardedName(name string) bool {
 	_, forbidden := forbiddenCommands[`\`+name]
 	_, reads := fileReadCommands[`\`+name]
-	return forbidden || reads || guardedNames[name] || isWriteName(name) || isLuaName(name) || isExpl3Forbidden(name)
+	return forbidden || reads || guardedNames[name] || isWriteName(name) || isLuaName(name) ||
+		isExpl3Forbidden(name) || groupOf(`\`+name) != groupNone
 }
 
 // isWriteName reports whether name is "write" followed only by characters
@@ -402,18 +427,26 @@ func (a *docAnalysis) check() {
 			a.report(a.us[i], f[0], f[1])
 		}
 		expl, isExpl := a.expl3Name(i)
-		if at := a.atName(i); at != name && fileReadCommands[at] == "-" {
-			a.reportAt(i, "`"+at+"` reads a file outside the TeX input checks", suggestEmbed)
+		names, _ := a.readings(i)
+		for _, at := range names {
+			if at != name && fileReadCommands[at] == "-" {
+				a.reportAt(i, "`"+at+"` reads a file outside the TeX input checks", suggestEmbed)
+				break
+			}
 		}
-		if loaderCommands[name] {
-			a.report(a.us[i], "`"+name+"` is an internal LaTeX package loader: it loads packages without the `\\usepackage` checks", suggestPackage)
+		if loader, g := dangerousIn(names); g == groupLoader {
+			a.report(a.us[i], "`"+loader+"` is an internal LaTeX package loader: it loads packages without the `\\usepackage` checks", suggestPackage)
 		}
-		if args, ok := aliasCommands[name]; ok {
-			a.checkAlias(i, next, name, args)
-		} else if isAliasExpl3(expl) {
-			a.checkAlias(i, a.explNext(i, expl), `\`+expl, 2)
-		} else if isExplInput(expl) {
+		explSpec, isExplAlias := explAliasSpec(expl)
+		switch spec, ok := aliasCommands[name]; {
+		case ok:
+			a.checkAlias(i, next, name, spec)
+		case isExplAlias:
+			a.checkAlias(i, a.explNext(i, expl), `\`+expl, explSpec)
+		case isExplInput(expl):
 			a.checkExplInput(i, a.explNext(i, expl), expl)
+		case strings.Contains(expl, ":"):
+			a.checkExplCArgs(i, a.explNext(i, expl), expl)
 		}
 		switch {
 		case isLuaName(name):
@@ -889,16 +922,9 @@ const groupLimit = 4096
 // skipGroup returns the index after the balanced group whose `{` is unit
 // i, and whether it closed within groupLimit.
 func (a *docAnalysis) skipGroup(i int) (int, bool) {
-	depth := 0
-	for k := i; k < len(a.us) && k-i < groupLimit; k++ {
-		switch a.us[k].kind {
-		case uBegin:
-			depth++
-		case uEnd:
-			depth--
-			if depth == 0 {
-				return k + 1, true
-			}
+	if i < len(a.match) && a.us[i].kind == uBegin {
+		if m := a.match[i]; m >= 0 && m-i < groupLimit {
+			return m + 1, true
 		}
 	}
 	return i, false
@@ -1307,100 +1333,272 @@ func (a *docAnalysis) checkEmbedInput(i, next, end int, cmd string) {
 	}
 }
 
-// embedNames are the commands that embed or read files in the PDF; an
-// alias of one (`\let\x\pdfobj`) is an error, because the checks above
-// follow only the literal name.
+// Dangerous names (LW-159, review 3 of PR #67). One set, in three groups,
+// is checked at every position where a control-sequence name can appear:
+// the command itself, a literal `\csname...\endcsname` (and an expl3 `c`
+// argument), each argument of an alias command (`\let`, `\cs_set_eq:Nc`,
+// `\NewCommandCopy`, ...) in its N or braced form, and the body of a
+// definition (`\def`, `\newcommand`, `\cs_set:Npn`, ...). Names are
+// normalised once: `^^` is decoded by docUnits, and readings joins the
+// `@`, `_` and `:` that LexRaw splits off (`\pdf@filedump`,
+// `\cs_set_eq:NN`).
+
+// nameGroup classifies a dangerous control-sequence name.
+type nameGroup uint8
+
+const (
+	groupNone   nameGroup = iota
+	groupEmbed            // embeds or reads files in the PDF
+	groupLoader           // an internal LaTeX package loader
+	groupAlias            // copies or defines control sequences
+)
+
+// embedNames are the primitives that embed or read files in the PDF; the
+// file-read primitives (fileReadCommands) and the expl3 embedding and
+// file-read functions belong to the same group.
 var embedNames = map[string]bool{
 	`\pdfobj`: true, `\pdfextension`: true, `\pdfximage`: true, `\saveimageresource`: true,
 	`\XeTeXpicfile`: true, `\XeTeXpdffile`: true, `\special`: true,
 }
 
-func isEmbedName(name string) bool {
-	_, reads := fileReadCommands[name]
-	return embedNames[name] || reads
+// expl3EmbedPrefixes are expl3 functions, by name prefix without leading
+// `_`, that embed a file in the PDF.
+var expl3EmbedPrefixes = []string{"pdf_object_write", "pdffile_embed_file"}
+
+// aliasSpec describes an alias command: how many arguments after it may
+// name a control sequence, and whether a definition body follows them.
+type aliasSpec struct {
+	args int
+	def  bool
 }
 
-// aliasCommands copy or define a control sequence; the value is how many
-// arguments after the command may name an embedding command: the target
-// and the source of `\let` (an optional `=` between them is skipped),
-// the two tokens after the target of `\futurelet`, and only the target
-// of `\def` and its variants, whose body (after the parameter text) is
-// then scanned too: a definition that names an embedding command is an
-// error even when the use inside is complete (coordinator ruling on
-// review B5 of PR #67).
-var aliasCommands = map[string]int{
-	`\let`: 2, `\futurelet`: 3, `\LetLtxMacro`: 2, `\NewCommandCopy`: 2, `\RenewCommandCopy`: 2,
-	`\DeclareCommandCopy`: 2, `\def`: 1, `\edef`: 1, `\gdef`: 1, `\xdef`: 1,
+// aliasCommands copy or define control sequences: the target and source
+// of `\let` (an optional `=` between them is skipped), the two tokens
+// after the target of `\futurelet`, and the target of the definition
+// commands, whose body (after the parameter text) is checked too.
+var aliasCommands = map[string]aliasSpec{
+	`\let`: {2, false}, `\futurelet`: {3, false}, `\LetLtxMacro`: {2, false},
+	`\NewCommandCopy`: {2, false}, `\RenewCommandCopy`: {2, false}, `\DeclareCommandCopy`: {2, false},
+	`\def`: {1, true}, `\edef`: {1, true}, `\gdef`: {1, true}, `\xdef`: {1, true},
+	`\newcommand`: {1, true}, `\renewcommand`: {1, true}, `\providecommand`: {1, true},
+	`\DeclareRobustCommand`: {1, true},
 }
 
-// isAliasExpl3 reports whether name (an expl3 name without backslash) is
-// one of the expl3 copy functions, such as `cs_set_eq:NN` or
-// `cs_new_eq:Nc`.
-func isAliasExpl3(name string) bool {
-	name = strings.TrimLeft(name, "_")
-	for _, p := range []string{"cs_new_eq:", "cs_set_eq:", "cs_gset_eq:", "cs_new_protected_eq:"} {
+// explAliasSpec returns the aliasSpec of an expl3 copy function
+// (`\cs_set_eq:NN`, `\cs_new_eq:Nc`, ...) or definition function
+// (`\cs_set:Npn`, `\cs_gset_protected:cpx`, ...).
+func explAliasSpec(expl string) (aliasSpec, bool) {
+	name := strings.TrimLeft(expl, "_")
+	for _, p := range []string{"cs_new_eq:", "cs_set_eq:", "cs_gset_eq:"} {
 		if strings.HasPrefix(name, p) {
+			return aliasSpec{2, false}, true
+		}
+	}
+	base, sig, ok := strings.Cut(name, ":")
+	if !ok || len(sig) < 2 || sig[1] != 'p' || (sig[0] != 'N' && sig[0] != 'c') {
+		return aliasSpec{}, false
+	}
+	base = strings.TrimSuffix(strings.TrimSuffix(base, "_nopar"), "_protected")
+	if base == "cs_new" || base == "cs_set" || base == "cs_gset" {
+		return aliasSpec{1, true}, true
+	}
+	return aliasSpec{}, false
+}
+
+// isLoaderName reports whether name is one of LaTeX's internal package
+// loaders, which `\usepackage` calls after its own checks:
+// `\@onefilewithoptions`, its kernel implementation
+// `\load@onefilewithoptions`, `\@fileswithoptions`, `\@fileswith@ptions`,
+// `\@fileswith@pti@ns`, `\@@fileswith@pti@ns`, `\@loadwithoptions` and
+// the other `@` names of that family.
+func isLoaderName(name string) bool {
+	return strings.Contains(name, "@") && (strings.Contains(name, "withoptions") ||
+		strings.Contains(name, "with@ptions") || strings.Contains(name, "with@pti@ns"))
+}
+
+// groupOf classifies name, a control-sequence name with its backslash.
+func groupOf(name string) nameGroup {
+	bare := strings.TrimPrefix(name, `\`)
+	_, reads := fileReadCommands[name]
+	switch {
+	case embedNames[name] || reads || isExpl3FileRead(strings.TrimLeft(bare, "_")) || hasAnyPrefix(strings.TrimLeft(bare, "_"), expl3EmbedPrefixes):
+		return groupEmbed
+	case isLoaderName(name):
+		return groupLoader
+	}
+	if _, ok := aliasCommands[name]; ok || name == `\global` {
+		return groupAlias
+	}
+	if _, ok := explAliasSpec(bare); ok {
+		return groupAlias
+	}
+	return groupNone
+}
+
+func hasAnyPrefix(s string, prefixes []string) bool {
+	for _, p := range prefixes {
+		if strings.HasPrefix(s, p) {
 			return true
 		}
 	}
 	return false
 }
 
-// checkAlias reads up to n arguments from unit next (a control sequence,
-// a braced group or one character; spaces and `=` are skipped) and
-// reports cmd when one of them is, or a braced one holds only, an
-// embedding command name (as `{pdfobj}` for an expl3 `c` argument).
-func (a *docAnalysis) checkAlias(i, next int, cmd string, n int) {
-	j := next
-	for range n {
-		for j < len(a.us) && (isSpaceUnit(a.us[j]) || isChar(a.us[j], '=')) {
-			j++
-		}
-		if j >= len(a.us) {
-			return
-		}
-		switch u := a.us[j]; u.kind {
-		case uCmd:
-			names, nxt := a.argNames(j)
-			if a.aliasArg(i, j, cmd, names) {
-				return
-			}
-			j = nxt
-		case uBegin:
-			end, ok := a.skipGroup(j)
-			if !ok {
-				return
-			}
-			var b strings.Builder
-			for k := j + 1; k < end-1; k++ {
-				switch v := a.us[k]; {
-				case v.kind == uCmd:
-					if names, _ := a.argNames(k); a.aliasArg(i, k, cmd, names) {
-						return
-					}
-				case v.kind == uChar && !isSpaceUnit(v):
-					b.WriteRune(v.r)
-				}
-			}
-			if a.aliasArg(i, -1, cmd, []string{`\` + b.String()}) {
-				return
-			}
-			j = end
-		default:
-			j++
+// dangerousIn returns the first of names that is dangerous, and its group.
+func dangerousIn(names []string) (string, nameGroup) {
+	for _, n := range names {
+		if g := groupOf(n); g != groupNone {
+			return n, g
 		}
 	}
-	if n == 1 {
+	return "", groupNone
+}
+
+// readings returns the names the control sequence at unit j can have, and
+// the index after the longest: as lexed, joined with the letters and `@`
+// after it (as under `\makeatletter`), and joined with the expl3 letters
+// after it (as under `\ExplSyntaxOn`). A `\csname...\endcsname` has no
+// reading of its own (checkCsname checks the name it builds).
+func (a *docAnalysis) readings(j int) ([]string, int) {
+	u := a.us[j]
+	if u.cmd == `\csname` || u.cmd == `\begincsname` {
+		for k := j + 1; k < len(a.us) && k-j < csnameLimit; k++ {
+			if a.us[k].kind == uCmd && a.us[k].cmd == `\endcsname` {
+				return nil, k + 1
+			}
+		}
+		return nil, j + 1
+	}
+	name, next := a.commandName(j)
+	at, atEnd := a.letterRun(j, func(r rune) bool { return isASCIILetter(r) || r == '@' })
+	ex, exEnd := a.letterRun(j, isExpl3Letter)
+	return []string{name, at, ex}, max(next, atEnd, exEnd)
+}
+
+// argCand is one control sequence of an argument, with its readings.
+type argCand struct {
+	at    int
+	names []string
+}
+
+// readArg reads one argument at unit j (after spaces): a control sequence,
+// a `\csname...\endcsname`, a braced group or one character. It returns
+// the control sequences it holds, with their readings (a group adds the
+// name its literal text spells, as in an expl3 `c` argument, at -1), the
+// index after it, and false when an `}` ends the enclosing group first.
+func (a *docAnalysis) readArg(j int) ([]argCand, int, bool) {
+	switch u := a.us[j]; u.kind {
+	case uCmd:
+		names, next := a.readings(j)
+		return []argCand{{j, names}}, next, true
+	case uBegin:
+		end, ok := a.skipGroup(j)
+		if !ok {
+			return nil, j + 1, false
+		}
+		var cands []argCand
+		var b strings.Builder
+		for k := j + 1; k < end-1; k++ {
+			switch v := a.us[k]; {
+			case v.kind == uCmd:
+				names, _ := a.readings(k)
+				cands = append(cands, argCand{k, names})
+			case v.kind == uChar && !isSpaceUnit(v):
+				b.WriteRune(v.r)
+			}
+		}
+		if b.Len() > 0 {
+			cands = append(cands, argCand{-1, []string{`\` + b.String()}})
+		}
+		return cands, end, true
+	case uEnd:
+		return nil, j, false
+	}
+	if isChar(a.us[j], '#') && j+1 < len(a.us) {
+		return nil, j + 2, true // a macro parameter `#1` is one token
+	}
+	return nil, j + 1, true
+}
+
+// isParamArg reports whether the argument at unit j is a macro parameter
+// (`#1`), which the call site fills in.
+func (a *docAnalysis) isParamArg(j int) bool {
+	return j+1 < len(a.us) && isChar(a.us[j], '#') && a.us[j+1].kind == uChar && '1' <= a.us[j+1].r && a.us[j+1].r <= '9'
+}
+
+// skipArgSep skips spaces, `=` (`\let\x=\y`) and `*` (`\newcommand*`).
+func (a *docAnalysis) skipArgSep(j int) int {
+	for j < len(a.us) && (isSpaceUnit(a.us[j]) || isChar(a.us[j], '=') || isChar(a.us[j], '*')) {
+		j++
+	}
+	return j
+}
+
+// specOf returns the aliasSpec of the alias command named by one of names.
+func specOf(names []string) (aliasSpec, bool) {
+	for _, n := range names {
+		if s, ok := aliasCommands[n]; ok {
+			return s, true
+		}
+		if s, ok := explAliasSpec(strings.TrimPrefix(n, `\`)); ok {
+			return s, true
+		}
+	}
+	return aliasSpec{}, false
+}
+
+// checkAlias reads the arguments of the alias command cmd at unit i, from
+// unit next, and reports cmd when one of them names a dangerous control
+// sequence; for a definition it then checks the body.
+func (a *docAnalysis) checkAlias(i, next int, cmd string, spec aliasSpec) {
+	j := next
+	for range spec.args {
+		if j = a.skipArgSep(j); j >= len(a.us) {
+			return
+		}
+		cands, nxt, ok := a.readArg(j)
+		for _, c := range cands {
+			if name, g := dangerousIn(c.names); g != groupNone {
+				a.aliasHit(i, c.at, cmd, name, g)
+				return
+			}
+		}
+		if !ok {
+			return
+		}
+		j = nxt
+	}
+	if spec.def {
 		a.checkDefBody(i, j, cmd)
 	}
 }
 
-// defParamLimit bounds the parameter text read before a `\def` body.
+func (a *docAnalysis) aliasHit(i, src int, cmd, name string, g nameGroup) {
+	if src >= 0 {
+		a.aliased[src] = true
+	}
+	var msg string
+	switch g {
+	case groupEmbed:
+		msg = "`" + cmd + "` copies or redefines `" + name + "`, which embeds or reads files in the PDF: the checks follow only the literal name"
+	case groupLoader:
+		msg = "`" + cmd + "` copies or redefines the package loader `" + name + "`: the checks follow only the literal name"
+	default:
+		msg = "`" + cmd + "` copies or redefines the aliasing command `" + name + "`: the alias checks follow only the literal name"
+	}
+	a.report(a.us[i], msg, suggestEmbed)
+}
+
+// defParamLimit bounds the parameter text read before a definition body.
 const defParamLimit = 64
 
-// checkDefBody reports a `\def` (or `\edef`, `\gdef`, `\xdef`) whose
-// body, the group after the parameter text that starts at unit j, names
-// an embedding command.
+// checkDefBody checks the body of the definition cmd at unit i: the group
+// after the parameter text that starts at unit j. A dangerous name in it
+// is an error: an embedding command or a package loader always (the
+// coordinator ruling on review B5), and an aliasing command when its
+// arguments run past the end of the body (`\def\L{\let}`), so that the
+// macro is an alias of it; a complete `\let\a\b` inside a body is the
+// ordinary pattern, checked like any other `\let`.
 func (a *docAnalysis) checkDefBody(i, j int, cmd string) {
 	for k := 0; j < len(a.us) && a.us[j].kind != uBegin; j, k = j+1, k+1 {
 		if k >= defParamLimit || a.us[j].kind == uEnd {
@@ -1415,64 +1613,106 @@ func (a *docAnalysis) checkDefBody(i, j int, cmd string) {
 		return
 	}
 	for k := j + 1; k < end-1; k++ {
-		if u := a.us[k]; u.kind == uCmd && isEmbedName(u.cmd) {
-			a.aliased[k] = true
-			a.report(a.us[i], "`"+cmd+"` defines a macro that uses `"+u.cmd+"`, which embeds or reads files in the PDF: the checks follow only the literal use", suggestEmbed)
+		if a.us[k].kind != uCmd || a.aliased[k] {
+			continue
 		}
-	}
-}
-
-// aliasArg reports cmd at unit i when one of names, the readings of the
-// argument at unit src (-1 for a braced name), is an embedding command or
-// an aliasing command itself (`\let\L\let`: a literal alias of an
-// aliasing command hides every later alias). It marks src so the command
-// there is not checked a second time.
-func (a *docAnalysis) aliasArg(i, src int, cmd string, names []string) bool {
-	for _, name := range names {
+		names, next := a.readings(k)
+		name, g := dangerousIn(names)
 		var msg string
 		switch {
-		case isEmbedName(name):
-			msg = "`" + cmd + "` copies or redefines `" + name + "`, which embeds or reads files in the PDF: the checks follow only the literal name"
-		case isAliasName(name):
-			msg = "`" + cmd + "` copies or redefines the aliasing command `" + name + "`: the alias checks follow only the literal name"
+		case g == groupEmbed:
+			msg = "`" + cmd + "` defines a macro that uses `" + name + "`, which embeds or reads files in the PDF: the checks follow only the literal use"
+		case g == groupLoader:
+			msg = "`" + cmd + "` defines a macro that uses the package loader `" + name + "`"
+		case g == groupAlias && !a.argsComplete(names, next, end-1):
+			msg = "`" + cmd + "` defines a macro that uses the aliasing command `" + name + "` without all its arguments, so the macro is an alias of it"
 		default:
 			continue
 		}
-		if src >= 0 {
-			a.aliased[src] = true
-		}
+		a.aliased[k] = true
 		a.report(a.us[i], msg, suggestEmbed)
+	}
+}
+
+// argsComplete reports whether the aliasing command with the given
+// readings, whose arguments start at unit next, gets all of them (and its
+// body, for a definition) before unit limit. `\global` needs a command
+// after it. A macro parameter as the source of a copy (`\let#1#2`) counts
+// as missing: the call site supplies it (`\L\x\pdfobj`), where no check
+// sees it as an alias.
+func (a *docAnalysis) argsComplete(names []string, next, limit int) bool {
+	spec, ok := specOf(names)
+	if !ok { // \global
+		j := a.skipArgSep(next)
+		return j < limit && a.us[j].kind == uCmd
+	}
+	j := next
+	for n := range spec.args {
+		if j = a.skipArgSep(j); j >= limit {
+			return false
+		}
+		if n > 0 && !spec.def && a.isParamArg(j) {
+			return false
+		}
+		_, nxt, ok := a.readArg(j)
+		if !ok || nxt > limit {
+			return false
+		}
+		j = nxt
+	}
+	if !spec.def {
 		return true
 	}
-	return false
+	for k := 0; j < limit && a.us[j].kind != uBegin; j, k = j+1, k+1 {
+		if k >= defParamLimit {
+			return false
+		}
+	}
+	if j >= limit {
+		return false
+	}
+	end, ok := a.skipGroup(j)
+	return ok && end <= limit
 }
 
-// isAliasName reports whether name copies or defines control sequences:
-// one of aliasCommands, `\global` (their prefix) or an expl3 copy function.
-func isAliasName(name string) bool {
-	_, ok := aliasCommands[name]
-	return ok || name == `\global` || isAliasExpl3(strings.TrimPrefix(name, `\`))
-}
-
-// argNames returns the readings of the control sequence at unit j taken as
-// one argument, and the index after it: its name as lexed, with the
-// letters and `@` that follow (as under `\makeatletter`), and with the
-// expl3 letters that follow (as under `\ExplSyntaxOn`); the longer
-// reading sets the index. `\csname...\endcsname` is one argument with no
-// name of its own (checkCsname checks the name it builds).
-func (a *docAnalysis) argNames(j int) ([]string, int) {
-	u := a.us[j]
-	if u.cmd == `\csname` || u.cmd == `\begincsname` {
-		for k := j + 1; k < len(a.us) && k-j < csnameLimit; k++ {
-			if a.us[k].kind == uCmd && a.us[k].cmd == `\endcsname` {
-				return nil, k + 1
+// checkExplCArgs reads the arguments of an expl3 function by its
+// signature and reports a `c` argument whose literal text names a guarded
+// or dangerous control sequence, as a literal `\csname` does
+// (`\use:c{pdfobj}`, `\exp_args:Nc\x{file_get_hex_dump:nnnN}`).
+func (a *docAnalysis) checkExplCArgs(i, next int, expl string) {
+	_, sig, _ := strings.Cut(expl, ":")
+	j := next
+	for _, s := range sig {
+		if !strings.ContainsRune("NncVvoxefTF", s) {
+			return // p, w, D: the rest is not a sequence of arguments
+		}
+		if j = a.skipSpace(j); j >= len(a.us) {
+			return
+		}
+		if s == 'c' && a.us[j].kind == uBegin {
+			if end, ok := a.skipGroup(j); ok {
+				var b strings.Builder
+				literal := true
+				for k := j + 1; k < end-1; k++ {
+					switch v := a.us[k]; {
+					case v.kind == uChar && !isSpaceUnit(v):
+						b.WriteRune(v.r)
+					case v.kind != uChar:
+						literal = false
+					}
+				}
+				if name := b.String(); literal && isGuardedName(name) {
+					a.report(a.us[i], "`\\"+expl+"` builds the guarded command `\\"+name+"` from a literal name", suggestEmbed)
+					return
+				}
 			}
 		}
-		return nil, j + 1
+		_, nxt, ok := a.readArg(j)
+		if !ok {
+			return
+		}
+		j = nxt
 	}
-	at, atEnd := a.letterRun(j, func(r rune) bool { return isASCIILetter(r) || r == '@' })
-	ex, exEnd := a.letterRun(j, isExpl3Letter)
-	return []string{u.cmd, at, ex}, max(atEnd, exEnd)
 }
 
 // letterRun returns the control word at unit j joined with the characters
@@ -1492,24 +1732,9 @@ func (a *docAnalysis) letterRun(j int, ok func(rune) bool) (string, int) {
 	return b.String(), k
 }
 
-// atName returns the command at unit i joined with the letters and `@`
-// after it, as under `\makeatletter`: LexRaw ends `\pdf@filedump` at `@`.
-func (a *docAnalysis) atName(i int) string {
-	name, _ := a.letterRun(i, func(r rune) bool { return isASCIILetter(r) || r == '@' })
-	return name
-}
-
 // explNext returns the index after the expl3 name expl read at unit i.
 func (a *docAnalysis) explNext(i int, expl string) int {
 	return i + 1 + utf8.RuneCountInString(expl) - utf8.RuneCountInString(a.us[i].cmd[1:])
-}
-
-// loaderCommands are LaTeX's internal package loaders, which
-// `\usepackage` calls after its own checks: a preamble that calls them
-// directly loads any package (`\@onefilewithoptions{embedfile}...`).
-var loaderCommands = map[string]bool{
-	`\@onefilewithoptions`: true, `\@fileswithoptions`: true, `\@fileswith@ptions`: true,
-	`\@fileswith@pti@ns`: true, `\@loadwithoptions`: true,
 }
 
 // isExplInput reports whether expl (an expl3 name) inputs a file:
