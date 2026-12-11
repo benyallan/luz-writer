@@ -6,7 +6,13 @@
 // an optional PNG predictor), the /Prev chain of incremental updates, hybrid /XRefStm files,
 // and objects stored in object streams. Encrypted files and anything else are rejected with
 // an error. Input size, nesting depth, object counts, decompressed bytes and total bytes read
-// are all bounded, so a crafted file ends in an error, never in a hang or a panic.
+// are all bounded, so a crafted file ends in an error, never in a hang or a panic. Every byte
+// the parser keeps beyond a single object (xref entries, stream data, cached object streams,
+// the page tree path) is charged to one memory budget, so memory stays bounded too.
+//
+// Two quirks of non-TeX writers are accepted: free xref entries with generation 65536
+// (written by mutool clean), and hybrid files whose /XRefStm entries replace entries that the
+// classic table of the same section marks free.
 //
 // The page count is the number of leaf /Page objects reached by walking the page tree from
 // /Root /Pages. Every /Pages node's /Count must match the leaves below it, a node may appear
@@ -57,6 +63,17 @@ const (
 	maxResolves    = 1 << 22 // indirect object resolutions
 	maxObjStms     = 1 << 14 // distinct object streams decoded
 	maxObjStmN     = 1 << 20 // objects declared in one object stream
+	maxObjectVals  = 1 << 18 // array elements and dictionary entries in one parsed object
+
+	// maxMemory is the budget for the bytes the parser retains: xref entries, raw and decoded
+	// stream data, cached object streams and the page tree being walked. A TeX book uses a
+	// few MiB of it; a crafted file that needs more fails with ErrUnsupportedPDF.
+	maxMemory = 64 << 20
+	// Estimated retained bytes per item, measured on Go 1.26 maps and slices.
+	xrefEntryCost = 64 // one entry of the xref map
+	objStmIdxCost = 16 // one (number, offset) pair of an object stream header
+	treeNodeCost  = 48 // one entry of the page tree walker's visited set
+	kidCost       = 16 // one /Kids reference on the path being walked
 )
 
 // CountPages returns the number of pages of the PDF file at path.
@@ -127,16 +144,17 @@ type stream struct {
 // Document and cross-reference table
 
 type xrefEntry struct {
-	kind   byte  // 0 free, 1 in file, 2 in object stream
 	offset int64 // kind 1: byte offset; kind 2: object stream number
-	index  int   // kind 2: index inside the object stream; kind 1: generation
+	index  int32 // kind 2: index inside the object stream; kind 1: generation
+	kind   uint8 // 0 free, 1 in file, 2 in object stream
+	sec    uint8 // position of the section in the /Prev chain (0 is the newest)
 }
 
 type objStm struct {
 	data  []byte
 	first int
-	nums  []int
-	offs  []int
+	nums  []int32
+	offs  []int32
 }
 
 type doc struct {
@@ -144,6 +162,9 @@ type doc struct {
 	size     int64
 	read     int64 // bytes read so far (budget maxReadBudget)
 	inflated int64 // bytes decompressed so far (budget maxInflated)
+	mem      int64 // retained bytes (budget maxMemory)
+	sec      uint8 // section of the /Prev chain being loaded
+	hybrid   bool  // loading the /XRefStm stream of a hybrid section
 	resolves int
 	xref     map[int]xrefEntry
 	entries  int
@@ -151,6 +172,18 @@ type doc struct {
 	objstms  map[int]*objStm
 	resolve1 map[int]bool // object numbers being resolved (guards /Length loops)
 }
+
+// charge adds n retained bytes to the memory budget, failing when the budget is exhausted.
+func (d *doc) charge(n int64) error {
+	if n < 0 || n > maxMemory-d.mem {
+		return malformed("memory budget of %d bytes exceeded", maxMemory)
+	}
+	d.mem += n
+	return nil
+}
+
+// release returns n bytes charged earlier to the memory budget.
+func (d *doc) release(n int64) { d.mem -= n }
 
 func (d *doc) readAt(off int64, n int) ([]byte, error) {
 	if off < 0 || off > d.size {
@@ -219,6 +252,7 @@ func (d *doc) loadXref() error {
 			return malformed("xref /Prev chain loops at offset %d", off)
 		}
 		seen[off] = true
+		d.sec = uint8(n)
 		trailer, err := d.loadSection(off, true)
 		if err != nil {
 			return err
@@ -262,7 +296,10 @@ func (d *doc) loadSection(off int64, allowHybrid bool) (dict, error) {
 			if !ok {
 				return nil, malformed("/XRefStm is not an integer")
 			}
-			if _, err := d.loadSection(xo, false); err != nil {
+			d.hybrid = true
+			_, err := d.loadSection(xo, false)
+			d.hybrid = false
+			if err != nil {
 				return nil, err
 			}
 		}
@@ -276,7 +313,18 @@ func (d *doc) addEntry(num int, e xrefEntry) error {
 	if d.entries > maxXrefEntries {
 		return malformed("more than %d xref entries", maxXrefEntries)
 	}
-	if _, ok := d.xref[num]; !ok { // newer sections are read first and win
+	e.sec = d.sec
+	old, ok := d.xref[num]
+	if !ok {
+		if err := d.charge(xrefEntryCost); err != nil {
+			return err
+		}
+		d.xref[num] = e
+		return nil
+	}
+	// Newer sections are read first and win. In a hybrid section the /XRefStm stream is read
+	// after the classic table and fills in the entries that the table marks free.
+	if d.hybrid && old.sec == d.sec && old.kind == 0 {
 		d.xref[num] = e
 	}
 	return nil
@@ -327,14 +375,18 @@ func (d *doc) loadTable(off int64) (dict, error) {
 				}
 				eo, ok1 := o.(int64)
 				eg, ok2 := g.(int64)
-				if !ok1 || !ok2 || eo < 0 || eg < 0 || eg > 65535 {
+				if !ok1 || !ok2 || eo < 0 || eg < 0 {
 					return malformed("bad xref entry")
 				}
 				var e xrefEntry
 				switch t {
 				case keyword("n"):
-					e = xrefEntry{kind: 1, offset: eo, index: int(eg)}
+					if eg > 65535 {
+						return malformed("bad xref entry")
+					}
+					e = xrefEntry{kind: 1, offset: eo, index: int32(eg)}
 				case keyword("f"):
+					// The generation of a free entry is never used; mutool clean writes 65536.
 					e = xrefEntry{kind: 0}
 				default:
 					return malformed("bad xref entry type")
@@ -361,6 +413,7 @@ func (d *doc) loadXrefStream(off int64) (dict, error) {
 	if err != nil {
 		return nil, err
 	}
+	defer d.release(int64(cap(data)))
 	wArr, ok := s.dict["W"].([]any)
 	if !ok || len(wArr) != 3 {
 		return nil, malformed("xref stream /W must have 3 entries")
@@ -421,12 +474,12 @@ func (d *doc) loadXrefStream(off int64) (dict, error) {
 			case 0:
 				e = xrefEntry{kind: 0}
 			case 1:
-				e = xrefEntry{kind: 1, offset: f[1], index: int(f[2] & 0xffff)}
+				e = xrefEntry{kind: 1, offset: f[1], index: int32(f[2] & 0xffff)}
 			case 2:
 				if f[1] > maxXrefEntries || f[2] > maxObjStmN {
 					return nil, malformed("bad compressed xref entry")
 				}
-				e = xrefEntry{kind: 2, offset: f[1], index: int(f[2])}
+				e = xrefEntry{kind: 2, offset: f[1], index: int32(f[2])}
 			default:
 				continue // unknown types are treated as null references (PDF 32000 §7.5.8.3)
 			}
@@ -558,7 +611,7 @@ func (d *doc) object(r ref) (any, error) {
 	if e.kind == 1 {
 		return d.indirectAt(e.offset, r.num, r.gen)
 	}
-	return d.fromObjStm(int(e.offset), e.index, r.num)
+	return d.fromObjStm(int(e.offset), int(e.index), r.num)
 }
 
 func (d *doc) fromObjStm(stmNum, index, num int) (any, error) {
@@ -566,10 +619,10 @@ func (d *doc) fromObjStm(stmNum, index, num int) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	if index < 0 || index >= len(st.nums) || st.nums[index] != num {
+	if index < 0 || index >= len(st.nums) || int(st.nums[index]) != num {
 		return nil, malformed("object %d not at index %d of object stream %d", num, index, stmNum)
 	}
-	start := st.first + st.offs[index]
+	start := st.first + int(st.offs[index])
 	if start < 0 || start > len(st.data) {
 		return nil, malformed("bad offset in object stream %d", stmNum)
 	}
@@ -609,6 +662,7 @@ func (d *doc) loadObjStm(num int) (*objStm, error) {
 	if !ok1 || !ok2 || n < 0 || n > maxObjStmN || first < 0 {
 		return nil, malformed("bad object stream %d header", num)
 	}
+	// The data stays cached for the whole call, so its charge is never released.
 	data, err := d.streamData(s)
 	if err != nil {
 		return nil, err
@@ -616,8 +670,16 @@ func (d *doc) loadObjStm(num int) (*objStm, error) {
 	if first > int64(len(data)) {
 		return nil, malformed("object stream %d /First past its data", num)
 	}
+	// Each "number offset" pair takes at least 4 bytes of the header, so /N is bounded by
+	// /First before the index is allocated.
+	if 4*n > first+1 {
+		return nil, malformed("bad object stream %d header", num)
+	}
+	if err := d.charge(n * objStmIdxCost); err != nil {
+		return nil, err
+	}
 	p := &parser{buf: data[:first], eof: true}
-	res := &objStm{data: data, first: int(first)}
+	res := &objStm{data: data, first: int(first), nums: make([]int32, 0, n), offs: make([]int32, 0, n)}
 	for i := int64(0); i < n; i++ {
 		a, err := p.token()
 		if err != nil {
@@ -632,14 +694,15 @@ func (d *doc) loadObjStm(num int) (*objStm, error) {
 		if !ok1 || !ok2 || on < 0 || oo < 0 || on > maxXrefEntries || oo > int64(len(data)) {
 			return nil, malformed("bad object stream %d header", num)
 		}
-		res.nums = append(res.nums, int(on))
-		res.offs = append(res.offs, int(oo))
+		res.nums = append(res.nums, int32(on))
+		res.offs = append(res.offs, int32(oo))
 	}
 	d.objstms[num] = res
 	return res, nil
 }
 
-// streamData returns the decoded data of an xref or object stream.
+// streamData returns the decoded data of an xref or object stream. The capacity of the
+// returned slice is charged to the memory budget: the caller releases it or keeps it.
 func (d *doc) streamData(s stream) ([]byte, error) {
 	lv, err := d.resolve(s.dict["Length"])
 	if err != nil {
@@ -654,10 +717,6 @@ func (d *doc) streamData(s stream) ([]byte, error) {
 	}
 	if s.dataOff+length > d.size {
 		return nil, malformed("stream runs past the end of the file (truncated?)")
-	}
-	raw, err := d.readAt(s.dataOff, int(length))
-	if err != nil {
-		return nil, err
 	}
 	filter, err := d.resolve(s.dict["Filter"])
 	if err != nil {
@@ -686,27 +745,44 @@ func (d *doc) streamData(s stream) ([]byte, error) {
 			}
 		}
 	}
+	var pd dict
+	if parms != nil {
+		if pd, ok = parms.(dict); !ok {
+			return nil, malformed("bad /DecodeParms")
+		}
+	}
 	switch filter {
-	case nil:
-		return raw, nil
-	case name("FlateDecode"):
+	case nil, name("FlateDecode"):
 	default:
 		return nil, malformed("stream filter %v is not supported", filter)
 	}
-	out, err := d.inflate(raw)
+	if err := d.charge(length); err != nil {
+		return nil, err
+	}
+	raw, err := d.readAt(s.dataOff, int(length))
 	if err != nil {
 		return nil, err
 	}
-	if parms == nil {
+	if filter == nil {
+		return raw, nil
+	}
+	out, err := d.inflate(raw)
+	d.release(length)
+	if err != nil {
+		return nil, err
+	}
+	if pd == nil {
 		return out, nil
 	}
-	pd, ok := parms.(dict)
-	if !ok {
-		return nil, malformed("bad /DecodeParms")
+	dec, err := unpredict(out, pd) // a prefix of out, with the same capacity
+	if err != nil {
+		d.release(int64(cap(out)))
+		return nil, err
 	}
-	return unpredict(out, pd)
+	return dec, nil
 }
 
+// inflate decompresses raw and charges the result's capacity to the memory budget.
 func (d *doc) inflate(raw []byte) ([]byte, error) {
 	zr, err := zlib.NewReader(bytes.NewReader(raw))
 	if err != nil {
@@ -715,6 +791,9 @@ func (d *doc) inflate(raw []byte) ([]byte, error) {
 	defer zr.Close()
 	limit := int64(maxStreamOut)
 	if rem := maxInflated - d.inflated; rem < limit {
+		limit = rem
+	}
+	if rem := maxMemory - d.mem; rem < limit {
 		limit = rem
 	}
 	out, err := io.ReadAll(io.LimitReader(zr, limit+1))
@@ -727,11 +806,15 @@ func (d *doc) inflate(raw []byte) ([]byte, error) {
 	if int64(len(out)) > limit {
 		return nil, malformed("decompressed stream data exceeds its limit")
 	}
+	if err := d.charge(int64(cap(out))); err != nil {
+		return nil, err
+	}
 	d.inflated += int64(len(out))
 	return out, nil
 }
 
-// unpredict reverses a PNG predictor (/Predictor >= 10), the only kind TeX engines use.
+// unpredict reverses a PNG predictor (/Predictor >= 10), the only kind TeX engines use. It
+// works in place: the result is a prefix of data.
 func unpredict(data []byte, parms dict) ([]byte, error) {
 	pred := int64(1)
 	if v, ok := parms["Predictor"]; ok {
@@ -779,17 +862,27 @@ func unpredict(data []byte, parms dict) ([]byte, error) {
 		return nil, malformed("predicted data is not a whole number of rows")
 	}
 	rows := len(data) / (rowLen + 1)
-	out := make([]byte, 0, rows*rowLen)
-	prev := make([]byte, rowLen)
+	// Row i is decoded where it lies, after its filter byte, then moved down to
+	// data[i*rowLen:]. The decoded row above it sits just below, at data[(i-1)*rowLen:], and
+	// neither move overwrites a byte still to be read, so no row buffer is needed.
 	for i := 0; i < rows; i++ {
 		row := data[i*(rowLen+1) : (i+1)*(rowLen+1)]
 		ft, cur := row[0], row[1:]
+		var prev []byte
+		if i > 0 {
+			prev = data[(i-1)*rowLen : i*rowLen]
+		}
 		for j := range cur {
-			var left, upLeft byte
+			var left, up, upLeft byte
 			if j >= bpp {
-				left, upLeft = cur[j-bpp], prev[j-bpp]
+				left = cur[j-bpp]
 			}
-			up := prev[j]
+			if prev != nil {
+				up = prev[j]
+				if j >= bpp {
+					upLeft = prev[j-bpp]
+				}
+			}
 			switch ft {
 			case 0:
 			case 1:
@@ -804,10 +897,9 @@ func unpredict(data []byte, parms dict) ([]byte, error) {
 				return nil, malformed("bad PNG filter type %d", ft)
 			}
 		}
-		out = append(out, cur...)
-		copy(prev, cur)
+		copy(data[i*rowLen:], cur)
 	}
-	return out, nil
+	return data[:rows*rowLen], nil
 }
 
 func paeth(a, b, c byte) byte {
@@ -876,11 +968,14 @@ func (w *walker) node(r ref, depth int) (int, bool, error) {
 	if w.seen[r.num] {
 		return 0, false, malformed("page tree visits object %d twice (cyclic /Kids?)", r.num)
 	}
-	w.seen[r.num] = true
 	w.nodes++
 	if w.nodes > maxTreeNodes {
 		return 0, false, malformed("page tree has more than %d nodes", maxTreeNodes)
 	}
+	if err := w.d.charge(treeNodeCost); err != nil {
+		return 0, false, err
+	}
+	w.seen[r.num] = true
 	obj, err := w.d.object(r)
 	if err != nil {
 		return 0, false, err
@@ -917,12 +1012,22 @@ func (w *walker) node(r ref, depth int) (int, bool, error) {
 	if !ok || want < 0 || want > MaxPages {
 		return 0, false, malformed("page tree node %d has a bad /Count", r.num)
 	}
-	total := 0
-	for _, k := range arr {
+	// Only the references are kept while the subtrees below are walked, and they stay
+	// charged until this node returns.
+	if err := w.d.charge(int64(len(arr)) * kidCost); err != nil {
+		return 0, false, err
+	}
+	defer w.d.release(int64(len(arr)) * kidCost)
+	refs := make([]ref, len(arr))
+	for i, k := range arr {
 		kr, ok := k.(ref)
 		if !ok {
 			return 0, false, malformed("page tree node %d has a direct kid", r.num)
 		}
+		refs[i] = kr
+	}
+	total := 0
+	for _, kr := range refs {
 		n, _, err := w.node(kr, depth+1)
 		if err != nil {
 			return 0, false, err
@@ -946,6 +1051,7 @@ type parser struct {
 	pos  int
 	eof  bool  // buf ends where the input ends
 	base int64 // absolute offset of buf[0]
+	vals int   // array elements and dictionary entries parsed (limit maxObjectVals)
 }
 
 func isSpace(c byte) bool {
@@ -1101,7 +1207,7 @@ func (p *parser) hexString() (any, error) {
 	if end < 0 {
 		return nil, p.end()
 	}
-	s := pdfString(p.buf[p.pos : p.pos+end])
+	s := pdfString(bytes.Clone(p.buf[p.pos : p.pos+end])) // a copy, so buf is not kept alive
 	p.pos += end + 1
 	return s, nil
 }
@@ -1119,7 +1225,7 @@ func (p *parser) litString() (any, error) {
 		case ')':
 			depth--
 			if depth == 0 {
-				s := pdfString(p.buf[start:p.pos])
+				s := pdfString(bytes.Clone(p.buf[start:p.pos])) // a copy, so buf is not kept alive
 				p.pos++
 				return s, nil
 			}
@@ -1227,6 +1333,10 @@ func (p *parser) value(tok any, depth int) (any, error) {
 }
 
 func (p *parser) valueNested(tok any, depth int) (any, error) {
+	p.vals++
+	if p.vals > maxObjectVals {
+		return nil, malformed("object has more than %d elements", maxObjectVals)
+	}
 	if dl, ok := tok.(delim); ok && (dl == "[" || dl == "<<") && depth+1 > maxNesting {
 		return nil, malformed("objects nested deeper than %d", maxNesting)
 	}
