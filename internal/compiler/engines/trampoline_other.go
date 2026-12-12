@@ -28,10 +28,12 @@ func RunTrampolineIfRequested() {
 // trampolineRun is never created on this platform.
 type trampolineRun struct{}
 
-func newTrampolineRun(*exec.Cmd, Limits) (*trampolineRun, error) {
+func newTrampolineRun(*exec.Cmd, Limits, string) (*trampolineRun, error) {
 	return nil, errors.New("engines: trampoline not supported")
 }
 
 func (*trampolineRun) started()    {}
 func (*trampolineRun) wait() error { return nil }
 func (*trampolineRun) close()      {}
+
+func (*trampolineRun) reachedLevel() string { return "" }

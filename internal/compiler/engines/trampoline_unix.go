@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
 	"os/exec"
 	"runtime"
@@ -300,17 +301,17 @@ type trampolineRun struct {
 // newTrampolineRun rewrites cmd, already built for the program with its
 // final environment, to start the trampoline instead, and prepares the
 // pipes. cmd.Env must be non-nil; the trampoline runs with the same
-// environment it hands to the program.
-func newTrampolineRun(cmd *exec.Cmd, limits Limits) (*trampolineRun, error) {
+// environment it hands to the program. accepted is RunOptions.SandboxLevel:
+// the lowest level the caller's trust gate accepted, empty for the machine
+// level.
+func newTrampolineRun(cmd *exec.Cmd, limits Limits, accepted string) (*trampolineRun, error) {
 	self, err := os.Executable()
 	if err != nil {
 		return nil, fmt.Errorf("%w: locate own executable: %v", ErrTrampoline, err)
 	}
-	plan, err := planSandbox(cmd)
+	plan, err := admitSandbox(cmd, accepted)
 	if err != nil {
-		// Fail closed: without a safe grant set the run is not sandboxed,
-		// and the trust gate already assumed it would be.
-		return nil, fmt.Errorf("%w: sandbox level %s: %v", ErrTrampoline, SandboxLevelNone, err)
+		return nil, err
 	}
 	t := &trampolineRun{
 		payload: encodeSpec(trampolineSpec{limits: limits, path: cmd.Path, argv: cmd.Args, env: cmd.Env,
@@ -332,6 +333,45 @@ func newTrampolineRun(cmd *exec.Cmd, limits Limits) (*trampolineRun, error) {
 	cmd.Args = []string{self, TrampolineArg}
 	cmd.ExtraFiles = []*os.File{t.specR, t.statusW}
 	return t, nil
+}
+
+// admitSandbox derives the sandbox plan of cmd and checks it against the
+// level the caller accepted (ruling 1, LW-175). A derivation failure means
+// the run would reach level none: it goes on with no ruleset at all (never
+// an empty or a broad grant set) only when the caller explicitly accepted
+// SandboxLevelNone, and is refused otherwise. When the plan is derived it is
+// always used, whatever was accepted: the accepted level is a floor.
+func admitSandbox(cmd *exec.Cmd, accepted string) (sandboxPlan, error) {
+	if !validAcceptedLevel(accepted) {
+		return sandboxPlan{}, fmt.Errorf("%w: unknown accepted sandbox level %q", ErrTrampoline, accepted)
+	}
+	floor := accepted
+	if floor == "" {
+		floor = SandboxLevel()
+	}
+	plan, err := planSandbox(cmd)
+	if err != nil {
+		if floor != SandboxLevelNone {
+			// Fail closed: the gate assumed floor, and this run cannot
+			// reach it.
+			return sandboxPlan{}, fmt.Errorf("%w: sandbox level %s (the grants cannot be derived), "+
+				"below the accepted %s: %v", ErrTrampoline, SandboxLevelNone, floor, err)
+		}
+		slog.Warn("tex sandbox: grants cannot be derived; running at level none as accepted", "error", err)
+		return sandboxPlan{}, nil
+	}
+	if planned := plannedLevel(plan); sandboxRank(planned) < sandboxRank(floor) {
+		return sandboxPlan{}, fmt.Errorf("%w: sandbox level %s, below the accepted %s", ErrTrampoline, planned, floor)
+	}
+	return plan, nil
+}
+
+// plannedLevel is the level plan asks the trampoline to reach.
+func plannedLevel(plan sandboxPlan) string {
+	if plan.required == "" {
+		return SandboxLevelNone
+	}
+	return plan.required
 }
 
 // started is called once the trampoline process exists: it drops the
@@ -357,23 +397,37 @@ func (t *trampolineRun) started() {
 
 // wait records the level the trampoline reported and returns its failure,
 // if it reported one. It is called after the process was waited for, so the
-// status pipe is at EOF.
+// status pipe is at EOF. A run is trusted only when the status starts with a
+// well-formed level line naming a known level no lower than the required
+// one, and nothing follows it: a missing level line is an error, never an
+// assumed level.
 func (t *trampolineRun) wait() error {
 	msg := <-t.status
-	if rest, ok := bytes.CutPrefix(msg, []byte(statusLevelPrefix)); ok {
-		line, after, _ := bytes.Cut(rest, []byte("\n"))
-		level, _, _ := bytes.Cut(line, []byte(" "))
-		t.level = string(level)
-		msg = after
-		if len(msg) == 0 && t.required != "" && sandboxRank(t.level) < sandboxRank(t.required) {
-			return fmt.Errorf("%w: sandbox reached level %s, below the required %s", ErrTrampoline, t.level, t.required)
+	rest, ok := bytes.CutPrefix(msg, []byte(statusLevelPrefix))
+	if !ok {
+		if len(msg) == 0 {
+			return fmt.Errorf("%w: the trampoline reported no sandbox level", ErrTrampoline)
 		}
+		return fmt.Errorf("%w: %s", ErrTrampoline, msg)
 	}
-	if len(msg) == 0 {
-		return nil
+	line, after, complete := bytes.Cut(rest, []byte("\n"))
+	level, _, _ := bytes.Cut(line, []byte(" "))
+	if !complete || sandboxRank(string(level)) < 0 {
+		return fmt.Errorf("%w: malformed sandbox level line %q", ErrTrampoline, msg)
 	}
-	return fmt.Errorf("%w: %s", ErrTrampoline, msg)
+	if len(after) != 0 {
+		return fmt.Errorf("%w: %s", ErrTrampoline, after)
+	}
+	if t.required != "" && sandboxRank(string(level)) < sandboxRank(t.required) {
+		return fmt.Errorf("%w: sandbox reached level %s, below the required %s", ErrTrampoline, level, t.required)
+	}
+	t.level = string(level)
+	return nil
 }
+
+// reachedLevel is the level the trampoline reported; empty until wait
+// returned nil.
+func (t *trampolineRun) reachedLevel() string { return t.level }
 
 // close releases whatever pipe ends are still open.
 func (t *trampolineRun) close() {

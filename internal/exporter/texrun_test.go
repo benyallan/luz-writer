@@ -132,8 +132,10 @@ func TestRunTex_ExactCommandLineAndDir(t *testing.T) {
 	if res.PDFPath != filepath.Join(ws.Dir, "main.pdf") || res.Log != fakeLogDone {
 		t.Fatalf("result %+v", res)
 	}
-	if res.SandboxLevel != engines.SandboxLevel() {
-		t.Fatalf("sandbox level %q, want %q", res.SandboxLevel, engines.SandboxLevel())
+	// fakeBinary does not exist, so no grants can be derived: the run is at level none
+	// (LW-175), and that is the level the gate passed on as accepted.
+	if res.SandboxLevel != engines.SandboxLevelNone || c.opts.SandboxLevel != engines.SandboxLevelNone {
+		t.Fatalf("sandbox level %q, accepted %q; want none for both", res.SandboxLevel, c.opts.SandboxLevel)
 	}
 	wantLimits := TexLimits{PassTimeout: DefaultTexPassTimeout, MaxPasses: 3, AddressSpaceBytes: DefaultTexAddressSpace,
 		FileSizeBytes: minTexFileSize, WriteBudgetBytes: DefaultTexWriteBudget}
@@ -365,10 +367,18 @@ func TestRunTex_RejectsRelativeBinaryAndPlainRunner(t *testing.T) {
 	}
 }
 
+// withSandboxLevelFor makes RunTex's gate see level until the test ends, as if
+// engines.SandboxLevelFor returned it (none: a failed Landlock grant derivation).
+func withSandboxLevelFor(t *testing.T, level string) {
+	t.Helper()
+	old := sandboxLevelFor
+	sandboxLevelFor = func(string, string, []string) string { return level }
+	t.Cleanup(func() { sandboxLevelFor = old })
+}
+
 func TestRunTex_TrustConfirmationForCustomTeX(t *testing.T) {
-	if engines.SandboxLevel() != engines.SandboxLevelNone {
-		t.Skip("an OS sandbox is available; ruling 1 does not apply")
-	}
+	// Level none: no Landlock, or the grants cannot be derived (LW-175). Both go to the gate.
+	withSandboxLevelFor(t, engines.SandboxLevelNone)
 	var asked []string
 	confirm := func(answer bool) func(string) bool {
 		return func(level string) bool { asked = append(asked, level); return answer }
@@ -400,6 +410,12 @@ func TestRunTex_TrustConfirmationForCustomTeX(t *testing.T) {
 			if err != nil || f.count() != 1 {
 				t.Fatalf("err %v, %d calls; want one run", err, f.count())
 			}
+			if got := f.calls[0].opts.SandboxLevel; got != engines.SandboxLevelNone {
+				t.Fatalf("accepted level %q passed to the run, want none", got)
+			}
+			if res.SandboxLevel != engines.SandboxLevelNone {
+				t.Fatalf("level %q, want none", res.SandboxLevel)
+			}
 			if tc.opts.HasCustomTeX && !slices.Equal(asked, []string{engines.SandboxLevelNone}) {
 				t.Fatalf("callback asked %q, want once with level none", asked)
 			}
@@ -407,6 +423,143 @@ func TestRunTex_TrustConfirmationForCustomTeX(t *testing.T) {
 				t.Fatalf("generated content must not ask for trust, asked %q", asked)
 			}
 		})
+	}
+}
+
+// TestRunTex_SandboxedRunNeedsNoTrust checks that with a Landlock level custom TeX runs without
+// asking, and that this level is passed on as the accepted one, so a derivation that fails
+// between the gate and the run is refused by engines instead of running below it.
+func TestRunTex_SandboxedRunNeedsNoTrust(t *testing.T) {
+	withSandboxLevelFor(t, engines.SandboxLevelLandlockFSNet)
+	ws := texWS(t)
+	f := &fakeTexRunner{pass: okPass(t)}
+	asked := false
+	res, err := RunTex(context.Background(), f, fakeBinary, ws, "main.tex",
+		TexRunOptions{HasCustomTeX: true, TrustConfirmed: func(string) bool { asked = true; return false }})
+	if err != nil || asked {
+		t.Fatalf("err %v, asked %v; want a run without the trust question", err, asked)
+	}
+	if got := f.calls[0].opts.SandboxLevel; got != engines.SandboxLevelLandlockFSNet {
+		t.Fatalf("accepted level %q, want landlock-fs-net", got)
+	}
+	if res.SandboxLevel != engines.SandboxLevelLandlockFSNet {
+		t.Fatalf("level %q, want landlock-fs-net", res.SandboxLevel)
+	}
+}
+
+// TestRunTex_ReportsTheReachedLevel checks that RunTex reports the level the trampoline said it
+// reached (the lowest over the passes), not the one the gate predicted.
+func TestRunTex_ReportsTheReachedLevel(t *testing.T) {
+	withSandboxLevelFor(t, engines.SandboxLevelNone)
+	ws := texWS(t)
+	levels := []string{engines.SandboxLevelLandlockFSNet, engines.SandboxLevelLandlockFS}
+	f := &reachedRunner{fakeTexRunner: fakeTexRunner{pass: func(_ context.Context, n int, dir string) error {
+		log := fakeLogDone
+		if n == 1 {
+			log = texRerunMarker + "\n" + fakeLogDone
+		}
+		put(t, dir, "main.log", log)
+		put(t, dir, "main.pdf", fakePDF)
+		return nil
+	}}, levels: levels}
+	res, err := RunTex(context.Background(), f, fakeBinary, ws, "main.tex", TexRunOptions{})
+	if err != nil || res.Passes != 2 {
+		t.Fatalf("err %v, %d passes; want 2", err, res.Passes)
+	}
+	if res.SandboxLevel != engines.SandboxLevelLandlockFS {
+		t.Fatalf("level %q, want the lowest reached, landlock-fs", res.SandboxLevel)
+	}
+}
+
+// reachedRunner is a fakeTexRunner that reports levels[n-1] as reached on its nth call.
+type reachedRunner struct {
+	fakeTexRunner
+	levels []string
+}
+
+func (r *reachedRunner) RunWith(ctx context.Context, opts engines.RunOptions, name string, args ...string) ([]byte, []byte, error) {
+	o, e, err := r.fakeTexRunner.RunWith(ctx, opts, name, args...)
+	if n := r.count(); err == nil && opts.OnSandboxLevel != nil && n <= len(r.levels) {
+		opts.OnSandboxLevel(r.levels[n-1])
+	}
+	return o, e, err
+}
+
+// TestRunTex_MissingLevelLineFailsTheRun checks that a trampoline failure such as a missing
+// level line fails the run: no PDF path is reported, even though the engine left a PDF.
+func TestRunTex_MissingLevelLineFailsTheRun(t *testing.T) {
+	ws := texWS(t)
+	f := &fakeTexRunner{pass: func(ctx context.Context, n int, dir string) error {
+		_ = okPass(t)(ctx, n, dir)
+		return fmt.Errorf("%w: the trampoline reported no sandbox level", engines.ErrTrampoline)
+	}}
+	res, err := RunTex(context.Background(), f, fakeBinary, ws, "main.tex", TexRunOptions{})
+	if !errors.Is(err, ErrTexFailed) || !errors.Is(err, engines.ErrTrampoline) ||
+		!strings.Contains(err.Error(), "no sandbox level") {
+		t.Fatalf("err = %v, want a tex failure wrapping ErrTrampoline", err)
+	}
+	if res.PDFPath != "" {
+		t.Fatalf("PDF path %q reported for a failed run", res.PDFPath)
+	}
+}
+
+// fakeTeXBin writes a pdflatex script that plays a clean single pass, and a kpsewhich next to it
+// that always fails, so no Landlock grant can be derived. It returns the engine path.
+func fakeTeXBin(t *testing.T) string {
+	t.Helper()
+	bin := filepath.Join(t.TempDir(), "bin")
+	if err := os.MkdirAll(bin, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	engine := filepath.Join(bin, "pdflatex")
+	script := fmt.Sprintf("#!/bin/sh\nprintf '%%s' %q > main.log\nprintf '%%s' %q > main.pdf\n",
+		fakeLogDone, fakePDF)
+	if err := os.WriteFile(engine, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(bin, "kpsewhich"), []byte("#!/bin/sh\nexit 1\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return engine
+}
+
+// TestRunTex_GrantDerivationFailureGoesToTheTrustGate is the LW-175 acceptance run through the
+// real trampoline: with a kpsewhich that fails, a solver profile compiles at level none, and a
+// custom-TeX profile is blocked unless trust is confirmed.
+func TestRunTex_GrantDerivationFailureGoesToTheTrustGate(t *testing.T) {
+	if !engines.TrampolineSupported() {
+		t.Skip("no trampoline on this platform")
+	}
+	engine := fakeTeXBin(t)
+
+	ws := texWS(t)
+	res, err := RunTex(context.Background(), engines.ExecRunner{}, engine, ws, "main.tex", TexRunOptions{})
+	if err != nil {
+		t.Fatalf("solver profile: %v", err)
+	}
+	if res.SandboxLevel != engines.SandboxLevelNone || res.PDFPath == "" {
+		t.Fatalf("solver profile: level %q, PDF %q; want level none and a PDF", res.SandboxLevel, res.PDFPath)
+	}
+
+	ws = texWS(t)
+	asked := []string{}
+	res, err = RunTex(context.Background(), engines.ExecRunner{}, engine, ws, "main.tex",
+		TexRunOptions{HasCustomTeX: true, TrustConfirmed: func(l string) bool { asked = append(asked, l); return false }})
+	if !errors.Is(err, ErrTexUntrusted) || res.SandboxLevel != engines.SandboxLevelNone {
+		t.Fatalf("custom TeX, declined: err %v, level %q; want ErrTexUntrusted at level none", err, res.SandboxLevel)
+	}
+	if _, serr := os.Stat(filepath.Join(ws.Dir, "main.log")); !errors.Is(serr, os.ErrNotExist) {
+		t.Fatalf("custom TeX, declined: the engine ran (stat main.log: %v)", serr)
+	}
+
+	ws = texWS(t)
+	res, err = RunTex(context.Background(), engines.ExecRunner{}, engine, ws, "main.tex",
+		TexRunOptions{HasCustomTeX: true, TrustConfirmed: func(l string) bool { asked = append(asked, l); return true }})
+	if err != nil || res.SandboxLevel != engines.SandboxLevelNone || res.PDFPath == "" {
+		t.Fatalf("custom TeX, confirmed: err %v, level %q, PDF %q", err, res.SandboxLevel, res.PDFPath)
+	}
+	if !slices.Equal(asked, []string{engines.SandboxLevelNone, engines.SandboxLevelNone}) {
+		t.Fatalf("trust asked %q, want twice with level none", asked)
 	}
 }
 

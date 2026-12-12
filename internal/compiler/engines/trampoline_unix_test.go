@@ -19,12 +19,15 @@ import (
 // withoutSandbox makes RunWith apply no OS sandbox until the test ends.
 // The tests that use it check the trampoline's limits, argv and errors with
 // programs that need more than a TeX run is granted (/proc, /dev/zero, no
-// build dir); landlock_linux_test.go covers the sandbox itself.
+// build dir); landlock_linux_test.go covers the sandbox itself. The machine
+// level reads none too, as on a kernel without Landlock, so the empty
+// accepted level (the machine level) admits the empty plan.
 func withoutSandbox(t *testing.T) {
 	t.Helper()
-	old := planSandbox
+	oldPlan, oldLevel := planSandbox, sandboxLevel
 	planSandbox = func(*exec.Cmd) (sandboxPlan, error) { return sandboxPlan{}, nil }
-	t.Cleanup(func() { planSandbox = old })
+	sandboxLevel = func() string { return SandboxLevelNone }
+	t.Cleanup(func() { planSandbox, sandboxLevel = oldPlan, oldLevel })
 }
 
 func TestTrampoline_SpecRoundTrip(t *testing.T) {
@@ -223,5 +226,99 @@ func TestRunWith_TrampolineHonoursContext(t *testing.T) {
 	}
 	if el := time.Since(start); el > 5*time.Second {
 		t.Fatalf("RunWith took %v after the deadline", el)
+	}
+}
+
+// statusRun is a trampolineRun whose status pipe already delivered msg.
+func statusRun(required, msg string) *trampolineRun {
+	t := &trampolineRun{status: make(chan []byte, 1), required: required}
+	t.status <- []byte(msg)
+	return t
+}
+
+// TestTrampolineWait_LevelLineIsRequired checks that the parent trusts a run
+// only on a well-formed level line, no lower than the required level, with
+// nothing after it (LW-175).
+func TestTrampolineWait_LevelLineIsRequired(t *testing.T) {
+	for _, tc := range []struct {
+		name, required, msg string
+		want                string // "" for success
+		level               string
+	}{
+		{"ok", SandboxLevelLandlockFSNet, "level=landlock-fs-net abi=10\n", "", SandboxLevelLandlockFSNet},
+		{"ok, none required nothing", "", "level=none abi=0\n", "", SandboxLevelNone},
+		{"above required", SandboxLevelLandlockFS, "level=landlock-fs-net abi=10\n", "", SandboxLevelLandlockFSNet},
+		{"missing level line", "", "", "reported no sandbox level", ""},
+		{"missing level line, sandbox required", SandboxLevelLandlockFSNet, "", "reported no sandbox level", ""},
+		{"setup failure", SandboxLevelLandlockFSNet, "set RLIMIT_AS: invalid argument", "set RLIMIT_AS", ""},
+		{"below required", SandboxLevelLandlockFSNet, "level=landlock-fs abi=3\n", "below the required landlock-fs-net", ""},
+		{"none below required", SandboxLevelLandlockFS, "level=none abi=0\n", "below the required landlock-fs", ""},
+		{"unknown level", "", "level=full abi=9\n", "malformed sandbox level line", ""},
+		{"truncated line", "", "level=none abi=0", "malformed sandbox level line", ""},
+		{"exec failed after the line", "", "level=none abi=0\nexec /x: no such file", "exec /x", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tr := statusRun(tc.required, tc.msg)
+			err := tr.wait()
+			if tc.want == "" {
+				if err != nil || tr.reachedLevel() != tc.level {
+					t.Fatalf("err %v, level %q; want nil and %q", err, tr.reachedLevel(), tc.level)
+				}
+				return
+			}
+			if !errors.Is(err, ErrTrampoline) || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("err = %v, want ErrTrampoline with %q", err, tc.want)
+			}
+			if tr.reachedLevel() != "" {
+				t.Fatalf("level %q recorded for a failed run", tr.reachedLevel())
+			}
+		})
+	}
+}
+
+// TestRunWith_AcceptedLevelIsValidated checks that only the known level
+// names (or empty) are accepted as RunOptions.SandboxLevel.
+func TestRunWith_AcceptedLevelIsValidated(t *testing.T) {
+	withoutSandbox(t)
+	for _, bad := range []string{"None", "landlock", "full", " none"} {
+		build := t.TempDir()
+		_, _, err := ExecRunner{}.RunWith(context.Background(),
+			RunOptions{Dir: build, Limits: &Limits{}, SandboxLevel: bad}, "/bin/sh", "-c", ": > ran")
+		if !errors.Is(err, ErrTrampoline) || !strings.Contains(err.Error(), "unknown accepted sandbox level") {
+			t.Fatalf("level %q: err = %v, want ErrTrampoline", bad, err)
+		}
+		if _, err := os.Stat(filepath.Join(build, "ran")); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("level %q: the program ran: %v", bad, err)
+		}
+	}
+	if _, err := admitSandbox(exec.Command("/bin/true"), "bogus"); !errors.Is(err, ErrTrampoline) {
+		t.Fatalf("admitSandbox(bogus) = %v, want ErrTrampoline", err)
+	}
+}
+
+// TestRunWith_AcceptedLevelIsAFloor checks that a plan below the accepted
+// level is refused before the program starts.
+func TestRunWith_AcceptedLevelIsAFloor(t *testing.T) {
+	withoutSandbox(t) // plans level none
+	build := t.TempDir()
+	_, _, err := ExecRunner{}.RunWith(context.Background(),
+		RunOptions{Dir: build, Limits: &Limits{}, SandboxLevel: SandboxLevelLandlockFS}, "/bin/sh", "-c", ": > ran")
+	if !errors.Is(err, ErrTrampoline) || !strings.Contains(err.Error(), "below the accepted landlock-fs") {
+		t.Fatalf("err = %v, want ErrTrampoline below the accepted level", err)
+	}
+	if _, err := os.Stat(filepath.Join(build, "ran")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("the program ran: %v", err)
+	}
+}
+
+// TestRunWith_ReportsTheReachedLevel checks OnSandboxLevel: it gets the
+// level the trampoline reported, here none (no sandbox planned).
+func TestRunWith_ReportsTheReachedLevel(t *testing.T) {
+	withoutSandbox(t)
+	var got []string
+	_, _, err := ExecRunner{}.RunWith(context.Background(), RunOptions{Dir: t.TempDir(), Limits: &Limits{},
+		SandboxLevel: SandboxLevelNone, OnSandboxLevel: func(l string) { got = append(got, l) }}, "/bin/true")
+	if err != nil || !reflect.DeepEqual(got, []string{SandboxLevelNone}) {
+		t.Fatalf("err %v, reported %q; want one report of level none", err, got)
 	}
 }
