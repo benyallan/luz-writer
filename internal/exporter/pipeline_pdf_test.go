@@ -22,6 +22,7 @@ import (
 	"github.com/benyallan/luz-writer/internal/compiler/solver"
 	"github.com/benyallan/luz-writer/internal/domain/workspace"
 	"github.com/benyallan/luz-writer/internal/platform/fsutil"
+	"github.com/benyallan/luz-writer/internal/platform/ids"
 	"github.com/benyallan/luz-writer/internal/preflight"
 	wsvc "github.com/benyallan/luz-writer/internal/workspace"
 )
@@ -720,4 +721,172 @@ func TestPDFPipelineSmoke_Lualatex(t *testing.T) {
 			t.Logf("%s: %v, stages %v", c.name, time.Since(start).Round(time.Millisecond), prog.distinct())
 		})
 	}
+}
+
+// --- output target safety (review of PR #83) ---------------------------------
+
+func TestPDFPipeline_RefusesOutputsThatReplaceProjectFiles(t *testing.T) {
+	nodeFile := "nodes/" + plNodeOne + ".ast.json"
+	cases := []struct {
+		name    string
+		pattern string
+		keep    string // a project file (slash path) that must stay untouched
+		setup   func(t *testing.T, dir string)
+		anyErr  bool // refused earlier, by ResolveOutputPath, with another error
+	}{
+		{name: "manifest", pattern: "project.luz.json", keep: "project.luz.json"},
+		{name: "manifest other case", pattern: "Project.Luz.JSON", keep: "project.luz.json"},
+		{name: "node document", pattern: nodeFile, keep: nodeFile},
+		{name: "custom preamble", pattern: "preambles/custom.tex", keep: "preambles/custom.tex"},
+		{name: "pdf in nodes", pattern: "nodes/{profileSlug}.pdf", keep: nodeFile},
+		{name: "pdf in preambles", pattern: "preambles/{profileSlug}.pdf", keep: "preambles/custom.tex"},
+		{name: "imported asset", pattern: "assets/fig.pdf", keep: "assets/fig.pdf"},
+		{name: "assets other case", pattern: "Assets/fig.pdf", keep: "assets/fig.pdf"},
+		{name: "build dir", pattern: "build/{profileSlug}.pdf", keep: "project.luz.json"},
+		{name: "not a pdf", pattern: "exports/{profileSlug}.txt", keep: "project.luz.json"},
+		{name: "no extension", pattern: "exports/{profileSlug}", keep: "project.luz.json"},
+		{name: "existing directory", pattern: "exports/print.pdf", keep: "exports/print.pdf/keep.txt", setup: func(t *testing.T, dir string) {
+			plWrite(t, dir, "exports/print.pdf/keep.txt", "dir content")
+		}},
+		{name: "existing symlink", pattern: "exports/print.pdf", keep: "exports/real.pdf", setup: func(t *testing.T, dir string) {
+			plWrite(t, dir, "exports/real.pdf", "real")
+			plSymlink(t, "real.pdf", filepath.Join(dir, "exports", "print.pdf"))
+		}},
+		{name: "symlinked directory into nodes", pattern: "out/{profileSlug}.pdf", keep: nodeFile, setup: func(t *testing.T, dir string) {
+			plSymlink(t, "nodes", filepath.Join(dir, "out"))
+		}},
+		{name: "below a file", pattern: "exports/x/{profileSlug}.pdf", keep: "exports/x", anyErr: true, setup: func(t *testing.T, dir string) {
+			plWrite(t, dir, "exports/x", "a file")
+		}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			s, dir := plProject(t, map[string]string{"assets/fig.pdf": "%PDF-figure"})
+			if c.setup != nil {
+				c.setup(t, dir)
+			}
+			before := readFile(t, filepath.Join(dir, filepath.FromSlash(c.keep)))
+			p := plProfile(plCompMerged)
+			p.OutputPattern = c.pattern
+			tex := &fakeTex{}
+			res := plPipeline(t, s, tex, 1).Run(context.Background(), p, nil)
+			if c.anyErr && res.Err == nil || !c.anyErr && !errors.Is(res.Err, ErrInvalidProfile) {
+				t.Fatalf("Err = %v, want ErrInvalidProfile", res.Err)
+			}
+			if len(tex.calls) != 0 || len(buildEntries(t, dir)) != 0 || len(res.Artifacts) != 0 {
+				t.Errorf("tex calls %d, build entries %v, artifacts %+v: the refusal must come before any build",
+					len(tex.calls), buildEntries(t, dir), res.Artifacts)
+			}
+			if after := readFile(t, filepath.Join(dir, filepath.FromSlash(c.keep))); after != before {
+				t.Errorf("%s changed: %q -> %q", c.keep, before, after)
+			}
+		})
+	}
+}
+
+func TestPDFPipeline_PDFExtensionIsCaseInsensitive(t *testing.T) {
+	s, dir := plProject(t, nil)
+	p := plProfile(plCompMerged)
+	p.OutputPattern = "exports/{profileSlug}.PDF"
+	res := plPipeline(t, s, &fakeTex{}, 1).Run(context.Background(), p, nil)
+	if res.Err != nil {
+		t.Fatalf("Err = %v", res.Err)
+	}
+	if got := readFile(t, filepath.Join(dir, "exports", "print.PDF")); got != fakePDF {
+		t.Errorf("output = %q", got)
+	}
+}
+
+func TestPDFPipeline_TempNameFormatIsSweepable(t *testing.T) {
+	// copyOutput names its temp file <output>.tmp.<ids.New()>. A crash between create and
+	// rename leaves such a file next to the export: SweepTempFiles must remove it, and keep the
+	// export.
+	s, dir := plProject(t, nil)
+	res := plPipeline(t, s, &fakeTex{}, 1).Run(context.Background(), plProfile(plCompMerged), nil)
+	if res.Err != nil {
+		t.Fatal(res.Err)
+	}
+	writeTestFile(t, filepath.Join(dir, "exports", "pipeline-book-print.pdf.tmp."+plULID(t)), "partial")
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	if n, err := fsutil.SweepTempFiles(root, "exports"); err != nil || n != 1 {
+		t.Errorf("swept %d (err %v), want 1", n, err)
+	}
+	if got := readFile(t, filepath.Join(dir, "exports", "pipeline-book-print.pdf")); got != fakePDF {
+		t.Errorf("the sweep touched the export: %q", got)
+	}
+}
+
+func TestPDFPipeline_CancelAfterLastTexWritesNoExport(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		p    workspace.ExportProfile
+		last string
+	}{
+		{"merged", plProfile(plCompMerged), "main.tex"},
+		{"split", plSplit(plProfile(plCompSplit)), "main-two.tex"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, dir := plProject(t, nil)
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			tex := &fakeTex{fail: func(main string) (TexRunResult, error) {
+				if main == tc.last {
+					cancel() // the engine finished, then the user cancelled
+				}
+				return TexRunResult{}, nil
+			}}
+			counted := false
+			pp := plPipeline(t, s, tex, 1)
+			pp.countPages = func(io.ReaderAt, int64) (int, error) { counted = true; return 1, nil }
+			var prog progressRec
+			res := pp.Run(ctx, tc.p, prog.fn)
+			if !errors.Is(res.Err, context.Canceled) {
+				t.Fatalf("Err = %v, want context.Canceled", res.Err)
+			}
+			if counted || len(res.Artifacts) != 0 {
+				t.Errorf("counted %v, artifacts %+v after cancellation", counted, res.Artifacts)
+			}
+			if _, err := os.Stat(filepath.Join(dir, "exports")); !errors.Is(err, fs.ErrNotExist) {
+				t.Errorf("exports written after cancellation: %v", err)
+			}
+			if slices.Contains(prog.stages, StageMetrics) || slices.Contains(prog.stages, StageCopy) {
+				t.Errorf("stages = %v, want none after tex", prog.distinct())
+			}
+			if len(buildEntries(t, dir)) != 1 {
+				t.Errorf("build dir not kept on cancellation")
+			}
+		})
+	}
+}
+
+func plWrite(t *testing.T, dir, rel, data string) {
+	t.Helper()
+	p := filepath.Join(dir, filepath.FromSlash(rel))
+	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeTestFile(t, p, data)
+}
+
+func plSymlink(t *testing.T, target, link string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(link), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, link); err != nil {
+		t.Skipf("symlink: %v", err)
+	}
+}
+
+func plULID(t *testing.T) string {
+	t.Helper()
+	id := ids.New()
+	if !ids.IsValid(id) {
+		t.Fatalf("ids.New() = %q is not a ULID", id)
+	}
+	return id
 }

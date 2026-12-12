@@ -2,14 +2,14 @@ package exporter
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
 	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -18,6 +18,8 @@ import (
 	"github.com/benyallan/luz-writer/internal/compiler/solver"
 	"github.com/benyallan/luz-writer/internal/domain/workspace"
 	"github.com/benyallan/luz-writer/internal/exporter/pdfpages"
+	"github.com/benyallan/luz-writer/internal/platform/fsutil"
+	"github.com/benyallan/luz-writer/internal/platform/ids"
 	"github.com/benyallan/luz-writer/internal/preflight"
 	wsvc "github.com/benyallan/luz-writer/internal/workspace"
 )
@@ -38,6 +40,22 @@ var (
 
 // outputFilePerm is the mode of an exported PDF.
 const outputFilePerm fs.FileMode = 0o644
+
+// pdfExt is the only extension a pdf output may have (compared case-insensitively).
+const pdfExt = ".pdf"
+
+// Project layout names (I-02) an export must never write into. The workspace package keeps
+// them unexported (manifestFile and preamblesDir in workspace/project.go, nodesDir in
+// workspace/docstore.go), so they are mirrored here; assets/ and build/ use the shared
+// fsutil.AssetsDir and this package's buildDirName.
+const (
+	projectManifestFile = "project.luz.json"
+	projectNodesDir     = "nodes"
+	projectPreamblesDir = "preambles"
+)
+
+// reservedTopDirs are the top-level project directories an output may not be inside.
+var reservedTopDirs = []string{projectNodesDir, fsutil.AssetsDir, projectPreamblesDir, buildDirName}
 
 // Progress percentages at the start of each stage. The tex stage spans texPctStart..
 // texPctEnd, split evenly between the units.
@@ -229,6 +247,9 @@ func (pp *pdfPipeline) Run(ctx context.Context, p workspace.ExportProfile, progr
 		if err != nil {
 			return fail(err)
 		}
+		if err := checkOutputTarget(projRoot, rootDir, out); err != nil {
+			return fail(err)
+		}
 		units[i] = &pdfUnit{file: u.FileName, nodeSlug: u.NodeSlug, output: out}
 	}
 	if err := checkDistinctOutputs(units); err != nil {
@@ -252,7 +273,8 @@ func (pp *pdfPipeline) Run(ctx context.Context, p workspace.ExportProfile, progr
 			}
 			return
 		}
-		// Kept for its logs: release the handles only.
+		// Kept for its logs. BuildWorkspace has no way yet to release its os.Root handles
+		// without removing the directory, so they stay open until garbage collection.
 		res.Err = keepBuildDir(res.Err, ws.Dir)
 	}()
 
@@ -291,6 +313,10 @@ func (pp *pdfPipeline) Run(ctx context.Context, p workspace.ExportProfile, progr
 	}
 
 	// 5. Metrics, then copy, both from the §9 read-back handle.
+	// A cancellation after the last TeX run must not write any export.
+	if err := ctx.Err(); err != nil {
+		return fail(err)
+	}
 	report(StageMetrics, pctMetrics)
 	for _, u := range units {
 		if u.pdf == "" {
@@ -301,6 +327,9 @@ func (pp *pdfPipeline) Run(ctx context.Context, p workspace.ExportProfile, progr
 			return fail(fmt.Errorf("unit %s: %w", u.file, err))
 		}
 		u.duration += time.Since(start)
+	}
+	if err := ctx.Err(); err != nil {
+		return fail(err)
 	}
 	report(StageCopy, pctCopy)
 	for _, u := range units {
@@ -378,11 +407,8 @@ func copyOutput(ws *BuildWorkspace, name string, projRoot *os.Root, rootDir, out
 			return fmt.Errorf("exporter: create output directory %s: %w", dir, err)
 		}
 	}
-	var suffix [8]byte
-	if _, err := rand.Read(suffix[:]); err != nil {
-		return fmt.Errorf("exporter: temp name: %w", err)
-	}
-	tmp := rel + ".tmp." + hex.EncodeToString(suffix[:])
+	// <name>.tmp.<ulid>, the name fsutil.SweepTempFiles removes after a crash.
+	tmp := rel + ".tmp." + ids.New()
 	f, err := projRoot.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, outputFilePerm)
 	if err != nil {
 		return fmt.Errorf("exporter: write %s: %w", out, err)
@@ -409,6 +435,78 @@ func copyOutput(ws *BuildWorkspace, name string, projRoot *os.Root, rootDir, out
 	}
 	if err = projRoot.Rename(tmp, rel); err != nil {
 		return fmt.Errorf("exporter: write %s: rename: %w", out, err)
+	}
+	syncDirInRoot(projRoot, filepath.Dir(rel))
+	return nil
+}
+
+// syncDirInRoot fsyncs dir inside root so the rename survives a crash. It is best effort, like
+// fsutil's own directory sync: the new file is already in place. Windows cannot sync a
+// directory handle.
+func syncDirInRoot(root *os.Root, dir string) {
+	if runtime.GOOS == "windows" {
+		return
+	}
+	d, err := root.Open(dir)
+	if err != nil {
+		return
+	}
+	_ = d.Sync()
+	_ = d.Close()
+}
+
+// checkOutputTarget refuses, with ErrInvalidProfile, an output path that would replace
+// something other than an exported PDF: a name without the .pdf extension, the manifest, a
+// path inside nodes/, assets/, preambles/ or build/, an existing destination that is not a
+// regular file (a symlink included, checked with Lstat), or a path below an existing entry
+// that is not a real directory (a symlink to a directory could lead into a reserved one).
+// Names are compared case-insensitively, as on case-insensitive file systems.
+func checkOutputTarget(projRoot *os.Root, rootDir, out string) error {
+	absRoot, err := filepath.Abs(rootDir)
+	if err != nil {
+		return err
+	}
+	rel, err := filepath.Rel(absRoot, out)
+	if err != nil {
+		return fmt.Errorf("exporter: output path %s: %w", out, err)
+	}
+	slash := filepath.ToSlash(rel)
+	refuse := func(why string) error {
+		return fmt.Errorf("%w: outputPattern: %s resolves to %q, %s", ErrInvalidProfile, out, slash, why)
+	}
+	if strings.EqualFold(slash, projectManifestFile) {
+		return refuse("the project manifest")
+	}
+	segs := strings.Split(slash, "/")
+	for _, dir := range reservedTopDirs {
+		if len(segs) > 1 && strings.EqualFold(segs[0], dir) {
+			return refuse(fmt.Sprintf("inside the project directory %s/, which an export must not write into", dir))
+		}
+	}
+	if !strings.EqualFold(path.Ext(slash), pdfExt) {
+		return refuse("which does not end in " + pdfExt)
+	}
+	for i := 1; i < len(segs); i++ {
+		dir := filepath.FromSlash(strings.Join(segs[:i], "/"))
+		info, err := projRoot.Lstat(dir)
+		if errors.Is(err, fs.ErrNotExist) {
+			break
+		}
+		if err != nil {
+			return fmt.Errorf("exporter: output path %s: %w", out, err)
+		}
+		if !info.IsDir() {
+			return refuse(fmt.Sprintf("below %q, which is not a directory (mode %s)", filepath.ToSlash(dir), info.Mode().Type()))
+		}
+	}
+	info, err := projRoot.Lstat(rel)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return nil
+	case err != nil:
+		return fmt.Errorf("exporter: output path %s: %w", out, err)
+	case !info.Mode().IsRegular():
+		return refuse(fmt.Sprintf("an existing entry that is not a regular file (mode %s)", info.Mode().Type()))
 	}
 	return nil
 }
