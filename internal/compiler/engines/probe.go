@@ -62,7 +62,8 @@ type probeCall struct {
 // NewEngineProbe returns a probe of the default registry's engines that runs
 // programs through r. extraDirs (for example a portable TinyTeX bin
 // directory) are searched, in order, before PATH. Relative extraDirs are
-// ignored.
+// ignored. r must be an EnvRunner (ExecRunner is) for any engine to be
+// reported available: the version run never inherits the parent environment.
 func NewEngineProbe(r CommandRunner, extraDirs ...string) *EngineProbe {
 	dirs := make([]string, 0, len(extraDirs))
 	for _, d := range extraDirs {
@@ -162,7 +163,10 @@ func (p *EngineProbe) probe(ctx context.Context) []EngineStatus {
 	return out
 }
 
-// probeOne resolves binary and runs `<binary> --version`, filling st.
+// probeOne resolves binary and runs `<binary> --version` through RunWith with
+// the TexEnv environment, filling st. Its working directory and HOME are a
+// fresh temp dir, removed afterwards. No limits or trampoline apply: the
+// binary is the resolved engine itself and runs no document.
 func (p *EngineProbe) probeOne(ctx context.Context, st *EngineStatus, binary string) {
 	path, ok := p.resolve(binary)
 	if !ok {
@@ -170,9 +174,24 @@ func (p *EngineProbe) probeOne(ctx context.Context, st *EngineStatus, binary str
 	}
 	st.BinaryPath = path
 
+	// The probe runs under the same ADR-0002 §2 environment as an export,
+	// never the parent's, so it gets no TEXINPUTS, TEXMFCNF, user PATH and so
+	// on. A runner that cannot pass an explicit environment reports the
+	// engine as unavailable rather than falling back to an inherited one.
+	er, ok := p.runner.(EnvRunner)
+	if !ok {
+		return
+	}
+	home, err := os.MkdirTemp("", "luz-engine-probe-")
+	if err != nil {
+		return
+	}
+	defer os.RemoveAll(home)
+
 	ctx, cancel := context.WithTimeout(ctx, p.timeout)
 	defer cancel()
-	stdout, stderr, err := p.runner.Run(ctx, "", path, "--version")
+	opts := RunOptions{Dir: home, Env: TexEnv(path, home, "", runtime.GOOS, os.Getenv)}
+	stdout, stderr, err := er.RunWith(ctx, opts, path, "--version")
 	if err != nil || ctx.Err() != nil {
 		return
 	}

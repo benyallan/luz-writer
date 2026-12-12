@@ -54,9 +54,9 @@ const (
 
 // Per-run directories inside the build directory (ADR-0002 §2).
 const (
-	texVarDirName    = ".texmf-var"
-	texConfigDirName = ".texmf-config"
-	texTmpDirName    = ".tmp"
+	texVarDirName    = engines.TexVarDir
+	texConfigDirName = engines.TexConfigDir
+	texTmpDirName    = engines.TexTmpDir
 	luaotfloadConf   = "luaotfload.conf"
 )
 
@@ -98,10 +98,19 @@ var (
 	// ErrTexMainFile is returned for a main file that is not a plain .tex base name present
 	// in the build directory.
 	ErrTexMainFile = errors.New("exporter: invalid tex main file")
+	// ErrTexLimits is returned, before any engine starts, for TexRunOptions limits that cannot
+	// work, such as a FileSizeBytes smaller than the largest placed asset.
+	ErrTexLimits = errors.New("exporter: invalid tex run limits")
 )
 
 // errReadBackRefused marks a §9 refusal inside this file.
 var errReadBackRefused = errors.New("refused")
+
+// openReadBackNoFollow, when set by the platform (Linux, texrun_linux.go), opens a read-back file
+// with O_NOFOLLOW relative to its parent opened through the root. Elsewhere openReadBack uses
+// root.OpenFile, which never leaves the root but resolves symlinks inside it; the Lstat and
+// same-file checks then refuse a link.
+var openReadBackNoFollow func(root *os.Root, name string) (*os.File, error)
 
 // TexRunOptions are the per-profile settings of one RunTex call (ADR-0002 ruling 4). A zero
 // field means its default.
@@ -111,7 +120,8 @@ type TexRunOptions struct {
 	// AddressSpaceBytes is the engine's RLIMIT_AS. Default DefaultTexAddressSpace.
 	AddressSpaceBytes uint64
 	// FileSizeBytes caps each file the engine or its driver writes (RLIMIT_FSIZE), including
-	// the PDF. Default max(1 GiB, 2 × the bytes under assets/ in the build directory).
+	// the PDF. Default max(1 GiB, 2 × the bytes under assets/ in the build directory). An
+	// explicit value smaller than the largest file under assets/ is refused with ErrTexLimits.
 	FileSizeBytes uint64
 	// WriteBudgetBytes is how much the build directory may grow over its size just before the
 	// first pass. Placed assets and generated .tex files are part of that baseline and do not
@@ -252,13 +262,16 @@ func RunTex(ctx context.Context, r engines.CommandRunner, binary string, ws *Bui
 	if info, err := root.Lstat(mainFile); err != nil || !info.Mode().IsRegular() {
 		return res, fmt.Errorf("%w: %q is not a regular file in the build directory", ErrTexMainFile, mainFile)
 	}
+	assetBytes := treeSize(root, assetsDirName)
+	if err := checkFileCap(root, opts.FileSizeBytes); err != nil {
+		return res, err
+	}
 	appCache, err := prepareTexRun(ctx, er, binary, root, opts)
 	if err != nil {
 		return res, fmt.Errorf("exporter: prepare tex run: %w", err)
 	}
 
-	baseline, _ := treeSize(root, ".")
-	assetBytes, _ := treeSize(root, assetsDirName)
+	baseline := treeSize(root, ".")
 	lim := resolveTexLimits(opts, assetBytes)
 	res.Limits = lim
 	if !engines.TrampolineSupported() {
@@ -272,9 +285,10 @@ func RunTex(ctx context.Context, r engines.CommandRunner, binary string, ws *Bui
 		args:     append(append([]string{}, texEngineArgs...), mainFile),
 		ws:       ws,
 		root:     root,
-		run:      engines.RunOptions{Dir: ws.Dir, Env: texEnv(binary, ws.Dir, appCache, runtime.GOOS, os.Getenv)},
+		run:      engines.RunOptions{Dir: ws.Dir, Env: engines.TexEnv(binary, ws.Dir, appCache, runtime.GOOS, os.Getenv)},
 		lim:      lim,
 		baseline: baseline,
+		before:   snapshotTree(root),
 		interval: opts.WatchdogInterval,
 		stem:     stem,
 	}
@@ -326,47 +340,6 @@ func isLuaEngine(binary string) bool {
 	return strings.HasPrefix(base, "lua")
 }
 
-// texEnv builds the complete engine environment of ADR-0002 §2. Nothing comes from the parent
-// except SystemRoot and WINDIR on Windows, read through getenv. In particular TEXMFOUTPUT, every
-// *INPUTS variable, TEXMFCNF, LUA_PATH, the user's PATH and the locale are never set (R-3).
-// appCache, when not empty, is the read-only app luaotfload cache entry, layered behind the
-// per-run cache in TEXMFCACHE (§6). TEXMFVAR is always the per-run cache.
-func texEnv(binary, buildDir, appCache, goos string, getenv func(string) string) []string {
-	texVar := filepath.Join(buildDir, texVarDirName)
-	texCache := texVar
-	if appCache != "" {
-		texCache += string(filepath.ListSeparator) + appCache
-	}
-	tmp := filepath.Join(buildDir, texTmpDirName)
-	env := []string{
-		"openout_any=p",
-		"openin_any=p",
-		"shell_escape=f",
-		"shell_escape_commands=",
-		"MKTEXTFM=0",
-		"MKTEXPK=0",
-		"MKTEXMF=0",
-		"MKTEXTEX=0",
-		"MKTEXFMT=0",
-		"PATH=" + filepath.Dir(binary),
-		"HOME=" + buildDir,
-		"TEXMFVAR=" + texVar,
-		"TEXMFCACHE=" + texCache,
-		"TEXMFCONFIG=" + filepath.Join(buildDir, texConfigDirName),
-	}
-	if goos == "windows" {
-		env = append(env, "USERPROFILE="+buildDir, "TMP="+tmp, "TEMP="+tmp)
-		for _, k := range []string{"SystemRoot", "WINDIR"} {
-			if v := getenv(k); v != "" {
-				env = append(env, k+"="+v)
-			}
-		}
-	} else {
-		env = append(env, "TMPDIR="+tmp)
-	}
-	return env
-}
-
 // resolveTexLimits fills the defaults of opts. assetBytes is the size of the placed assets.
 func resolveTexLimits(opts TexRunOptions, assetBytes int64) TexLimits {
 	l := TexLimits{
@@ -389,6 +362,22 @@ func resolveTexLimits(opts TexRunOptions, assetBytes int64) TexLimits {
 		l.WriteBudgetBytes = DefaultTexWriteBudget
 	}
 	return l
+}
+
+// checkFileCap refuses an explicit per-file cap below the largest placed asset (ADR-0002 §5): the
+// assets are read, not written, by the run, but a cap that small could never hold a PDF that
+// embeds them, and it is almost certainly a profile mistake. Zero (the default) always passes.
+func checkFileCap(root *os.Root, fileCap uint64) error {
+	if fileCap == 0 {
+		return nil
+	}
+	name, size := largestFile(root, assetsDirName)
+	if size > 0 && fileCap < uint64(size) {
+		return fmt.Errorf("%w: the per-file limit of %d bytes is smaller than the placed asset %s (%d bytes); "+
+			"set it to at least %d bytes, or to 0 for the default of max(1 GiB, 2 × asset bytes)",
+			ErrTexLimits, fileCap, name, size, size)
+	}
+	return nil
 }
 
 // prepareTexRun is the cache preparation hook of a run. It creates the per-run directories of
@@ -452,18 +441,75 @@ func writeLuaotfloadConf(root *os.Root, conf string) error {
 
 // treeSize returns the total size of the regular files under dir (in root), not following
 // symlinks. Entries that vanish during the walk are skipped. A missing dir has size 0.
-func treeSize(root *os.Root, dir string) (total int64, largest int64) {
+func treeSize(root *os.Root, dir string) (total int64) {
 	_ = fs.WalkDir(root.FS(), dir, func(_ string, d fs.DirEntry, err error) error {
 		if err != nil || !d.Type().IsRegular() {
 			return nil
 		}
 		if info, err := d.Info(); err == nil {
 			total += info.Size()
-			largest = max(largest, info.Size())
 		}
 		return nil
 	})
-	return total, largest
+	return total
+}
+
+// largestFile returns the slash path (relative to root) and size of the largest regular file under
+// dir, not following symlinks. It returns "", 0 when there is none.
+func largestFile(root *os.Root, dir string) (name string, size int64) {
+	_ = fs.WalkDir(root.FS(), dir, func(p string, d fs.DirEntry, err error) error {
+		if err != nil || !d.Type().IsRegular() {
+			return nil
+		}
+		if info, err := d.Info(); err == nil && info.Size() > size {
+			name, size = p, info.Size()
+		}
+		return nil
+	})
+	return name, size
+}
+
+// fileStamp identifies the content of a file well enough to tell whether a run rewrote it.
+type fileStamp struct {
+	size    int64
+	modTime time.Time
+}
+
+// snapshotTree records the regular files in root before the first pass: placed assets, the
+// generated .tex, seeded caches and anything an earlier run on the workspace left.
+func snapshotTree(root *os.Root) map[string]fileStamp {
+	snap := map[string]fileStamp{}
+	_ = fs.WalkDir(root.FS(), ".", func(p string, d fs.DirEntry, err error) error {
+		if err != nil || !d.Type().IsRegular() {
+			return nil
+		}
+		if info, err := d.Info(); err == nil {
+			snap[p] = fileStamp{size: info.Size(), modTime: info.ModTime()}
+		}
+		return nil
+	})
+	return snap
+}
+
+// largestWritten returns the size of the largest regular file in root that is not in before, or
+// whose size or modification time changed since: the largest file the run itself wrote (R-7).
+func largestWritten(root *os.Root, before map[string]fileStamp) int64 {
+	var largest int64
+	_ = fs.WalkDir(root.FS(), ".", func(p string, d fs.DirEntry, err error) error {
+		if err != nil || !d.Type().IsRegular() {
+			return nil
+		}
+		info, err := d.Info()
+		if err != nil {
+			return nil
+		}
+		if old, ok := before[p]; ok && old.size == info.Size() && old.modTime.Equal(info.ModTime()) {
+			return nil
+		}
+		largest = max(largest, info.Size())
+		return nil
+	})
+	return largest
 }
 
 // texPass holds what every pass of one RunTex shares.
@@ -476,6 +522,7 @@ type texPass struct {
 	run      engines.RunOptions
 	lim      TexLimits
 	baseline int64
+	before   map[string]fileStamp // files present before the first pass; not TeX-written
 	interval time.Duration
 	stem     string
 }
@@ -524,8 +571,9 @@ func (p *texPass) runPass(ctx context.Context, pass int) (string, error) {
 	if logErr != nil {
 		return "", p.fail(pass, ErrTexReadBack, "the engine log was refused", "", logErr)
 	}
-	_, largest := treeSize(p.root, ".")
-	atFileCap := p.limitsEnforced() && uint64(largest) >= p.lim.FileSizeBytes
+	// Only files the run wrote can have hit RLIMIT_FSIZE; placed assets and other files present
+	// before the first pass do not count, as for the write budget.
+	atFileCap := p.limitsEnforced() && uint64(largestWritten(p.root, p.before)) >= p.lim.FileSizeBytes
 	if runErr == nil && !atFileCap {
 		return log, nil
 	}
@@ -560,7 +608,7 @@ func (p *texPass) limitsEnforced() bool { return engines.TrampolineSupported() }
 
 // overBudget reports whether the build directory grew by more than the write budget.
 func (p *texPass) overBudget() bool {
-	size, _ := treeSize(p.root, ".")
+	size := treeSize(p.root, ".")
 	return size-p.baseline > p.lim.WriteBudgetBytes
 }
 
@@ -659,8 +707,9 @@ func (p *texPass) checkPDF() error {
 
 // openReadBack opens name in root for reading only if it is safe to (ADR-0002 §9): Lstat must
 // show a regular file, not a symlink, with exactly one link and at most maxSize bytes (when
-// maxSize > 0); the opened file must be that same file (same device and inode) and still have
-// one link. A missing file returns an error wrapping fs.ErrNotExist; any refusal wraps
+// maxSize > 0); the file is then opened without following links (O_NOFOLLOW on Linux) and the
+// opened file, checked with Fstat, must be a regular file, that same file (same device and inode)
+// and still have one link. A missing file returns an error wrapping fs.ErrNotExist; any refusal wraps
 // errReadBackRefused.
 func openReadBack(root *os.Root, name string, maxSize int64) (*os.File, fs.FileInfo, error) {
 	li, err := root.Lstat(name)
@@ -676,7 +725,12 @@ func openReadBack(root *os.Root, name string, maxSize int64) (*os.File, fs.FileI
 	if maxSize > 0 && li.Size() > maxSize {
 		return nil, nil, fmt.Errorf("%s: %w: %d bytes is over the %d byte limit", name, errReadBackRefused, li.Size(), maxSize)
 	}
-	f, err := root.OpenFile(name, os.O_RDONLY|readBackOpenFlags, 0)
+	var f *os.File
+	if openReadBackNoFollow != nil {
+		f, err = openReadBackNoFollow(root, name)
+	} else {
+		f, err = root.OpenFile(name, os.O_RDONLY|readBackOpenFlags, 0)
+	}
 	if err != nil {
 		return nil, nil, err
 	}

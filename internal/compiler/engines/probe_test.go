@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -27,6 +28,7 @@ type fakeRunner struct {
 	delay time.Duration
 
 	mu        sync.Mutex
+	opts      []RunOptions // one per RunWith call
 	runCalls  map[string]int
 	args      [][]string
 	deadlines []time.Duration
@@ -71,6 +73,27 @@ func (f *fakeRunner) Run(ctx context.Context, dir, name string, args ...string) 
 		panic("runner exploded")
 	}
 	return []byte(r.stdout), []byte(r.stderr), r.err
+}
+
+// RunWith records opts and then behaves like Run. While it runs, the probe's
+// working directory must exist.
+func (f *fakeRunner) RunWith(ctx context.Context, opts RunOptions, name string, args ...string) ([]byte, []byte, error) {
+	f.mu.Lock()
+	f.opts = append(f.opts, opts)
+	f.mu.Unlock()
+	if info, err := os.Stat(opts.Dir); err != nil || !info.IsDir() {
+		return nil, nil, errors.New("probe working directory missing")
+	}
+	return f.Run(ctx, opts.Dir, name, args...)
+}
+
+// plainRunner is a CommandRunner with no RunWith: it cannot pass an
+// explicit environment.
+type plainRunner struct{ f *fakeRunner }
+
+func (p plainRunner) LookPath(name string) (string, error) { return p.f.LookPath(name) }
+func (p plainRunner) Run(ctx context.Context, dir, name string, args ...string) ([]byte, []byte, error) {
+	return p.f.Run(ctx, dir, name, args...)
 }
 
 func (f *fakeRunner) totalRuns() int {
@@ -658,5 +681,171 @@ func TestExecRunner_KilledWhenContextEnds(t *testing.T) {
 	}
 	if el := time.Since(start); el > 5*time.Second {
 		t.Fatalf("Run took %v after the context ended", el)
+	}
+}
+
+// probeDeniedEnv are parent variables the probe child must never see
+// (ADR-0002 §2).
+var probeDeniedEnv = []string{
+	"TEXMFOUTPUT", "TEXINPUTS", "BIBINPUTS", "LUAINPUTS", "TEXMFCNF", "TEXMFHOME", "LUA_PATH",
+	"LUA_CPATH", "KPATHSEA_DEBUG", "SELFAUTOLOC", "OSFONTDIR", "LANG", "LC_ALL", "SHELL", "USER",
+	"LUZ_PROBE_CANARY",
+}
+
+func setDeniedEnv(t *testing.T) {
+	for _, k := range probeDeniedEnv {
+		t.Setenv(k, "/tmp/leak-"+k)
+	}
+	t.Setenv("PATH", "/home/someone/.local/bin:"+os.Getenv("PATH"))
+}
+
+// wantProbeEnv is the §2 environment of a probe of binary with HOME home.
+func wantProbeEnv(binary, home string) map[string]string {
+	want := map[string]string{
+		"openout_any": "p", "openin_any": "p", "shell_escape": "f", "shell_escape_commands": "",
+		"MKTEXTFM": "0", "MKTEXPK": "0", "MKTEXMF": "0", "MKTEXTEX": "0", "MKTEXFMT": "0",
+		"PATH": filepath.Dir(binary), "HOME": home,
+		"TEXMFVAR":    filepath.Join(home, ".texmf-var"),
+		"TEXMFCACHE":  filepath.Join(home, ".texmf-var"),
+		"TEXMFCONFIG": filepath.Join(home, ".texmf-config"),
+	}
+	if runtime.GOOS == "windows" {
+		want["USERPROFILE"] = home
+		want["TMP"] = filepath.Join(home, ".tmp")
+		want["TEMP"] = filepath.Join(home, ".tmp")
+		for _, k := range []string{"SystemRoot", "WINDIR"} {
+			if v := os.Getenv(k); v != "" {
+				want[k] = v
+			}
+		}
+	} else {
+		want["TMPDIR"] = filepath.Join(home, ".tmp")
+	}
+	return want
+}
+
+func envMap(t *testing.T, env []string) map[string]string {
+	t.Helper()
+	got := map[string]string{}
+	for _, kv := range env {
+		k, v, _ := strings.Cut(kv, "=")
+		if _, dup := got[k]; dup {
+			t.Fatalf("duplicate %s in env %q", k, env)
+		}
+		got[k] = v
+	}
+	return got
+}
+
+// The version probe runs each engine through RunWith with exactly the
+// ADR-0002 §2 environment, in a fresh temp HOME that is removed afterwards
+// (LW-173).
+func TestEngineProbe_RunsUnderTexEnv(t *testing.T) {
+	setDeniedEnv(t)
+	f := allFound()
+	got := NewEngineProbe(f).ProbeAll(context.Background())
+	for _, st := range got {
+		if !st.Available {
+			t.Errorf("%s unavailable: %+v", st.EngineID, st)
+		}
+	}
+	if len(f.opts) != 3 {
+		t.Fatalf("%d RunWith calls, want 3", len(f.opts))
+	}
+	homes := map[string]bool{}
+	for i, o := range f.opts {
+		if o.Env == nil {
+			t.Fatal("Env is nil; it must be explicit")
+		}
+		if o.Limits != nil {
+			t.Errorf("probe run %d has limits %+v, want none", i, o.Limits)
+		}
+		if !filepath.IsAbs(o.Dir) || homes[o.Dir] {
+			t.Errorf("probe dir %q: want a distinct absolute temp dir per engine", o.Dir)
+		}
+		homes[o.Dir] = true
+		if _, err := os.Stat(o.Dir); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("probe dir %q not removed: %v", o.Dir, err)
+		}
+		bin := f.args[i][0]
+		if g, w := envMap(t, o.Env), wantProbeEnv(bin, o.Dir); fmt.Sprint(g) != fmt.Sprint(w) {
+			t.Errorf("probe env of %s\n got %v\nwant %v", bin, g, w)
+		}
+	}
+}
+
+// A runner that cannot pass an explicit environment never gets to run the
+// engine with an inherited one: the engine is found but unavailable.
+func TestEngineProbe_PlainRunnerNeverInheritsEnv(t *testing.T) {
+	t.Parallel()
+	f := allFound()
+	got := NewEngineProbe(plainRunner{f}).ProbeAll(context.Background())
+	for _, st := range got {
+		if st.Available || st.Version != "" || st.BinaryPath == "" {
+			t.Errorf("%s = %+v, want found but unavailable", st.EngineID, st)
+		}
+	}
+	if n := f.totalRuns(); n != 0 {
+		t.Fatalf("%d runs through the inheriting Run, want 0", n)
+	}
+}
+
+// End to end through ExecRunner: a fake engine on disk dumps the environment
+// it was started with. The child sees the §2 variables and nothing else.
+func TestEngineProbe_ChildSeesOnlyTexEnv(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses a /bin/sh script as the fake engine")
+	}
+	if _, err := os.Stat("/usr/bin/env"); err != nil {
+		t.Skip("no /usr/bin/env")
+	}
+	setDeniedEnv(t)
+	binDir := t.TempDir()
+	out := filepath.Join(t.TempDir(), "env.txt")
+	script := "#!/bin/sh\n/usr/bin/env > '" + out + "'\necho 'XeTeX 3.14 (fake)'\n"
+	bin := filepath.Join(binDir, "xelatex")
+	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	p := NewEngineProbe(ExecRunner{}, binDir)
+	xe := byID(t, p.ProbeAll(context.Background()), "xelatex")
+	if !xe.Available || xe.Version != "XeTeX 3.14 (fake)" || xe.BinaryPath != bin {
+		t.Fatalf("xelatex = %+v", xe)
+	}
+	data, err := os.ReadFile(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := envMap(t, strings.Split(strings.TrimSpace(string(data)), "\n"))
+	// /bin/sh itself exports PWD (its working directory, the probe HOME).
+	home := got["HOME"]
+	if pwd, ok := got["PWD"]; ok && pwd != home {
+		t.Errorf("PWD = %q, want the probe HOME %q", pwd, home)
+	}
+	delete(got, "PWD")
+	if !strings.Contains(filepath.Base(home), "luz-engine-probe-") {
+		t.Errorf("HOME = %q, want the probe temp dir", home)
+	}
+	if g, w := got, wantProbeEnv(bin, home); fmt.Sprint(g) != fmt.Sprint(w) {
+		t.Fatalf("child env\n got %v\nwant %v", g, w)
+	}
+	if _, err := os.Stat(home); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("probe HOME %q not removed: %v", home, err)
+	}
+}
+
+func TestTexEnv_AppCacheIsLayeredBehindTheRunCache(t *testing.T) {
+	t.Parallel()
+	env := envMap(t, TexEnv("/opt/tl/bin/lualatex", "/b", "/app/cache", "linux", func(string) string { return "/leak" }))
+	if want := filepath.Join("/b", ".texmf-var") + string(filepath.ListSeparator) + "/app/cache"; env["TEXMFCACHE"] != want {
+		t.Errorf("TEXMFCACHE = %q, want %q", env["TEXMFCACHE"], want)
+	}
+	if env["TEXMFVAR"] != filepath.Join("/b", ".texmf-var") {
+		t.Errorf("TEXMFVAR = %q, want the per-run cache", env["TEXMFVAR"])
+	}
+	for k, v := range env {
+		if strings.Contains(v, "/leak") {
+			t.Errorf("%s = %q came from the parent on linux", k, v)
+		}
 	}
 }
