@@ -493,3 +493,105 @@ func TestAssetRule_IncludePDF(t *testing.T) {
 		{astTex, 12, 1, `\includepdf file "` + secret + `.pdf" is outside project`},
 	})
 }
+
+// LW-171 acceptance 1 and 2: only the file entries of an \includepdfmerge
+// list are checked, the page ranges are not.
+func TestAssetRule_IncludePDFMerge(t *testing.T) {
+	root := astProject(t, "assets/y.pdf", "assets/z.pdf")
+	assertAst(t, checkAstTex(root, `\includepdfmerge{../x.pdf,1-2,assets/y.pdf}`), []astHit{
+		{astTex, 1, 1, `\includepdfmerge file "../x.pdf.pdf" is outside project`},
+	})
+	clean := strings.Join([]string{
+		`\includepdfmerge{assets/y.pdf}`,
+		`\includepdfmerge[nup=2x1]{assets/y, 1-3, assets/z.pdf, last, -, 2-, last-1}`,
+		`\includepdfmerge{assets/y.pdf,,assets/z}`, // an empty entry is a blank page
+	}, "\n")
+	if got := checkAstTex(root, clean); got != nil {
+		t.Fatalf("clean merge lists: got %+v, want nil", got)
+	}
+}
+
+// The edge cases of the \includepdfmerge list.
+func TestAssetRule_IncludePDFMergeEntries(t *testing.T) {
+	root := astProject(t, "assets/a.pdf", "assets/{b}.pdf", "3.pdf", "docs/c")
+	secret := astOutsideFile(t)
+
+	src := strings.Join([]string{
+		`\includepdfmerge {  assets/a , 2 ,  ../p.pdf , 1-2}`, // 1: spaces trimmed
+		`\includepdfmerge{assets/a,../1-2}`,                   // 2: not a range, so a file
+		`\includepdfmerge{3,1}`,                               // 3: the first entry is a file even when it looks like a page
+		`\includepdfmerge{4}`,                                 // 4: likewise, and missing
+		`\includepdfmerge{assets/a,1-2-3}`,                    // 5: not a range, so a file, missing
+		`\includepdfmerge{docs/c,last}`,                       // 6: no extension: c.pdf, then c
+		`\includepdfmerge{assets/{a},{1,2},` + secret + `}`,   // 7: braces join, so {1,2} is the file "1,2", as in pdfpages
+		`\includepdfmerge{assets/a, \jobname, /etc/passwd}`,   // 8: a macro stops the list
+		`\includepdfmerge{/abs.pdf, \foo{x}, /etc/passwd}`,    // 9: entries before the macro are checked
+		`\includepdfmerge{assets/a,%`, `  ../q.pdf}`,          // 10-11: comments ignored, the list spans lines
+		`\includepdfmerge{assets/a,^^2e^^2e/r.pdf,/etc/passwd}`,       // 12: ^^ is reported, then reading stops
+		`\includepdfmerge{#1,/etc/passwd}`,                            // 13: a macro parameter stops the list
+		`\includepdfmerge[pagecommand={\thispagestyle{empty}}]{../s}`, // 14: the optional argument is skipped
+		`\includepdfmerge{,, 1}`,                                      // 15: empty entries skipped, then the first file
+		`\includepdfmerge{../t.pdf`,                                   // 16: never closes: skipped
+	}, "\n")
+	assertAst(t, checkAstTex(root, src), []astHit{
+		{astTex, 1, 1, `\includepdfmerge file "../p.pdf.pdf" is outside project`},
+		{astTex, 2, 1, `\includepdfmerge file "../1-2.pdf" is outside project`},
+		{astTex, 4, 1, `\includepdfmerge file "4" not found (tried "4.pdf", "4")`},
+		{astTex, 5, 1, `\includepdfmerge file "1-2-3" not found`},
+		{astTex, 7, 1, `\includepdfmerge file "1,2" not found (tried "1,2.pdf", "1,2")`},
+		{astTex, 7, 1, `\includepdfmerge file "` + secret + `.pdf" is outside project`},
+		{astTex, 9, 1, `\includepdfmerge file "/abs.pdf.pdf" is outside project`},
+		{astTex, 10, 1, `\includepdfmerge file "../q.pdf.pdf" is outside project`},
+		{astTex, 12, 1, `\includepdfmerge file argument "^^2e^^2e/r.pdf" uses ^^ notation`},
+		{astTex, 14, 1, `\includepdfmerge file "../s.pdf" is outside project`},
+		{astTex, 15, 1, `\includepdfmerge file "1" not found`},
+	})
+}
+
+func TestMergeEntries(t *testing.T) {
+	cases := []struct {
+		src  string
+		want []string
+	}{
+		{`\includepdfmerge{a.pdf,1-2,b.pdf}`, []string{"a.pdf", "b.pdf"}},
+		{`\includepdfmerge{ a , 3 , b }`, []string{"a", "b"}},
+		{`\includepdfmerge{1,2,x}`, []string{"1", "x"}},
+		{`\includepdfmerge{a,{1,2}}`, []string{"a", "1,2"}},
+		{`\includepdfmerge{a,last-,-3,x/1-2}`, []string{"a", "x/1-2"}},
+		{`\includepdfmerge{}`, nil},
+		{`\includepdfmerge{a,\x,b}`, []string{"a"}},
+		{`\includepdfmerge{a\x,b}`, nil},
+		{`\includepdfmerge x`, nil},
+		{`\includepdfmerge[nup=2x2]{a}`, []string{"a"}},
+	}
+	for _, c := range cases {
+		got := mergeEntries(Lex(c.src), 1)
+		if !reflect.DeepEqual(got, c.want) {
+			t.Errorf("%s: got %q, want %q", c.src, got, c.want)
+		}
+	}
+}
+
+// LW-171 acceptance 3: a symlink whose target is an absolute path inside
+// the project is refused by the build; the message says so and asks for a
+// relative symlink or a copy instead of "path escapes from parent".
+func TestAssetRule_AbsoluteSymlinkInsideProject(t *testing.T) {
+	root := astProject(t, "real/fig.png", "real/sub/doc.pdf")
+	astSymlink(t, root, "assets/abs.png", filepath.Join(root, "real", "fig.png"))
+	astSymlink(t, root, "assets/dir", filepath.Join(root, "real", "sub"))
+	got := AssetRule{}.Check(Input{
+		FilePath: astTex, ProjectRoot: root,
+		Source: "\\includegraphics{assets/abs.png}\n\\includepdfmerge{assets/dir/doc.pdf}",
+		Docs:   []ast.Document{astDoc("assets/abs.png")},
+	})
+	assertAst(t, got, []astHit{
+		{astNode, 0, 0, `"assets/abs.png", which goes through the symlink "assets/abs.png", whose target is an absolute path`},
+		{astTex, 1, 1, `\includegraphics file "assets/abs.png" goes through the symlink "assets/abs.png", whose target is an absolute path`},
+		{astTex, 2, 1, `\includepdfmerge file "assets/dir/doc.pdf.pdf" goes through the symlink "assets/dir", whose target is an absolute path`},
+	})
+	for _, d := range got {
+		if strings.Contains(d.Message, "escapes") || d.Suggestion != astAbsLinkSuggestion {
+			t.Errorf("message %q, suggestion %q", d.Message, d.Suggestion)
+		}
+	}
+}
