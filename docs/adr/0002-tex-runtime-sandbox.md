@@ -440,6 +440,13 @@ decided. The ADR stays **Proposed** until the architect merges it.
    solver preset), the export requires a per-project "trust this project's TeX"
    confirmation. This applies to **every engine**, not only lualatex (E8, E13). If the user
    declines, the export of the custom TeX is blocked.
+   **Amended by D-38:** the same confirmation applies at level `none` when the export
+   loads **imported fonts** (font files the project brought in, not TeX Live or system
+   fonts). This includes the luaotfload warm-up. Imported font files are untrusted input
+   that the engine parses, so without an OS sandbox they need the same trust as custom
+   TeX. If the user declines, an export that loads imported fonts is blocked, and so is its
+   warm-up. Profiles that use only TeX Live or system fonts and no custom TeX still need no
+   confirmation.
 2. **TEXMFHOME is isolated.** Personal packages and fonts come in only through an explicit
    import mechanism, which copies them into the build dir (follow-up card).
 3. **Landlock** lands in the card that comes right after LW-050, and before any release that
@@ -541,7 +548,8 @@ dropped. That includes:
 - **When the sandbox level is `none`,** ruling 1 applies to every engine: custom TeX runs
   only after the per-project trust confirmation. If it is declined, the export of custom TeX
   is blocked. Generated content (texgen output and signed solver presets) needs no
-  confirmation.
+  confirmation. Imported fonts count as untrusted input here (D-38): at level `none`, an
+  export or warm-up that loads them needs the same confirmation.
 - **The generated-content exemption relies on one condition:** every file argument that
   generated TeX emits (`\includegraphics`, `\input`, font `Path`) is a project-relative
   `assets/...` path whose file is a read-only copy in the build dir, placed by
@@ -611,6 +619,8 @@ How rlimits are applied:
   the 120 s pass budget matters.
 - **The warm-up runs sandboxed.** It uses the same trampoline, the same derived grants (§7)
   and the same limits as a normal run, because it parses imported, untrusted font files.
+  When no OS sandbox is available (level `none`), a warm-up whose font set includes
+  imported fonts runs only after the ruling-1 trust confirmation (D-38).
   It differs in two ways only:
   - the app cache is granted read-write and used as `TEXMFVAR`;
   - its `luaotfload.conf` keeps `location-precedence = texmf` but leaves `update-live` at
@@ -756,7 +766,7 @@ R-5 and R-11 belong to follow-up cards and are listed after this section.
    app cache.
 - **R-9** Report the sandbox level and the limits applied in the export diagnostics. Apply
    ruling 1 (trust confirmation, for any engine) when the level is `none` and the profile
-   has custom TeX.
+   has custom TeX or loads imported fonts (D-38), the luaotfload warm-up included.
 - **R-10** Map every failure to a clear diagnostic and fail that profile only (the rest of
    the batch goes on, per BLOCK_POLICY). The failures are: a non-zero exit, a timeout, a
    `SIGXFSZ` or truncated output, an out-of-memory error, a watchdog kill, and a read-back
