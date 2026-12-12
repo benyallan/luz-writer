@@ -7,6 +7,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"syscall"
 
@@ -28,12 +29,15 @@ import (
 //     here too) and name an existing regular file. Diagnostics carry the
 //     document's file, nodes/<nodeId>.ast.json, and name the block;
 //   - the literal file argument of `\includegraphics`, `\includepdf`
-//     (pdfpages), `\input`, `\include` and `\addbibresource` in
+//     (pdfpages), `\input`, `\include` and `\addbibresource`, and the
+//     literal file entries of `\includepdfmerge` (pdfpages), in
 //     Input.Source, read with Lex, so references inside `%` comments and
 //     verbatim material are ignored. `\includegraphics{x}` without an
 //     extension tries x.pdf, x.png and x.jpg in that order;
 //     `\includepdf{x}` tries x.pdf and then x, as pdfpages does on every
-//     engine, even when x already ends in .pdf; `\input{x}` and
+//     engine, even when x already ends in .pdf, and so does every file
+//     entry of `\includepdfmerge` (see mergeEntries for which entries of
+//     its list are files and which are page ranges); `\input{x}` and
 //     `\include{x}` try x.tex and then x, unless x already ends in .tex;
 //     `\addbibresource` is taken as is.
 //     The first candidate that exists decides, as in TeX, so a candidate
@@ -45,7 +49,10 @@ import (
 // NUL byte or a symlink that resolves outside the project is reported as
 // "outside project", and nothing outside the project is ever opened.
 // Existence is then checked through an *os.Root on the project, which
-// cannot follow a link out of it. A missing file, or one that is not a
+// cannot follow a link out of it. A symlink whose target is an absolute
+// path is refused by the *os.Root, and by the build, even when the target
+// lies inside the project; it is reported with a request to use a
+// relative symlink or a copy. A missing file, or one that is not a
 // regular file, is reported as "not found".
 //
 // A TeX argument that is not literal text (it holds a control sequence, or
@@ -53,7 +60,11 @@ import (
 // statically and is skipped: PF-DOC-006 rejects non-literal `\input` and
 // `\include` arguments and the runtime sandbox is the boundary (D-21,
 // D-22). An argument written with `^^` notation is reported as an error,
-// because TeX decodes it to a path this rule cannot see.
+// because TeX decodes it to a path this rule cannot see. In an
+// `\includepdfmerge` list the entries before the first non-literal or
+// `^^` entry are checked, since whether an entry is a file or a page range
+// depends only on the entries before it; the entries from there on are
+// skipped.
 type AssetRule struct{}
 
 // astRuleCode is the code of AssetRule.
@@ -66,7 +77,12 @@ const (
 	astAssetsSuggestion  = `move the image under the project's assets/ directory`
 	astEncodedSuggestion = "write the file name as plain text, without ^^ notation"
 	astCleanSuggestion   = `write the path as assets/<dir>/<file>, with "/" separators and no empty, "." or ".." segment`
+	astAbsLinkSuggestion = "replace the symlink with a relative symlink or with a copy of the file"
 )
+
+// astAbsLinkMsg is the message tail for a path that goes through a symlink
+// whose target is absolute: the *os.Root, and the build, refuse to follow it.
+const astAbsLinkMsg = "goes through the symlink %q, whose target is an absolute path, so the build refuses to follow it"
 
 // astImageExtensions are the extensions tried, in order, for an
 // `\includegraphics` file given without one (card contract).
@@ -125,6 +141,8 @@ func checkDocAssets(r *assetResolver, doc ast.Document) []PreFlightDiagnostic {
 		switch {
 		case st == resolveOutside:
 			report("which is outside project", astOutsideSuggestion)
+		case st == resolveAbsLink:
+			report("which "+fmt.Sprintf(astAbsLinkMsg, r.absLink), astAbsLinkSuggestion)
 		case !strings.HasPrefix(rel, astAssetsPrefix):
 			report("which is not under assets/, so the exporter does not copy it", astAssetsSuggestion)
 		case fsutil.CheckAssetPath(rel) != nil:
@@ -185,6 +203,8 @@ func checkTexFiles(r *assetResolver, in Input) []PreFlightDiagnostic {
 				continue
 			case resolveOutside:
 				report(fmt.Sprintf("%s file %q is outside project", ref.cmd, c), astOutsideSuggestion)
+			case resolveAbsLink:
+				report(fmt.Sprintf("%s file %q "+astAbsLinkMsg, ref.cmd, c, r.absLink), astAbsLinkSuggestion)
 			default:
 				report(fmt.Sprintf("%s file %q cannot be checked: %v", ref.cmd, c, err), astMissingSuggestion)
 			}
@@ -219,7 +239,7 @@ func texCandidates(cmd, arg string) []string {
 			}
 			return c
 		}
-	case `\includepdf`:
+	case `\includepdf`, `\includepdfmerge`:
 		return []string{arg + ".pdf", arg}
 	case `\input`, `\include`:
 		if !strings.HasSuffix(arg, ".tex") {
@@ -238,8 +258,9 @@ type texFileRef struct {
 
 // texFileRefs returns the literal file arguments of every
 // `\includegraphics`, `\includepdf`, `\input`, `\include` and
-// `\addbibresource` in toks, in source order. Non-literal arguments and `#`
-// macro parameters are skipped.
+// `\addbibresource`, and the literal file entries of every
+// `\includepdfmerge`, in toks, in source order. Non-literal arguments and
+// `#` macro parameters are skipped.
 func texFileRefs(toks []Token) []texFileRef {
 	var refs []texFileRef
 	for i, t := range toks {
@@ -248,6 +269,11 @@ func texFileRefs(toks []Token) []texFileRef {
 		}
 		switch t.Value {
 		case `\includegraphics`, `\includepdf`, `\input`, `\include`, `\addbibresource`:
+		case `\includepdfmerge`:
+			for _, f := range mergeEntries(toks, i+1) {
+				refs = append(refs, texFileRef{cmd: t.Value, arg: f, line: t.Line, col: t.Column})
+			}
+			continue
 		default:
 			continue
 		}
@@ -269,25 +295,10 @@ func texFileRefs(toks []Token) []texFileRef {
 // the primitive form is read: the file name runs up to the next space.
 // ok is false when the argument is missing or holds a control sequence.
 func fileArg(toks []Token, i int, cmd string) (arg string, ok bool) {
-	i, rest := skipArgSpace(toks, i, "")
-	maxOpt := 0
-	switch cmd {
-	case `\includegraphics`:
-		maxOpt = 2
-		if strings.HasPrefix(rest, "*") {
-			i, rest = skipArgSpace(toks, i, rest[1:])
-		}
-	case `\includepdf`, `\addbibresource`:
-		maxOpt = 1
+	i, rest, ok := argStart(toks, i, cmd)
+	if !ok {
+		return "", false
 	}
-	for n := 0; n < maxOpt && strings.HasPrefix(rest, "["); n++ {
-		i, rest, ok = skipOptional(toks, i, rest[1:])
-		if !ok {
-			return "", false
-		}
-		i, rest = skipArgSpace(toks, i, rest)
-	}
-
 	if rest != "" {
 		if cmd != `\input` {
 			return "", false
@@ -320,6 +331,125 @@ func fileArg(toks []Token, i int, cmd string) (arg string, ok bool) {
 		}
 	}
 	return "", false
+}
+
+// argStart skips, before the mandatory argument of cmd whose arguments
+// start at toks[i], what TeX skips (see skipArgSpace), the star of
+// `\includegraphics*` and the optional arguments: up to two for
+// `\includegraphics` and one for `\includepdf`, `\includepdfmerge` and
+// `\addbibresource`. It returns the index of the next unread token and the
+// unread tail of the current Text token. ok is false when an optional
+// argument never closes.
+func argStart(toks []Token, i int, cmd string) (int, string, bool) {
+	i, rest := skipArgSpace(toks, i, "")
+	maxOpt := 0
+	switch cmd {
+	case `\includegraphics`:
+		maxOpt = 2
+		if strings.HasPrefix(rest, "*") {
+			i, rest = skipArgSpace(toks, i, rest[1:])
+		}
+	case `\includepdf`, `\includepdfmerge`, `\addbibresource`:
+		maxOpt = 1
+	}
+	for n := 0; n < maxOpt && strings.HasPrefix(rest, "["); n++ {
+		var ok bool
+		i, rest, ok = skipOptional(toks, i, rest[1:])
+		if !ok {
+			return i, "", false
+		}
+		i, rest = skipArgSpace(toks, i, rest)
+	}
+	return i, rest, true
+}
+
+// astPageRange matches an `\includepdfmerge` list entry that pdfpages
+// reads as a page range (\AM@checkrange): a page, "last" or nothing,
+// optionally followed by "-" and a page, "last" or nothing. "1", "3-5",
+// "-", "2-" and "last-1" are ranges; "1-2-3", "a.pdf" and "../1-2" are not.
+var astPageRange = regexp.MustCompile(`^([0-9]*|last)(-([0-9]*|last))?$`)
+
+// mergeEntries returns the file entries of the `\includepdfmerge` whose
+// arguments start at toks[i], trimmed, in order. Its mandatory argument is
+// a comma-separated list `file[,pages][,file[,pages]]...`, read the way
+// pdfpages reads it (\AM@readlist, \AM@range@or@docname):
+//
+//   - an entry is trimmed of spaces; an empty entry is a blank page;
+//   - the first non-empty entry is always a file, even "1";
+//   - a later entry is a page range when it matches astPageRange, and a
+//     file otherwise, so "../1-2" is a file.
+//
+// A brace group inside the list is part of the entry around it, its braces
+// dropped, and a comma inside it does not split the entry. Comments are
+// ignored. Reading stops at the first entry that holds a control sequence
+// or a `#` (it may expand to anything, commas included) and after the
+// first entry that uses `^^` notation (TeX may decode it to a page range):
+// that entry is returned only for the `^^` case, so checkTexFiles reports
+// it. Nothing is returned when the argument is missing or never closes.
+func mergeEntries(toks []Token, i int) []string {
+	i, rest, ok := argStart(toks, i, `\includepdfmerge`)
+	if !ok || rest != "" || i >= len(toks) || toks[i].Kind != BeginGroup {
+		return nil
+	}
+	var (
+		entries  []string
+		cur      strings.Builder
+		stopped  bool // a non-literal or ^^ entry ended the readable part
+		haveFile bool
+	)
+	flush := func() {
+		if stopped {
+			return
+		}
+		e := strings.TrimSpace(cur.String())
+		cur.Reset()
+		switch {
+		case e == "":
+		case strings.Contains(e, "#"):
+			stopped = true
+		case strings.Contains(e, "^^"):
+			entries = append(entries, e)
+			stopped = true
+		case !haveFile || !astPageRange.MatchString(e):
+			entries = append(entries, e)
+			haveFile = true
+		}
+	}
+	depth := 0
+	for i++; i < len(toks); i++ {
+		t := toks[i]
+		switch t.Kind {
+		case Text:
+			if depth > 0 {
+				cur.WriteString(t.Value)
+				continue
+			}
+			parts := strings.Split(t.Value, ",")
+			for k, p := range parts {
+				if k > 0 {
+					flush()
+				}
+				cur.WriteString(p)
+			}
+		case Comment:
+		case BeginGroup:
+			depth++
+		case EndGroup:
+			if depth == 0 {
+				flush()
+				return entries
+			}
+			depth--
+		default:
+			// A control sequence: the entry it is in, and every entry
+			// after it, cannot be classified.
+			if !stopped {
+				cur.Reset()
+				stopped = true
+			}
+		}
+	}
+	return nil
 }
 
 // skipOptional skips an optional `[...]` argument whose opening bracket was
@@ -359,6 +489,7 @@ const (
 	resolveMissing                      // inside the project, but not an existing regular file
 	resolveOutside                      // resolves outside the project
 	resolveError                        // could not be checked
+	resolveAbsLink                      // goes through a symlink with an absolute target (assetResolver.absLink)
 )
 
 // errNoProjectRoot is reported when Input.ProjectRoot is empty.
@@ -371,6 +502,7 @@ type assetResolver struct {
 	root     *os.Root
 	rootErr  error
 	opened   bool
+	absLink  string // the link found by the last resolveAbsLink result
 }
 
 // resolve classifies rel. The containment check (fsutil.SafeJoin) always
@@ -395,10 +527,15 @@ func (r *assetResolver) resolve(rel string) (resolveStatus, error) {
 	if r.rootErr != nil {
 		return resolveError, fmt.Errorf("project root cannot be opened: %w", r.rootErr)
 	}
-	info, err := r.root.Stat(filepath.Clean(filepath.FromSlash(rel)))
+	clean := filepath.Clean(filepath.FromSlash(rel))
+	info, err := r.root.Stat(clean)
 	if err != nil {
 		if isNotFound(err) {
 			return resolveMissing, nil
+		}
+		if link, ok := r.absoluteLink(clean); ok {
+			r.absLink = link
+			return resolveAbsLink, nil
 		}
 		return resolveError, err
 	}
@@ -406,6 +543,33 @@ func (r *assetResolver) resolve(rel string) (resolveStatus, error) {
 		return resolveMissing, nil
 	}
 	return resolveFound, nil
+}
+
+// absoluteLink returns the first prefix of the cleaned relative path clean
+// that is a symlink whose target is an absolute path, slash separated. The
+// *os.Root refuses to follow such a link even when the target lies inside
+// the project (SafeJoin has already checked that it does); so does the
+// build. Every lookup goes through the *os.Root.
+func (r *assetResolver) absoluteLink(clean string) (string, bool) {
+	segs := strings.Split(clean, string(filepath.Separator))
+	for k := range segs {
+		p := filepath.Join(segs[:k+1]...)
+		info, err := r.root.Lstat(p)
+		if err != nil {
+			return "", false
+		}
+		if info.Mode()&fs.ModeSymlink == 0 {
+			continue
+		}
+		target, err := r.root.Readlink(p)
+		if err != nil {
+			return "", false
+		}
+		if filepath.IsAbs(target) || filepath.VolumeName(target) != "" || strings.HasPrefix(target, string(filepath.Separator)) {
+			return filepath.ToSlash(p), true
+		}
+	}
+	return "", false
 }
 
 // close releases the *os.Root, if one was opened.
