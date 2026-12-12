@@ -890,3 +890,44 @@ func plULID(t *testing.T) string {
 	}
 	return id
 }
+
+func TestPDFPipeline_RealTrustGateWithoutSandbox(t *testing.T) {
+	// The real RunTex (fake engine): with the Landlock derivation failing (level none, LW-175),
+	// custom TeX needs PDFDeps.TrustConfirmed; generated TeX does not.
+	old := sandboxLevelFor
+	sandboxLevelFor = func(string, string, []string) string { return engines.SandboxLevelNone }
+	t.Cleanup(func() { sandboxLevelFor = old })
+	for _, tc := range []struct {
+		name    string
+		p       workspace.ExportProfile
+		trust   func(string) bool
+		wantErr error
+	}{
+		{"solver runs untrusted", plProfile(plCompMerged), nil, nil},
+		{"custom_file refused untrusted", plCustom(plProfile(plCompMerged)), nil, ErrTexUntrusted},
+		{"custom_file refused when declined", plCustom(plProfile(plCompMerged)), func(string) bool { return false }, ErrTexUntrusted},
+		{"custom_file runs when confirmed", plCustom(plProfile(plCompMerged)), func(string) bool { return true }, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, dir := plProject(t, nil)
+			runner := &fakeTexRunner{pass: okPass(t)}
+			pp := plPipeline(t, s, &fakeTex{}, 1)
+			pp.runTex = RunTex
+			pp.deps.Runner = runner
+			pp.deps.TrustConfirmed = tc.trust
+			res := pp.Run(context.Background(), tc.p, nil)
+			if tc.wantErr != nil {
+				if !errors.Is(res.Err, tc.wantErr) || runner.count() != 0 {
+					t.Fatalf("Err = %v, engine calls %d; want %v before any engine", res.Err, runner.count(), tc.wantErr)
+				}
+				return
+			}
+			if res.Err != nil || len(res.Artifacts) != 1 || runner.count() == 0 {
+				t.Fatalf("Err = %v, artifacts %+v, engine calls %d", res.Err, res.Artifacts, runner.count())
+			}
+			if len(buildEntries(t, dir)) != 0 {
+				t.Errorf("build dir not cleaned")
+			}
+		})
+	}
+}
