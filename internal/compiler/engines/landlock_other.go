@@ -15,8 +15,13 @@ type sandboxPlan struct {
 	grants   []string
 }
 
-// sandboxLevel is the level a trampoline run reaches on this platform.
-func sandboxLevel() string { return SandboxLevelNone }
+// sandboxLevel is the level a trampoline run reaches on this platform. It is
+// a variable, as on Linux, so that tests can replace it.
+var sandboxLevel = func() string { return SandboxLevelNone }
+
+// SandboxLevelFor reports the level a RunWith with Limits of engine
+// reaches: always SandboxLevelNone here, the level the trampoline reports.
+func SandboxLevelFor(engine, buildDir string, env []string) string { return SandboxLevelNone }
 
 // planSandbox returns an empty plan: no sandbox is applied.
 var planSandbox = func(*exec.Cmd) (sandboxPlan, error) { return sandboxPlan{}, nil }

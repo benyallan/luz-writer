@@ -34,6 +34,19 @@ type RunOptions struct {
 	// Where the trampoline is not supported the program runs directly and
 	// the limits are not applied; callers report that (ADR-0002 R-9).
 	Limits *Limits
+	// SandboxLevel is the lowest OS sandbox level the caller's trust gate
+	// accepted for this run (ruling 1, LW-175): one of the SandboxLevel*
+	// names, or empty. Empty accepts nothing below the machine level
+	// (SandboxLevel()): a run whose grants cannot be derived is refused.
+	// Only an explicit SandboxLevelNone lets such a run go on without a
+	// Landlock ruleset. It is a floor, never a request to weaken the
+	// sandbox: when the grants can be derived the machine-level ruleset is
+	// always applied. Any other value is an error. Used with Limits only.
+	SandboxLevel string
+	// OnSandboxLevel, when set, is called once the trampoline exec'd the
+	// program, with the level it reported having reached. It is not called
+	// when the trampoline is not used or the run was refused.
+	OnSandboxLevel func(level string)
 }
 
 // Limits are the per-process resource limits the trampoline applies with
@@ -143,8 +156,20 @@ const (
 // Landlock ABI, then a self-check that a restricted thread really cannot
 // open an ungranted path. It is SandboxLevelNone when Landlock is missing,
 // disabled or ineffective, and on every other platform. A run that cannot
-// reach this level is refused, never run below it (ErrTrampoline).
+// reach this level is refused, never run below it (ErrTrampoline), unless
+// its caller accepted a lower one (RunOptions.SandboxLevel). SandboxLevelFor
+// is the level of one given run.
 func SandboxLevel() string { return sandboxLevel() }
+
+// validAcceptedLevel reports whether level may be passed as
+// RunOptions.SandboxLevel: empty or one of the SandboxLevel* names.
+func validAcceptedLevel(level string) bool {
+	switch level {
+	case "", SandboxLevelNone, SandboxLevelLandlockFS, SandboxLevelLandlockFSNet:
+		return true
+	}
+	return false
+}
 
 // DefaultMaxOutputBytes is how much stdout and how much stderr ExecRunner
 // keeps when MaxOutputBytes is zero. Anything past it is discarded.
@@ -199,7 +224,11 @@ func (r ExecRunner) Run(ctx context.Context, dir string, name string, args ...st
 func (r ExecRunner) RunWith(ctx context.Context, opts RunOptions, name string, args ...string) ([]byte, []byte, error) {
 	env := make([]string, len(opts.Env))
 	copy(env, opts.Env)
-	return r.run(ctx, runSpec{dir: opts.Dir, env: env, limits: opts.Limits}, name, args)
+	if !validAcceptedLevel(opts.SandboxLevel) {
+		return nil, nil, fmt.Errorf("%w: unknown accepted sandbox level %q", ErrTrampoline, opts.SandboxLevel)
+	}
+	return r.run(ctx, runSpec{dir: opts.Dir, env: env, limits: opts.Limits,
+		accepted: opts.SandboxLevel, onLevel: opts.OnSandboxLevel}, name, args)
 }
 
 // runSpec is what run needs besides the program and its arguments.
@@ -208,6 +237,8 @@ type runSpec struct {
 	env        []string // used when inheritEnv is false; never nil then
 	inheritEnv bool
 	limits     *Limits
+	accepted   string             // RunOptions.SandboxLevel
+	onLevel    func(level string) // RunOptions.OnSandboxLevel
 }
 
 func (r ExecRunner) run(ctx context.Context, spec runSpec, name string, args []string) ([]byte, []byte, error) {
@@ -240,7 +271,7 @@ func (r ExecRunner) run(ctx context.Context, spec runSpec, name string, args []s
 	var tramp *trampolineRun
 	if spec.limits != nil && TrampolineSupported() {
 		var err error
-		if tramp, err = newTrampolineRun(cmd, *spec.limits); err != nil {
+		if tramp, err = newTrampolineRun(cmd, *spec.limits, spec.accepted); err != nil {
 			return nil, nil, err
 		}
 		defer tramp.close()
@@ -265,7 +296,15 @@ func (r ExecRunner) run(ctx context.Context, spec runSpec, name string, args []s
 	tree.release()
 	if tramp != nil {
 		if terr := tramp.wait(); terr != nil {
+			if ctx.Err() != nil && err != nil {
+				// Killed by the context before the trampoline reported a
+				// level: the cancellation is the cause, not the trampoline.
+				return stdout.Bytes(), stderr.Bytes(), errors.Join(err, terr)
+			}
 			return stdout.Bytes(), stderr.Bytes(), terr
+		}
+		if spec.onLevel != nil {
+			spec.onLevel(tramp.reachedLevel())
 		}
 	}
 	if err != nil && !spec.inheritEnv {

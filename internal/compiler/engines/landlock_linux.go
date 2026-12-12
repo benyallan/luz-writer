@@ -326,10 +326,32 @@ func probeThisThread(abi int) bool {
 	return landlockSelfCheck()
 }
 
+// SandboxLevelFor reports the OS sandbox level a RunWith with Limits of
+// engine in buildDir, with env as its environment, reaches on this machine:
+// SandboxLevel(), or SandboxLevelNone when the run's grants cannot be
+// derived (kpsewhich missing or broken, an unsafe build dir). The caller's
+// trust gate (ruling 1) decides on this level before any engine starts and
+// passes it as RunOptions.SandboxLevel, so a derivation failure is routed to
+// the gate instead of refusing the run (LW-175). The derivation is cached
+// per engine path and modification time, so the run reuses it.
+func SandboxLevelFor(engine, buildDir string, env []string) string {
+	level := SandboxLevel()
+	if level == SandboxLevelNone {
+		return level
+	}
+	cmd := &exec.Cmd{Path: engine, Args: []string{engine}, Dir: buildDir, Env: env}
+	if _, err := planSandbox(cmd); err != nil {
+		slog.Warn("tex sandbox: grants cannot be derived; the run is at level none", "engine", engine, "error", err)
+		return SandboxLevelNone
+	}
+	return level
+}
+
 // planSandbox derives the sandbox plan of the run cmd describes (cmd.Path
 // the engine, cmd.Dir the build dir, cmd.Env its §2 environment). It is a
 // variable so that tests can replace it. An error means no safe grant set
-// could be derived; the run is then refused (fail closed).
+// could be derived; the run then reaches level none, and goes on without a
+// ruleset only when the caller's trust gate accepted that (admitSandbox).
 var planSandbox func(cmd *exec.Cmd) (sandboxPlan, error)
 
 // The derivation itself runs kpsewhich through RunWith, so planSandbox is

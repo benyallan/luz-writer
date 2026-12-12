@@ -166,7 +166,10 @@ type TexRunResult struct {
 	Passes int
 	// Log is the end (at most 16 MiB) of the last pass's .log.
 	Log string
-	// SandboxLevel is the OS sandbox level of the run (engines.SandboxLevel*).
+	// SandboxLevel is the OS sandbox level of the run (engines.SandboxLevel*): the level the
+	// trampoline reported having reached (the lowest over the passes), or, before any pass ran or
+	// where there is no trampoline, the level the trust gate decided on (engines.SandboxLevelFor).
+	// It is engines.SandboxLevelNone when the Landlock grants cannot be derived (LW-175).
 	SandboxLevel string
 	// Limits are the limits applied.
 	Limits TexLimits
@@ -248,6 +251,13 @@ func RunTex(ctx context.Context, r engines.CommandRunner, binary string, ws *Bui
 		return res, ErrTexRunner
 	}
 
+	// The level this run reaches, before any engine starts: none when the Landlock grants cannot
+	// be derived (LW-175). The app cache only adds a read grant, so the gate derives without it;
+	// each pass then passes this level on as the one accepted, so a derivation that fails later
+	// is refused rather than run below it.
+	res.SandboxLevel = sandboxLevelFor(binary, ws.Dir, engines.TexEnv(binary, ws.Dir, "", runtime.GOOS, os.Getenv))
+	gateLevel := res.SandboxLevel
+
 	// Ruling 1: without an OS sandbox, custom TeX runs only once the user trusts it.
 	if res.SandboxLevel == engines.SandboxLevelNone && opts.HasCustomTeX &&
 		(opts.TrustConfirmed == nil || !opts.TrustConfirmed(res.SandboxLevel)) {
@@ -296,6 +306,14 @@ func RunTex(ctx context.Context, r engines.CommandRunner, binary string, ws *Bui
 		p.interval = defaultTexWatchInterval
 	}
 	p.run.Limits = &engines.Limits{AddressSpace: lim.AddressSpaceBytes, FileSize: lim.FileSizeBytes}
+	p.run.SandboxLevel = gateLevel
+	reached := ""
+	p.run.OnSandboxLevel = func(level string) {
+		if reached == "" || texSandboxRank(level) < texSandboxRank(reached) {
+			reached = level
+		}
+		res.SandboxLevel = reached
+	}
 
 	for pass := 1; pass <= MaxTexPasses; pass++ {
 		res.Passes = pass
@@ -322,6 +340,20 @@ func RunTex(ctx context.Context, r engines.CommandRunner, binary string, ws *Bui
 	}
 	res.PDFPath = filepath.Join(ws.Dir, stem+".pdf")
 	return res, nil
+}
+
+// sandboxLevelFor is engines.SandboxLevelFor; tests replace it to play a failed derivation.
+var sandboxLevelFor = engines.SandboxLevelFor
+
+// texSandboxRank orders the sandbox levels, so that the lowest one reached is reported.
+func texSandboxRank(level string) int {
+	switch level {
+	case engines.SandboxLevelLandlockFS:
+		return 1
+	case engines.SandboxLevelLandlockFSNet:
+		return 2
+	}
+	return 0
 }
 
 // checkMainFile accepts a plain base name ending in .tex and returns it without the extension.

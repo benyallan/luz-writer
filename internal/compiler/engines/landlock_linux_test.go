@@ -331,20 +331,101 @@ func TestTexGrants_FailuresFailClosed(t *testing.T) {
 }
 
 // TestRunWith_GrantDerivationFailureRefusesTheRun checks the run side of
-// fail closed: when the grants cannot be derived the engine never starts.
+// fail closed: when the grants cannot be derived and the caller did not
+// explicitly accept level none (an empty RunOptions.SandboxLevel, or a
+// Landlock level), the engine never starts.
 func TestRunWith_GrantDerivationFailureRefusesTheRun(t *testing.T) {
-	if SandboxLevel() == SandboxLevelNone {
-		t.Skip("no Landlock on this kernel: no grants are derived")
+	needLandlock(t)
+	f := newFakeTeX(t, "", "", "", 1)
+	for _, accepted := range []string{"", SandboxLevelLandlockFS, SandboxLevelLandlockFSNet} {
+		build := t.TempDir()
+		reported := false
+		_, _, err := ExecRunner{}.RunWith(context.Background(), RunOptions{Dir: build, Env: []string{},
+			Limits: &Limits{}, SandboxLevel: accepted, OnSandboxLevel: func(string) { reported = true }}, f.engine)
+		if !errors.Is(err, ErrTrampoline) || !strings.Contains(err.Error(), "sandbox level none") {
+			t.Fatalf("accepted %q: err = %v, want ErrTrampoline at level none", accepted, err)
+		}
+		if _, err := os.Stat(filepath.Join(build, "ran")); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("accepted %q: the engine ran without a sandbox (stat ran: %v)", accepted, err)
+		}
+		if reported {
+			t.Fatalf("accepted %q: a level was reported for a refused run", accepted)
+		}
 	}
+}
+
+// TestRunWith_GrantDerivationFailureRunsAtNoneWhenAccepted checks the
+// LW-175 route: with a failing kpsewhich, SandboxLevelFor reports none, and
+// a run whose gate accepted none goes on with no ruleset at all and reports
+// level none.
+func TestRunWith_GrantDerivationFailureRunsAtNoneWhenAccepted(t *testing.T) {
+	needLandlock(t)
 	f := newFakeTeX(t, "", "", "", 1)
 	build := t.TempDir()
-	_, _, err := ExecRunner{}.RunWith(context.Background(),
-		RunOptions{Dir: build, Env: []string{}, Limits: &Limits{}}, f.engine)
-	if !errors.Is(err, ErrTrampoline) || !strings.Contains(err.Error(), "sandbox level none") {
-		t.Fatalf("err = %v, want ErrTrampoline at level none", err)
+	if lvl := SandboxLevelFor(f.engine, build, []string{}); lvl != SandboxLevelNone {
+		t.Fatalf("SandboxLevelFor = %q with a failing kpsewhich, want none", lvl)
 	}
-	if _, err := os.Stat(filepath.Join(build, "ran")); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("the engine ran without a sandbox (stat ran: %v)", err)
+	var reached []string
+	_, _, err := ExecRunner{}.RunWith(context.Background(), RunOptions{Dir: build, Env: []string{},
+		Limits: &Limits{}, SandboxLevel: SandboxLevelNone,
+		OnSandboxLevel: func(l string) { reached = append(reached, l) }}, f.engine)
+	if err != nil {
+		t.Fatalf("RunWith: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(build, "ran")); err != nil {
+		t.Fatalf("the engine did not run: %v", err)
+	}
+	if !slices.Equal(reached, []string{SandboxLevelNone}) {
+		t.Fatalf("reached %q, want level none", reached)
+	}
+	// admitSandbox hands the trampoline no ruleset: no grants and nothing
+	// required, never an empty or a broad grant set.
+	cmd := exec.Command(f.engine)
+	cmd.Dir = build
+	cmd.Env = []string{}
+	plan, err := admitSandbox(cmd, SandboxLevelNone)
+	if err != nil || plan.required != "" || plan.grants != nil {
+		t.Fatalf("plan %+v, err %v; want the empty plan", plan, err)
+	}
+}
+
+// TestSandboxLevelFor_HealthyDerivation checks that a working kpsewhich
+// gives the machine level.
+func TestSandboxLevelFor_HealthyDerivation(t *testing.T) {
+	needLandlock(t)
+	tree := filepath.Join(t.TempDir(), "texmf-dist")
+	mkdirs(t, tree)
+	f := newFakeTeX(t, tree, tree, tree, 0)
+	if lvl := SandboxLevelFor(f.engine, t.TempDir(), []string{}); lvl != SandboxLevel() {
+		t.Fatalf("SandboxLevelFor = %q, want the machine level %q", lvl, SandboxLevel())
+	}
+}
+
+// TestRunWith_AcceptedNoneNeverWeakensTheSandbox checks that an accepted
+// level is a floor: when the grants are derived, the machine-level ruleset
+// applies even though the caller accepted none.
+func TestRunWith_AcceptedNoneNeverWeakensTheSandbox(t *testing.T) {
+	needLandlock(t)
+	outside := t.TempDir()
+	secret := filepath.Join(outside, "secret.txt")
+	if err := os.WriteFile(secret, []byte("OUTSIDE-SECRET"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	withPlan(t, sandboxPlan{required: SandboxLevel(), grants: shellGrants(t)})
+	build := t.TempDir()
+	var reached []string
+	out, _, err := ExecRunner{}.RunWith(context.Background(), RunOptions{Dir: build, Limits: &Limits{},
+		SandboxLevel: SandboxLevelNone, OnSandboxLevel: func(l string) { reached = append(reached, l) }},
+		"/bin/sh", "-c", fmt.Sprintf("cat %q && echo LEAK; echo DONE", secret))
+	if err != nil {
+		t.Fatalf("RunWith: %v\n%s", err, out)
+	}
+	if strings.Contains(string(out), "LEAK") || strings.Contains(string(out), "OUTSIDE-SECRET") ||
+		!strings.Contains(string(out), "DONE") {
+		t.Fatalf("the ruleset was not applied:\n%s", out)
+	}
+	if !slices.Equal(reached, []string{SandboxLevel()}) {
+		t.Fatalf("reached %q, want the machine level %q", reached, SandboxLevel())
 	}
 }
 
@@ -385,14 +466,15 @@ func kernelRelease() string {
 	return strings.TrimSpace(string(b))
 }
 
-// runTrampolined runs name through the trampoline like RunWith does and
-// also returns the level the trampoline reported.
-func runTrampolined(t *testing.T, dir string, name string, args ...string) (out, level string, err error) {
+// runTrampolined runs name through the trampoline like RunWith does, with
+// accepted as RunOptions.SandboxLevel, and also returns the level the
+// trampoline reported.
+func runTrampolined(t *testing.T, dir, accepted, name string, args ...string) (out, level string, err error) {
 	t.Helper()
 	cmd := exec.Command(name, args...)
 	cmd.Dir = dir
 	cmd.Env = []string{}
-	tr, err := newTrampolineRun(cmd, Limits{})
+	tr, err := newTrampolineRun(cmd, Limits{}, accepted)
 	if err != nil {
 		return "", "", err
 	}
@@ -466,7 +548,7 @@ ln %[1]q hard && echo LEAK-hardlink
 ls / && echo LEAK-root
 mkdir sub && echo inside > sub/f && cat sub/f && mv sub/f moved && rm moved && echo INSIDE-OK
 `, secret, outside)
-	out, level, err := runTrampolined(t, build, "/bin/sh", "-c", script)
+	out, level, err := runTrampolined(t, build, "", "/bin/sh", "-c", script)
 	if err != nil {
 		t.Fatalf("run: %v\n%s", err, out)
 	}
@@ -491,9 +573,10 @@ func TestTrampoline_IneffectiveRulesetReportsNone(t *testing.T) {
 	needLandlock(t)
 	grants := []string{"x/"}
 
-	// Nothing required: the run goes on, and reports none.
+	// Nothing required and level none accepted: the run goes on, and
+	// reports none.
 	withPlan(t, sandboxPlan{required: SandboxLevelNone, grants: grants})
-	out, level, err := runTrampolined(t, t.TempDir(), "/bin/sh", "-c", "echo ran")
+	out, level, err := runTrampolined(t, t.TempDir(), SandboxLevelNone, "/bin/sh", "-c", "echo ran")
 	if err != nil || level != SandboxLevelNone || !strings.Contains(out, "ran") {
 		t.Fatalf("level %q, err %v, out %q; want level none and a run", level, err, out)
 	}
@@ -517,7 +600,7 @@ func TestTrampoline_ReportsLevelAndABI(t *testing.T) {
 	cmd := exec.Command("/bin/true")
 	cmd.Dir = t.TempDir()
 	cmd.Env = []string{}
-	tr, err := newTrampolineRun(cmd, Limits{})
+	tr, err := newTrampolineRun(cmd, Limits{}, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -608,7 +691,14 @@ func (s *texSmoke) run(doc string, sandboxed bool) (log string, pdf []byte, err 
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	defer cancel()
-	_, _, err = ExecRunner{}.RunWith(ctx, RunOptions{Dir: build, Env: env, Limits: &Limits{AddressSpace: 4 << 30}},
+	// The control run accepts level none explicitly; an empty accepted level
+	// would refuse its empty plan (LW-175).
+	accepted := ""
+	if !sandboxed {
+		accepted = SandboxLevelNone
+	}
+	_, _, err = ExecRunner{}.RunWith(ctx, RunOptions{Dir: build, Env: env, Limits: &Limits{AddressSpace: 4 << 30},
+		SandboxLevel: accepted},
 		s.engine, "-no-shell-escape", "-interaction=nonstopmode", "-halt-on-error", "main.tex")
 	lb, _ := os.ReadFile(filepath.Join(build, "main.log"))
 	pdf, _ = os.ReadFile(filepath.Join(build, "main.pdf"))
