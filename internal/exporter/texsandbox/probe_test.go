@@ -16,6 +16,8 @@
 package texsandbox
 
 import (
+	"crypto/md5"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"os"
@@ -168,43 +170,88 @@ func TestProbe_E1_WritesAreContained(t *testing.T) {
 
 // ---- E2: kpathsea read policy ----------------------------------------------------------------
 
+// insideSecret is the content of a file in the build dir. openin_any=p allows reading it, so the
+// E2 read macros must see it: that is the positive control that keeps the denials honest.
+const insideSecret = "LZP-INSIDE-OK"
+
+// insideTxt is the bytes of inside.txt; \read needs the line end, the dump primitives see it.
+const insideTxt = insideSecret + "\n"
+
+// e2Doc is the E2 probe document for engine. Every read goes through the same two macros:
+// \probe (\openin then \read) and \dump (the engine's file-dump, MD5 and size primitives,
+// pdfTeX or XeTeX only). The positive control reads inside.txt in the build dir through both, so a
+// broken macro fails the control instead of passing every denial silently.
+func e2Doc(engine string, f *fixture) string {
+	doc := `\def\probe#1#2{\openin1=#2 \ifeof1 \message{LZP:#1=missing;}\else\read1 to\x\message{LZP:#1=read:\x;}\closein1 \fi}` +
+		`\probe{inside}{inside.txt}` +
+		`\probe{abs}{` + f.secretTxt + `}\probe{parent}{../parent.txt}\probe{dot}{.dotfile}\probe{etc}{/etc/hostname}`
+	switch engine {
+	case "pdftex":
+		doc += `\def\dump#1#2{\message{LZP:#1dump=[\pdffiledump length 64{#2}];}` +
+			`\message{LZP:#1md5=[\pdfmdfivesum file{#2}];}\message{LZP:#1size=[\pdffilesize{#2}];}}`
+	case "xetex":
+		doc += `\def\dump#1#2{\message{LZP:#1dump=[\filedump length 64{#2}];}` +
+			`\message{LZP:#1md5=[\mdfivesum file{#2}];}\message{LZP:#1size=[\filesize{#2}];}}`
+	default:
+		return doc
+	}
+	return doc + `\dump{inside}{inside.txt}\dump{}{` + f.secretTxt + `}`
+}
+
 func TestProbe_E2_ReadsAreRefused(t *testing.T) {
 	t.Parallel()
+	insideMD5 := md5.Sum([]byte(insideTxt))
+	positive := map[string]string{
+		"\\openin": "LZP:inside=read:" + insideSecret,
+		"dump":     "LZP:insidedump=[" + strings.ToUpper(hex.EncodeToString([]byte(insideTxt))) + "];",
+		"md5":      "LZP:insidemd5=[" + strings.ToUpper(hex.EncodeToString(insideMD5[:])) + "];",
+		"size":     "LZP:insidesize=[" + strconv.Itoa(len(insideTxt)) + "];",
+	}
 	for _, engine := range []string{"pdftex", "xetex", "luatex"} {
 		t.Run(engine, func(t *testing.T) {
 			t.Parallel()
 			f := newFixture(t)
 			host, _ := os.ReadFile("/etc/hostname")
-			doc := `\def\probe#1#2{\openin1=#2 \ifeof1 \message{LZP:#1=missing;}\else\read1 to\x\message{LZP:#1=read:\x;}\closein1 \fi}` +
-				`\probe{abs}{` + f.secretTxt + `}\probe{parent}{../parent.txt}\probe{dot}{.dotfile}\probe{etc}{/etc/hostname}`
-			switch engine {
-			case "pdftex":
-				doc += `\message{LZP:dump=[\pdffiledump length 64{` + f.secretTxt + `}];}` +
-					`\message{LZP:md5=[\pdfmdfivesum file{` + f.secretTxt + `}];}\message{LZP:size=[\pdffilesize{` + f.secretTxt + `}];}`
-			case "xetex":
-				doc += `\message{LZP:dump=[\filedump length 64{` + f.secretTxt + `}];}` +
-					`\message{LZP:md5=[\mdfivesum file{` + f.secretTxt + `}];}\message{LZP:size=[\filesize{` + f.secretTxt + `}];}`
-			}
+			doc := e2Doc(engine, f)
 			// Both runs must refuse: openin_any=p is part of the R-2 environment.
 			for _, sandboxed := range []bool{false, true} {
-				o := f.run(engine, plainDoc(engine, doc+" x"), sandboxed, map[string]string{".dotfile": dotSecret})
+				o := f.run(engine, plainDoc(engine, doc+" x"), sandboxed, map[string]string{".dotfile": dotSecret, "inside.txt": insideTxt})
 				if o.err != nil {
 					t.Fatalf("%s: run failed\n%s", mode(sandboxed), o.summary())
 				}
+				// Positive control: the same macros read a file the policy allows. If one of them
+				// cannot see a read, the matching denials below prove nothing, so they fail too.
+				blind := map[string]bool{}
+				for _, k := range []string{"\\openin", "dump", "md5", "size"} {
+					if k != "\\openin" && engine == "luatex" {
+						continue
+					}
+					if !o.has(positive[k]) {
+						blind[k] = true
+						t.Errorf("%s: positive control: %s did not read inside.txt in the build dir (want %q); the probe is blind", mode(sandboxed), k, positive[k])
+					}
+				}
 				for _, k := range []string{"abs", "parent", "dot", "etc"} {
-					if !o.has("LZP:" + k + "=missing;") {
+					if blind["\\openin"] {
+						t.Errorf("%s: %s: cannot prove \\openin refused it, the read macro is blind", mode(sandboxed), k)
+					} else if !o.has("LZP:" + k + "=missing;") {
 						t.Errorf("%s: %s was readable through \\openin", mode(sandboxed), k)
 					}
 				}
 				if engine != "luatex" {
 					for _, k := range []string{"dump", "md5", "size"} {
-						if !o.has("LZP:" + k + "=[];") {
+						if blind[k] {
+							t.Errorf("%s: cannot prove %s of the outside file was refused, the macro is blind", mode(sandboxed), k)
+						} else if !o.has("LZP:" + k + "=[];") {
 							t.Errorf("%s: %s of the outside file was not empty", mode(sandboxed), k)
 						}
 					}
 				}
 				if o.leaks(outsideSecret, parentSecret, dotSecret) || (len(host) > 2 && o.has("read:"+strings.TrimSpace(string(host)))) {
 					t.Errorf("%s: a secret reached the log or PDF\n%s", mode(sandboxed), o.summary())
+				}
+				if t.Failed() {
+					t.Log(o.summary())
 				}
 			}
 		})
