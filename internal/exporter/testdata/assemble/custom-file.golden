@@ -1,9 +1,9 @@
 === assets: assets/img.png
 === my-book.tex
-\documentclass{book}
 % author preamble, kept byte for byte 	
 \usepackage{graphicx}
 === main.tex (nodeSlug "")
+\documentclass{book}
 \input{my-book.tex}
 \begin{document}
 \chapter*{Chapter one}

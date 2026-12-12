@@ -340,7 +340,7 @@ func TestAssembleTex_PluginPresetUsesSolver(t *testing.T) {
 
 // --- custom preamble --------------------------------------------------------
 
-const authorPreamble = "\\documentclass{book}\n% author preamble, kept byte for byte \t\r\n\\usepackage{graphicx}\n"
+const authorPreamble = "% author preamble, kept byte for byte \t\r\n\\usepackage{graphicx}\n"
 
 func TestAssembleTex_CustomFile(t *testing.T) {
 	t.Parallel()
@@ -349,7 +349,7 @@ func TestAssembleTex_CustomFile(t *testing.T) {
 	p.PreambleSource = workspace.PreambleSourceCustomFile
 	p.CustomPreamblePath = "preambles/my-book.tex"
 	p.AnnotationLayers = nil
-	a, err := AssembleTex(context.Background(), p, root, mergedUnits(), newFakeLoader(), nil) // nil solver: never used
+	a, err := AssembleTex(context.Background(), p, root, mergedUnits(), newFakeLoader(), coreSolver(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -360,6 +360,132 @@ func TestAssembleTex_CustomFile(t *testing.T) {
 		t.Errorf("PreambleFile = %q", a.PreambleFile)
 	}
 	golden(t, "custom-file", assemblyText(a))
+}
+
+// D-37: each unit of a custom_file profile starts with exactly one \documentclass line
+// built from the class/global category of PreambleValues, then \inputs the author
+// preamble.
+func TestAssembleTex_CustomFileDocumentClass(t *testing.T) {
+	t.Parallel()
+	_, root := projectRoot(t, map[string]string{"preambles/my-book.tex": authorPreamble})
+	cases := []struct {
+		name   string
+		engine string
+		values map[string]any
+		class  string
+	}{
+		{"unset", "lualatex", nil, "book"},
+		{"chosen", "lualatex", map[string]any{solver.CoreDocumentClassID: "report"}, "report"},
+		{"chosen pdflatex", "pdflatex", map[string]any{solver.CoreDocumentClassID: "memoir"}, "memoir"},
+		{"switched off", "lualatex", map[string]any{solver.CoreDocumentClassID: nil}, defaultDocumentClass},
+		{"invalid value", "xelatex", map[string]any{solver.CoreDocumentClassID: "beamer"}, "book"},
+		// Other categories never reach a custom_file unit.
+		{"other categories", "lualatex", map[string]any{solver.CoreDocumentClassID: "article", solver.CoreMainFontID: "Libertinus Serif"}, "article"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			p := testProfile()
+			p.EngineID = c.engine
+			p.PreambleSource = workspace.PreambleSourceCustomFile
+			p.CustomPreamblePath = "preambles/my-book.tex"
+			p.PreambleValues = c.values
+			for name, units := range map[string][]wsvc.ResolvedUnit{"merged": mergedUnits(), "split": splitUnits()} {
+				a, err := AssembleTex(context.Background(), p, root, units, newFakeLoader(), coreSolver(t))
+				if err != nil {
+					t.Fatalf("%s: %v", name, err)
+				}
+				want := "\\documentclass{" + c.class + "}\n\\input{my-book.tex}\n\\begin{document}\n"
+				for _, u := range a.Units {
+					got := string(u.Content)
+					if !strings.HasPrefix(got, want) {
+						t.Errorf("%s %s starts %q, want %q", name, u.FileName, got[:min(len(got), len(want))], want)
+					}
+					if n := strings.Count(got, `\documentclass`); n != 1 {
+						t.Errorf("%s %s: %d \\documentclass lines", name, u.FileName, n)
+					}
+				}
+				if string(a.Preamble) != authorPreamble {
+					t.Errorf("%s: preamble changed: %q", name, a.Preamble)
+				}
+			}
+		})
+	}
+	if got := solver.CoreOptionsA()[0]; got.ID != solver.CoreDocumentClassID || got.DefaultValue != defaultDocumentClass {
+		t.Errorf("defaultDocumentClass %q differs from %s default %v", defaultDocumentClass, got.ID, got.DefaultValue)
+	}
+}
+
+// classSolver is the core catalog plus extra class/global options.
+func classSolver(t *testing.T, extra ...solver.PreambleOption) *solver.Solver {
+	t.Helper()
+	cat := solver.NewCatalog()
+	if err := cat.Register(append(append(solver.CoreOptionsA(), solver.CoreOptionsB()...), extra...)...); err != nil {
+		t.Fatal(err)
+	}
+	return solver.NewSolver(cat, nil)
+}
+
+func classOpt(id string, weight int, tex string) solver.PreambleOption {
+	return solver.PreambleOption{
+		ID: id, Namespace: "com.example", Category: "document", Label: id, Control: solver.ControlToggle,
+		DefaultValue: true, Weight: weight, EmitByEngine: map[string]string{solver.EmitFallbackEngine: tex},
+	}
+}
+
+func TestAssembleTex_CustomFileClassBandExtras(t *testing.T) {
+	t.Parallel()
+	_, root := projectRoot(t, map[string]string{"preambles/my-book.tex": authorPreamble})
+	p := testProfile()
+	p.PreambleSource = workspace.PreambleSourceCustomFile
+	p.CustomPreamblePath = "preambles/my-book.tex"
+
+	// A class/global option renders with the class, in solver order; other bands do not.
+	s := classSolver(t, classOpt("com.example.global", 140, `\PassOptionsToPackage{hyphens}{url}`),
+		classOpt("com.example.pkg", 500, `\usepackage{pkg}`))
+	a, err := AssembleTex(context.Background(), p, root, mergedUnits(), newFakeLoader(), s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "\\documentclass{book}\n\\PassOptionsToPackage{hyphens}{url}\n\\input{my-book.tex}\n"
+	if got := string(a.Units[0].Content); !strings.HasPrefix(got, want) || strings.Contains(got, "pkg") {
+		t.Errorf("unit = %q, want prefix %q and no pkg", got, want)
+	}
+
+	// Switched-off class: the default class goes first, before the other class lines.
+	p.PreambleValues = map[string]any{solver.CoreDocumentClassID: nil}
+	if a, err = AssembleTex(context.Background(), p, root, mergedUnits(), newFakeLoader(), s); err != nil {
+		t.Fatal(err)
+	}
+	want = "\\documentclass{book}\n\\PassOptionsToPackage{hyphens}{url}\n\\input{my-book.tex}\n"
+	if got := string(a.Units[0].Content); !strings.HasPrefix(got, want) {
+		t.Errorf("unit = %q, want prefix %q", got, want)
+	}
+
+	// Two \documentclass lines in the category.
+	p.PreambleValues = nil
+	two := classSolver(t, classOpt("com.example.cls", 120, `\documentclass{scrbook}`))
+	if _, err := AssembleTex(context.Background(), p, root, mergedUnits(), newFakeLoader(), two); !errors.Is(err, ErrInvalidAssembly) {
+		t.Errorf("two classes: err = %v, want ErrInvalidAssembly", err)
+	}
+
+	// A conflict inside the category aborts like a solver profile.
+	c1 := classOpt("com.example.c1", 130, "% c1")
+	c1.ConflictsWith = []string{"com.example.c2"}
+	conflict := classSolver(t, c1, classOpt("com.example.c2", 131, "% c2"))
+	if _, err := AssembleTex(context.Background(), p, root, mergedUnits(), newFakeLoader(), conflict); !errors.Is(err, solver.ErrPreambleConflict) {
+		t.Errorf("conflict: err = %v, want ErrPreambleConflict", err)
+	}
+
+	// Unknown engine and nil solver.
+	bad := p
+	bad.EngineID = "nope"
+	if _, err := AssembleTex(context.Background(), bad, root, mergedUnits(), newFakeLoader(), coreSolver(t)); err == nil {
+		t.Error("unknown engine: no error")
+	}
+	if _, err := AssembleTex(context.Background(), p, root, mergedUnits(), newFakeLoader(), nil); err == nil {
+		t.Error("nil solver: no error")
+	}
 }
 
 func TestAssembleTex_CustomFileEscapes(t *testing.T) {
@@ -420,7 +546,7 @@ func TestAssembleTex_CustomFileNameCollidesWithUnit(t *testing.T) {
 	p := testProfile()
 	p.PreambleSource = workspace.PreambleSourceCustomFile
 	p.CustomPreamblePath = "preambles/main.tex"
-	if _, err := AssembleTex(context.Background(), p, root, mergedUnits(), newFakeLoader(), nil); !errors.Is(err, ErrInvalidAssembly) {
+	if _, err := AssembleTex(context.Background(), p, root, mergedUnits(), newFakeLoader(), coreSolver(t)); !errors.Is(err, ErrInvalidAssembly) {
 		t.Errorf("err = %v, want ErrInvalidAssembly", err)
 	}
 }
@@ -530,7 +656,8 @@ func TestSolvePreamble_UnknownFeature(t *testing.T) {
 // --- real engine ------------------------------------------------------------
 
 // TestAssembleTex_TeXSmoke compiles the merged and split_per_node assemblies (with
-// endnotes, margin notes in a table cell, an image and nested nodes) with lualatex.
+// endnotes, margin notes in a table cell, an image and nested nodes) and a merged
+// custom_file assembly (D-37: the export emits \documentclass) with lualatex.
 // Opt-in:
 //
 //	LUZ_TEX_SMOKE=1 go test -run TeXSmoke ./internal/exporter/
@@ -542,9 +669,24 @@ func TestAssembleTex_TeXSmoke(t *testing.T) {
 	if err != nil {
 		t.Skip("lualatex not installed")
 	}
-	for name, units := range map[string]func() []wsvc.ResolvedUnit{"merged": mergedUnits, "split": splitUnits} {
+	_, root := projectRoot(t, map[string]string{"preambles/custom.tex": smokeCustomPreamble})
+	custom := testProfile()
+	custom.PreambleSource = workspace.PreambleSourceCustomFile
+	custom.CustomPreamblePath = "preambles/custom.tex"
+	custom.AnnotationLayers = nil
+	custom.PreambleValues = map[string]any{solver.CoreDocumentClassID: "report"}
+	cases := map[string]struct {
+		p     workspace.ExportProfile
+		units func() []wsvc.ResolvedUnit
+	}{
+		"merged":         {testProfile(), mergedUnits},
+		"split":          {testProfile(), splitUnits},
+		"custom_file":    {custom, mergedUnits},
+		"custom_default": {func() workspace.ExportProfile { c := custom; c.PreambleValues = nil; return c }(), splitUnits},
+	}
+	for name, c := range cases {
 		t.Run(name, func(t *testing.T) {
-			a, err := AssembleTex(context.Background(), testProfile(), nil, units(), newFakeLoader(), coreSolver(t))
+			a, err := AssembleTex(context.Background(), c.p, root, c.units(), newFakeLoader(), coreSolver(t))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -580,6 +722,11 @@ func TestAssembleTex_TeXSmoke(t *testing.T) {
 		})
 	}
 }
+
+// smokeCustomPreamble is an author preamble (no \documentclass, PF-DOC-006) loading
+// what the fixture bodies use without annotation layers.
+const smokeCustomPreamble = "\\usepackage{graphicx}\n\\usepackage{booktabs}\n\\usepackage{tabularx}\n" +
+	"\\usepackage[normalem]{ulem}\n"
 
 func tinyPNG(t *testing.T) []byte {
 	t.Helper()

@@ -27,6 +27,11 @@ const GeneratedPreambleFile = "preamble.generated.tex"
 // mergedTexFile is the body file of a merged composition.
 const mergedTexFile = "main.tex"
 
+// defaultDocumentClass is the class of a custom_file profile whose class/global
+// category renders no \documentclass (core.document_class switched off). It matches the
+// DefaultValue of core.document_class.
+const defaultDocumentClass = "book"
+
 // maxBaseHeadingOffset mirrors texgen's limit on EmitOptions.BaseHeadingOffset.
 const maxBaseHeadingOffset = 5
 
@@ -86,7 +91,8 @@ type TexAssembly struct {
 // (references/04 §PIPELINE pdf steps 2–3).
 //
 // Bodies: each unit becomes main.tex (merged, RootSlug "") or main-<RootSlug>.tex
-// (split_per_node), holding \input{<PreambleFile>}, \begin{document}, the EmitDocument
+// (split_per_node), holding, for custom_file only, the class lines (below), then
+// \input{<PreambleFile>}, \begin{document}, the EmitDocument
 // body of each node in order (annotation layers from p.AnnotationLayers), \theendnotes
 // when any of its nodes records the endnotes feature, and \end{document}. Each node's
 // headings move down by its depth below the shallowest node of the unit (capped at 5),
@@ -100,8 +106,13 @@ type TexAssembly struct {
 //     including one wrapping solver.ErrPreambleConflict, is returned wrapped.
 //   - custom_file: the bytes of p.CustomPreamblePath, read through projectRoot (so ".."
 //     segments, absolute paths and symlinks leading outside the project are refused,
-//     wrapping fsutil.ErrPathTraversal for the lexical cases), copied verbatim; the solver
-//     is not used and s may be nil. PreambleFile is the file's base name.
+//     wrapping fsutil.ErrPathTraversal for the lexical cases), copied verbatim.
+//     PreambleFile is the file's base name. Per D-37 the export emits the class itself:
+//     each unit starts with s.SolveClassBand(p.EngineID, p.PreambleValues), the solver's
+//     class/global category alone (no AST-detected options, no page geometry), ahead of
+//     the \input of the author preamble (which PF-DOC-006 keeps free of \documentclass).
+//     When that renders no \documentclass, \documentclass{book} is put first; more than
+//     one wraps ErrInvalidAssembly. A solver error is returned wrapped.
 //
 // Each node document is loaded once, even when split units share it. ctx is checked
 // before each node. The output is deterministic for the same inputs.
@@ -164,12 +175,16 @@ func AssembleTex(ctx context.Context, p workspace.ExportProfile, projectRoot *os
 		}
 	}
 
+	var classTex string
 	switch p.PreambleSource {
 	case workspace.PreambleSourceSolver, workspace.PreambleSourcePluginPreset:
 		out.Preamble, err = solvePreamble(p, s, all, features)
 		out.PreambleFile = GeneratedPreambleFile
 	case workspace.PreambleSourceCustomFile:
 		out.Preamble, out.PreambleFile, err = readCustomPreamble(projectRoot, p.CustomPreamblePath)
+		if err == nil {
+			classTex, err = classPreamble(p, s)
+		}
 	default:
 		err = fmt.Errorf("%w: preambleSource: unknown %q", ErrInvalidProfile, p.PreambleSource)
 	}
@@ -185,7 +200,7 @@ func AssembleTex(ctx context.Context, p workspace.ExportProfile, projectRoot *os
 		out.Units[i] = TexUnit{
 			FileName: files[i],
 			NodeSlug: u.RootSlug,
-			Content:  unitContent(out.PreambleFile, bodies[i], endnotes[i]),
+			Content:  unitContent(classTex, out.PreambleFile, bodies[i], endnotes[i]),
 		}
 	}
 	out.Assets = make([]string, 0, len(assets))
@@ -218,9 +233,10 @@ func unitFileNames(units []wsvc.ResolvedUnit) ([]string, error) {
 	return files, nil
 }
 
-// unitContent writes one unit body file.
-func unitContent(preambleFile string, bodies []string, endnotes bool) []byte {
+// unitContent writes one unit body file. classTex is "" except for custom_file.
+func unitContent(classTex, preambleFile string, bodies []string, endnotes bool) []byte {
 	var b strings.Builder
+	b.WriteString(classTex)
 	b.WriteString(`\input{` + preambleFile + "}\n")
 	b.WriteString("\\begin{document}\n")
 	for i, body := range bodies {
@@ -267,6 +283,27 @@ func solvePreamble(p workspace.ExportProfile, s *solver.Solver, docs []ast.Docum
 		return nil, fmt.Errorf("exporter: assemble tex: preamble of profile %s: %w", p.ID, err)
 	}
 	return []byte(res.PreambleTex), nil
+}
+
+// classPreamble renders the class lines of a custom_file profile (D-37): the solver's
+// class/global category from p.PreambleValues, with \documentclass{book} first when it
+// renders no \documentclass.
+func classPreamble(p workspace.ExportProfile, s *solver.Solver) (string, error) {
+	if s == nil {
+		return "", errors.New("exporter: assemble tex: nil solver for the class of a custom_file preamble")
+	}
+	res, err := s.SolveClassBand(p.EngineID, p.PreambleValues)
+	if err != nil {
+		return "", fmt.Errorf("exporter: assemble tex: class of profile %s: %w", p.ID, err)
+	}
+	switch n := strings.Count(res.PreambleTex, `\documentclass`); n {
+	case 0:
+		return `\documentclass{` + defaultDocumentClass + "}\n" + res.PreambleTex, nil
+	case 1:
+		return res.PreambleTex, nil
+	default:
+		return "", fmt.Errorf("%w: the class/global category of profile %s renders %d \\documentclass lines", ErrInvalidAssembly, p.ID, n)
+	}
 }
 
 // readCustomPreamble reads the author preamble rel (project-relative, slash separated)
