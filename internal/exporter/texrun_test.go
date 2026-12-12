@@ -4,7 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"image"
+	"image/png"
 	"io"
+	"math/rand/v2"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -218,7 +221,7 @@ func TestTexEnv_Windows(t *testing.T) {
 		}
 		return "/leak"
 	}
-	env := texEnv(`/x/bin/xelatex`, "/b", "", "windows", getenv)
+	env := engines.TexEnv(`/x/bin/xelatex`, "/b", "", "windows", getenv)
 	keys := envKeys(env)
 	for _, k := range []string{"USERPROFILE", "TMP", "TEMP", "SystemRoot", "WINDIR", "HOME"} {
 		if !slices.Contains(keys, k) {
@@ -723,5 +726,150 @@ func TestLastLines(t *testing.T) {
 		if got := lastLines(tc.in, tc.n); got != tc.want {
 			t.Errorf("lastLines(%q, %d) = %q, want %q", tc.in, tc.n, got, tc.want)
 		}
+	}
+}
+
+// putSized writes a file of size bytes at the slash path name under dir.
+func putSized(t testing.TB, dir, name string, size int) {
+	t.Helper()
+	p := filepath.Join(dir, filepath.FromSlash(name))
+	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(p, make([]byte, size), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// An explicit per-file cap below the largest placed asset is refused before any engine starts;
+// a cap above it compiles (LW-173, ADR-0002 §5).
+func TestRunTex_FileCapBelowLargestAssetIsRefused(t *testing.T) {
+	ws := texWS(t)
+	putSized(t, ws.Dir, "assets/img/photo.png", 2<<20)
+	putSized(t, ws.Dir, "assets/small.png", 10)
+	f := &fakeTexRunner{pass: okPass(t)}
+	_, err := RunTex(context.Background(), f, fakeBinary, ws, "main.tex", TexRunOptions{FileSizeBytes: 1 << 20})
+	if !errors.Is(err, ErrTexLimits) || errors.Is(err, ErrTexFailed) {
+		t.Fatalf("err = %v, want ErrTexLimits (a validation error, not a failed run)", err)
+	}
+	for _, want := range []string{"1048576", "assets/img/photo.png", "2097152"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("error %q does not name %s", err, want)
+		}
+	}
+	if f.count() != 0 {
+		t.Fatalf("%d engine runs, want none", f.count())
+	}
+	if _, err := os.Lstat(filepath.Join(ws.Dir, texVarDirName)); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the run was prepared (%v) before the limits were validated", err)
+	}
+
+	res, err := RunTex(context.Background(), f, fakeBinary, ws, "main.tex", TexRunOptions{FileSizeBytes: 3 << 20})
+	if err != nil {
+		t.Fatalf("cap of 3 MiB: %v", err)
+	}
+	if engines.TrampolineSupported() && res.Limits.FileSizeBytes != 3<<20 {
+		t.Errorf("FileSizeBytes = %d, want 3 MiB", res.Limits.FileSizeBytes)
+	}
+	// The default cap (0) always passes validation.
+	if _, err := RunTex(context.Background(), f, fakeBinary, ws, "main.tex", TexRunOptions{}); err != nil {
+		t.Fatalf("default cap: %v", err)
+	}
+}
+
+// The per-file cap check looks only at files the run wrote: a large file present before the
+// first pass (an imported font, a seeded cache, an earlier run's output) is not a cap hit
+// (LW-173, R-7).
+func TestRunTex_FileCapCountsOnlyTeXWrittenFiles(t *testing.T) {
+	if !engines.TrampolineSupported() {
+		t.Skip("RLIMIT_FSIZE is not applied on this platform")
+	}
+	t.Run("pre-existing large file", func(t *testing.T) {
+		ws := texWS(t)
+		putSized(t, ws.Dir, "fonts/Big.otf", 8192)
+		putSized(t, ws.Dir, "old-output.bin", 8192)
+		f := &fakeTexRunner{pass: okPass(t)}
+		if _, err := RunTex(context.Background(), f, fakeBinary, ws, "main.tex", TexRunOptions{FileSizeBytes: 4096}); err != nil {
+			t.Fatalf("RunTex: %v", err)
+		}
+	})
+	t.Run("pre-existing file rewritten at the cap", func(t *testing.T) {
+		ws := texWS(t)
+		putSized(t, ws.Dir, "main.aux", 10)
+		f := &fakeTexRunner{pass: func(ctx context.Context, n int, dir string) error {
+			putSized(t, dir, "main.aux", 4096)
+			return okPass(t)(ctx, n, dir)
+		}}
+		_, err := RunTex(context.Background(), f, fakeBinary, ws, "main.tex", TexRunOptions{FileSizeBytes: 4096})
+		if !errors.Is(err, ErrTexFileTooLarge) {
+			t.Fatalf("err = %v, want ErrTexFileTooLarge", err)
+		}
+	})
+}
+
+// writeNoisePNG writes an opaque w×h PNG of random pixels, which does not compress.
+func writeNoisePNG(t *testing.T, path string, w, h int) int64 {
+	t.Helper()
+	img := image.NewNRGBA(image.Rect(0, 0, w, h))
+	rnd := rand.New(rand.NewPCG(1, 2))
+	for i := range img.Pix {
+		img.Pix[i] = byte(rnd.Uint32())
+		if i%4 == 3 {
+			img.Pix[i] = 0xff
+		}
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	f, err := os.Create(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := png.Encode(f, img); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return info.Size()
+}
+
+// The card's acceptance case with a real engine: a document embedding a 2 MiB asset is refused
+// with a 1 MiB cap and compiles with a 3 MiB cap (LUZ_TEX_SMOKE=1).
+func TestRunTexSmoke_AssetAwareFileCap(t *testing.T) {
+	bin := texSmoke(t, "pdflatex")
+	ws := newWS(t, t.TempDir(), "smoke")
+	size := writeNoisePNG(t, filepath.Join(ws.Dir, "assets", "noise.png"), 1000, 720)
+	if size < 2<<20 || size >= 3<<20 {
+		t.Fatalf("noise.png is %d bytes, want about 2 MiB", size)
+	}
+	doc := "\\documentclass{article}\n\\usepackage{graphicx}\n\\begin{document}\n" +
+		"\\includegraphics[width=\\linewidth]{assets/noise.png}\n\\end{document}\n"
+	if err := ws.WriteFile("main.tex", []byte(doc)); err != nil {
+		t.Fatal(err)
+	}
+	_, err := RunTex(context.Background(), engines.ExecRunner{}, bin, ws, "main.tex", TexRunOptions{FileSizeBytes: 1 << 20})
+	if !errors.Is(err, ErrTexLimits) {
+		t.Fatalf("1 MiB cap: err = %v, want ErrTexLimits", err)
+	}
+	res, err := RunTex(context.Background(), engines.ExecRunner{}, bin, ws, "main.tex", TexRunOptions{FileSizeBytes: 3 << 20})
+	if err != nil {
+		t.Fatalf("3 MiB cap: %v", err)
+	}
+	f, err := ws.OpenTexOutput(filepath.Base(res.PDFPath), 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Size() < size {
+		t.Errorf("PDF is %d bytes, smaller than the %d byte image it embeds", info.Size(), size)
 	}
 }

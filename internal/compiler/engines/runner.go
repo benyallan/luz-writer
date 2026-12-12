@@ -59,6 +59,59 @@ type EnvRunner interface {
 
 var _ EnvRunner = ExecRunner{}
 
+// Per-run directories of the TeX environment, relative to the directory a run
+// uses as HOME (ADR-0002 §2).
+const (
+	TexVarDir    = ".texmf-var"
+	TexConfigDir = ".texmf-config"
+	TexTmpDir    = ".tmp"
+)
+
+// TexEnv builds the complete TeX engine environment of ADR-0002 §2, for
+// RunOptions.Env. Nothing comes from the parent except SystemRoot and WINDIR
+// on Windows, read through getenv. In particular TEXMFOUTPUT, every *INPUTS
+// variable, TEXMFCNF, LUA_PATH, the user's PATH and the locale are never set
+// (R-3). homeDir is the run's build directory: HOME, the per-run caches and
+// the temp dir point into it. appCache, when not empty, is a read-only
+// luaotfload cache layered behind the per-run cache in TEXMFCACHE (§6).
+// TEXMFVAR is always the per-run cache. Both the TeX runner and the engine
+// version probe use it, so the two can never drift apart.
+func TexEnv(binary, homeDir, appCache, goos string, getenv func(string) string) []string {
+	texVar := filepath.Join(homeDir, TexVarDir)
+	texCache := texVar
+	if appCache != "" {
+		texCache += string(filepath.ListSeparator) + appCache
+	}
+	tmp := filepath.Join(homeDir, TexTmpDir)
+	env := []string{
+		"openout_any=p",
+		"openin_any=p",
+		"shell_escape=f",
+		"shell_escape_commands=",
+		"MKTEXTFM=0",
+		"MKTEXPK=0",
+		"MKTEXMF=0",
+		"MKTEXTEX=0",
+		"MKTEXFMT=0",
+		"PATH=" + filepath.Dir(binary),
+		"HOME=" + homeDir,
+		"TEXMFVAR=" + texVar,
+		"TEXMFCACHE=" + texCache,
+		"TEXMFCONFIG=" + filepath.Join(homeDir, TexConfigDir),
+	}
+	if goos == "windows" {
+		env = append(env, "USERPROFILE="+homeDir, "TMP="+tmp, "TEMP="+tmp)
+		for _, k := range []string{"SystemRoot", "WINDIR"} {
+			if v := getenv(k); v != "" {
+				env = append(env, k+"="+v)
+			}
+		}
+	} else {
+		env = append(env, "TMPDIR="+tmp)
+	}
+	return env
+}
+
 // ErrFileSizeLimit is wrapped by RunWith's error when the program was
 // killed by SIGXFSZ: it tried to write a file larger than Limits.FileSize.
 var ErrFileSizeLimit = errors.New("engines: program exceeded the file size limit (SIGXFSZ)")
