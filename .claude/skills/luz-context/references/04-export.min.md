@@ -15,10 +15,11 @@ projectSlug:G-03 open(no manifest field)=>derived slugify(title)
 PF-ENG-001 error CustomTeX:pkg/cmd incompatible with engine(fontspec,unicode-math,polyglossia,\fontspec,\setmainfont,\newfontfamily,\directlua,luacode on pdflatex;\directlua,luacode on xelatex;inputenc/fontenc[T1] on lualatex|xelatex,D-34)
 PF-ORD-002 warning|error CustomTeX:hyperref loaded before geometry,setspace,titlesec,float,cleveref;ulem without normalem
 PF-SYN-003 error CustomTeX:{} balance,\begin/\end pairs;ignore % comments+verbatim(uses Lex)
-PF-AST-004 error Project/CustomTeX:files in bookImage,\includegraphics,\input,\include,\addbibresource exist AND inside project dir
+PF-AST-004 error Project/CustomTeX:files in bookImage,\includegraphics,\includepdf(tries x.pdf then x),\input,\include,\addbibresource exist AND inside project dir;assets/ paths accepted/rejected exactly as the build (fsutil.CheckAssetPath,shared with exporter)
 PF-REF-005 error|warning Composition+TeX:anchorId/\label unique in composition;every crossRef/\ref/\pageref target exists in compiled scope
 PF-DOC-006 error|warning CustomTeX:injectable preamble safety by ALLOWLIST(D-21),best-effort;runtime sandbox is the boundary(D-22) over LexRaw tokens(nothing hidden,false positives in verbatim/% accepted)(D-20);NUL/DEL(^^@,^^?,raw 0x00/0x7F) dropped before matching;error:\begin/\end arg not literal letters[*] or equal document;\documentclass;\write(after optional \immediate)stream not a literal decimal 0..15 followed by {;\input,\@@input,\@input,\@input@,\include,\InputIfFileExists,\IfFileExists,\openin,\usepackage,\RequirePackage,\LoadClass file/package arg not literal text(no |,no control sequence,no active char,no ^^ beyond D-20 decoding);any \openout;any Lua or shell:\directlua,\luaexec,\luadirect,\latelua,luacode/luacode* envs,\ShellEscape,expl3 \lua_*,\sys_shell_*,\tex_*:D;warning:\catcode,\csname..\endcsname,\scantokens,\let/\def/\edef/\gdef/\xdef aliases of \write,\immediate,\openout,\openin,\input,name wrappers \@nameuse,\UseName,\use:c,\cs:w(D-20,D-21)
 PF-LNK-007 error AST:externalLink.url scheme must be https|http|mailto(case-insens,after trim);run:(PDF /Launch),file:,javascript:,data:,other schemes,scheme-less/relative(/GoToR)=>error naming node+block;URL with >1 "#"=>warning(tail lost)(D-17)
+PF-RUN-000 warning Runner:composition unit with no content;no rules run on it (D-37)
 ```go
 type DiagnosticSeverity string // "error"|"warning"|"hint"
 // Line 1-based; Column 1-based in UTF-16 code units (D-19)
@@ -29,7 +30,7 @@ BLOCK_POLICY:any error=>stop THAT profile before TeX;other profiles in batch con
 
 ## PIPELINE pdf (§3.1)
 1 isolated build/<profile.id>-<runId>/;assets/ linked read-only
-2 preamble:solver|plugin_preset=>PreambleSolver(PageGeometry+PreambleValues+AST-detected reqs)=>preamble.generated.tex;custom_file=>PreFlight(CustomPreamblePath) then include
+2 preamble:solver|plugin_preset=>PreambleSolver(PageGeometry+PreambleValues+AST-detected reqs)=>preamble.generated.tex;custom_file=>PreFlight(CustomPreamblePath),the export emits the \documentclass line itself(solver class/global category from PreambleValues only),then includes the custom preamble(D-37)
 3 body:merged=>main.tex;split_per_node=>main-<nodeSlug>.tex xN
 4 run:<engineId> -no-shell-escape -interaction=nonstopmode -halt-on-error main.tex;rerun on "Rerun to get cross-references right" or .toc/.aux change;max 3 passes
 5 metrics:parse PDF in pure Go=>exact pageCount;copy PDF to resolved OutputPattern
