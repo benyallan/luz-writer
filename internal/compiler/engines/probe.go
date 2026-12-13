@@ -187,6 +187,11 @@ func (p *EngineProbe) probeOne(ctx context.Context, st *EngineStatus, binary str
 		return
 	}
 	defer os.RemoveAll(home)
+	// TexEnv points TMPDIR (TMP and TEMP on Windows) at <home>/.tmp; it must
+	// exist, like the export run's makeRunDirs creates it.
+	if err := os.Mkdir(filepath.Join(home, TexTmpDir), 0o700); err != nil {
+		return
+	}
 
 	ctx, cancel := context.WithTimeout(ctx, p.timeout)
 	defer cancel()
