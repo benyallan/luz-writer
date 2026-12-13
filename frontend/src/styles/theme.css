@@ -1,0 +1,69 @@
+/*
+ * Luz theme tokens.
+ * Contract (05-plugins.min.md §SANDBOX): --luz-bg, --luz-fg, --luz-accent and
+ * --luz-border are defined on :root and shared with plugin iframes.
+ * Other --luz-* vars are internal to the app shell.
+ *
+ * Theme selection:
+ *  - no [data-theme] on <html>: follows prefers-color-scheme;
+ *  - [data-theme="light"] or [data-theme="dark"] on <html>: forces that theme.
+ */
+
+:root,
+:root[data-theme='light'] {
+  color-scheme: light;
+
+  /* Public tokens (plugin contract). */
+  --luz-bg: #ffffff;
+  --luz-fg: #1f2328;
+  --luz-accent: #c26a00;
+  --luz-border: #d0d7de;
+
+  /* Internal tokens. */
+  --luz-bg-subtle: #f6f8fa;
+  --luz-bg-activity: #eaeef2;
+  --luz-fg-muted: #57606a;
+  --luz-focus-ring: #c26a00;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme='light']) {
+    color-scheme: dark;
+
+    --luz-bg: #1e1f22;
+    --luz-fg: #e6e6e6;
+    --luz-accent: #f0a640;
+    --luz-border: #3a3d42;
+
+    --luz-bg-subtle: #26282c;
+    --luz-bg-activity: #18191b;
+    --luz-fg-muted: #a0a4aa;
+    --luz-focus-ring: #f0a640;
+  }
+}
+
+:root[data-theme='dark'] {
+  color-scheme: dark;
+
+  --luz-bg: #1e1f22;
+  --luz-fg: #e6e6e6;
+  --luz-accent: #f0a640;
+  --luz-border: #3a3d42;
+
+  --luz-bg-subtle: #26282c;
+  --luz-bg-activity: #18191b;
+  --luz-fg-muted: #a0a4aa;
+  --luz-focus-ring: #f0a640;
+}
+
+:root {
+  /* Internal layout tokens (theme independent). */
+  --luz-activity-width: 48px;
+  --luz-sidebar-width: 260px;
+  --luz-status-height: 24px;
+}
+
+body {
+  background: var(--luz-bg);
+  color: var(--luz-fg);
+}
