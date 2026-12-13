@@ -479,3 +479,49 @@ func TestProposalService_ConcurrentAddSameNode(t *testing.T) {
 		t.Fatalf("annotations = %d, want %d (no lost update)", got, n)
 	}
 }
+
+// TestProposalService_AddDoesNotLoseConcurrentDocumentUpdates races proposal Adds with other
+// read-modify-write writers of the same node (DocStore.Update, as DocumentBridge will use). Before
+// LW-141 the service's Load→Save could overwrite such a write, or be overwritten by it.
+func TestProposalService_AddDoesNotLoseConcurrentDocumentUpdates(t *testing.T) {
+	t.Parallel()
+	f := newProposalFixture(t)
+	before := len(f.load(t).Doc.Content)
+
+	const n = 20
+	var wg sync.WaitGroup
+	for i := range n {
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			if err := f.svc.Add(f.nodeID, newProposal(fmt.Sprintf("p%d", i), "a1", "the", "a")); err != nil {
+				t.Errorf("Add p%d: %v", i, err)
+			}
+		}()
+		go func() {
+			defer wg.Done()
+			_, err := f.store.Update(f.nodeID, func(d *ast.NodeDocument) error {
+				d.Doc.Content = append(d.Doc.Content, ast.Node{
+					Type:    ast.NodeParagraph,
+					Content: []ast.Node{{Type: ast.NodeText, Text: fmt.Sprintf("edit %d", i)}},
+				})
+				return nil
+			})
+			if err != nil {
+				t.Errorf("Update %d: %v", i, err)
+			}
+		}()
+	}
+	wg.Wait()
+
+	doc := f.load(t)
+	if got := len(doc.Annotations); got != n {
+		t.Fatalf("annotations = %d, want %d (lost proposal)", got, n)
+	}
+	if got := len(doc.Doc.Content); got != before+n {
+		t.Fatalf("blocks = %d, want %d (lost document update)", got, before+n)
+	}
+	if rev := f.store.Revision(f.nodeID); rev != 1+2*n {
+		t.Fatalf("revision = %d, want %d", rev, 1+2*n)
+	}
+}
