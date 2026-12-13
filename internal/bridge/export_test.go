@@ -94,16 +94,16 @@ func fakeManifest(profiles ...domain.ExportProfile) *domain.ProjectManifest {
 	}
 }
 
-// recorder is an events.Emitter that records every envelope.
-type recorder struct {
+// exportRecorder is an events.Emitter that records every envelope.
+type exportRecorder struct {
 	mu   sync.Mutex
 	envs []events.Envelope
 	ch   chan struct{}
 }
 
-func newRecorder() *recorder { return &recorder{ch: make(chan struct{}, 1)} }
+func newExportRecorder() *exportRecorder { return &exportRecorder{ch: make(chan struct{}, 1)} }
 
-func (r *recorder) Emit(_ string, env events.Envelope) {
+func (r *exportRecorder) Emit(_ string, env events.Envelope) {
 	r.mu.Lock()
 	r.envs = append(r.envs, env)
 	r.mu.Unlock()
@@ -113,13 +113,13 @@ func (r *recorder) Emit(_ string, env events.Envelope) {
 	}
 }
 
-func (r *recorder) snapshot() []events.Envelope {
+func (r *exportRecorder) snapshot() []events.Envelope {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return append([]events.Envelope(nil), r.envs...)
 }
 
-func (r *recorder) count(topic string) int {
+func (r *exportRecorder) count(topic string) int {
 	n := 0
 	for _, e := range r.snapshot() {
 		if e.Topic == topic {
@@ -130,7 +130,7 @@ func (r *recorder) count(topic string) int {
 }
 
 // waitFor waits until at least n envelopes of topic were emitted.
-func (r *recorder) waitFor(t *testing.T, topic string, n int) []events.Envelope {
+func (r *exportRecorder) waitFor(t *testing.T, topic string, n int) []events.Envelope {
 	t.Helper()
 	deadline := time.After(5 * time.Second)
 	for {
@@ -211,14 +211,14 @@ func (f *fakePreflight) Run(_ context.Context, p domain.ExportProfile) (prefligh
 type harness struct {
 	b   *ExportBridge
 	ws  *fakeWorkspace
-	rec *recorder
+	rec *exportRecorder
 	pf  *fakePreflight
 }
 
 func newHarness(t *testing.T, pl exporter.Pipeline, m *domain.ProjectManifest, batchIDs ...string) *harness {
 	t.Helper()
 	hub := events.NewHub()
-	rec := newRecorder()
+	rec := newExportRecorder()
 	hub.AddEmitter("test", rec)
 	t.Cleanup(func() { hub.RemoveEmitter("test") })
 	reg := exporter.NewPipelineRegistry()
@@ -680,7 +680,7 @@ func TestExportBridge_RealWorkspaceTexBundle(t *testing.T) {
 		t.Fatal(err)
 	}
 	hub := events.NewHub()
-	rec := newRecorder()
+	rec := newExportRecorder()
 	hub.AddEmitter("test", rec)
 	t.Cleanup(func() { hub.RemoveEmitter("test") })
 	b := NewExportBridge(ExportDeps{Workspace: ws, Preflight: preflight.NewRunner(ws, nil), Pipelines: reg, Hub: hub})
