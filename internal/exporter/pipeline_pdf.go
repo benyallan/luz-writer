@@ -247,7 +247,7 @@ func (pp *pdfPipeline) Run(ctx context.Context, p workspace.ExportProfile, progr
 		if err != nil {
 			return fail(err)
 		}
-		if err := checkOutputTarget(projRoot, rootDir, out); err != nil {
+		if err := checkOutputTarget(projRoot, rootDir, out, outputKind{ext: pdfExt}); err != nil {
 			return fail(err)
 		}
 		units[i] = &pdfUnit{file: u.FileName, nodeSlug: u.NodeSlug, output: out}
@@ -455,13 +455,26 @@ func syncDirInRoot(root *os.Root, dir string) {
 	_ = d.Close()
 }
 
+// outputKind is what an export writes at its output path: a file whose name must end in ext
+// (compared case-insensitively; "" accepts any name), or, when dir is set, a directory.
+type outputKind struct {
+	ext string
+	dir bool
+}
+
 // checkOutputTarget refuses, with ErrInvalidProfile, an output path that would replace
-// something other than an exported PDF: a name without the .pdf extension, the manifest, a
-// path inside nodes/, assets/, preambles/ or build/, an existing destination that is not a
-// regular file (a symlink included, checked with Lstat), or a path below an existing entry
-// that is not a real directory (a symlink to a directory could lead into a reserved one).
-// Names are compared case-insensitively, as on case-insensitive file systems.
-func checkOutputTarget(projRoot *os.Root, rootDir, out string) error {
+// something other than an export of the kind want: the project root, the manifest, a path
+// inside nodes/, assets/, preambles/ or build/, or a path below an existing entry that is not
+// a real directory (a symlink to a directory could lead into a reserved one).
+//
+// For a file (want.dir false): a name without the extension want.ext, or an existing
+// destination that is not a regular file (a symlink included, checked with Lstat).
+// For a directory (want.dir true): a path equal to a reserved name too (assets itself, not only
+// a path inside it), or an existing destination that is not an empty real directory, so a
+// bundle never merges into or overwrites one, nor follows a symlink.
+// Names are compared case-insensitively, as on case-insensitive file systems. It is the one
+// output check every export target shares (and the save-time check of LW-179 can share).
+func checkOutputTarget(projRoot *os.Root, rootDir, out string, want outputKind) error {
 	absRoot, err := filepath.Abs(rootDir)
 	if err != nil {
 		return err
@@ -474,17 +487,26 @@ func checkOutputTarget(projRoot *os.Root, rootDir, out string) error {
 	refuse := func(why string) error {
 		return fmt.Errorf("%w: outputPattern: %s resolves to %q, %s", ErrInvalidProfile, out, slash, why)
 	}
+	if slash == "." || slash == "" {
+		return refuse("the project root")
+	}
 	if strings.EqualFold(slash, projectManifestFile) {
 		return refuse("the project manifest")
 	}
 	segs := strings.Split(slash, "/")
 	for _, dir := range reservedTopDirs {
-		if len(segs) > 1 && strings.EqualFold(segs[0], dir) {
+		if !strings.EqualFold(segs[0], dir) {
+			continue
+		}
+		if len(segs) > 1 {
 			return refuse(fmt.Sprintf("inside the project directory %s/, which an export must not write into", dir))
 		}
+		if want.dir {
+			return refuse(fmt.Sprintf("the project directory %s/, which an export must not write into", dir))
+		}
 	}
-	if !strings.EqualFold(path.Ext(slash), pdfExt) {
-		return refuse("which does not end in " + pdfExt)
+	if want.ext != "" && !strings.EqualFold(path.Ext(slash), want.ext) {
+		return refuse("which does not end in " + want.ext)
 	}
 	for i := 1; i < len(segs); i++ {
 		dir := filepath.FromSlash(strings.Join(segs[:i], "/"))
@@ -505,10 +527,34 @@ func checkOutputTarget(projRoot *os.Root, rootDir, out string) error {
 		return nil
 	case err != nil:
 		return fmt.Errorf("exporter: output path %s: %w", out, err)
+	case want.dir && !info.IsDir():
+		return refuse(fmt.Sprintf("an existing entry that is not a directory (mode %s)", info.Mode().Type()))
+	case want.dir:
+		empty, err := emptyDirInRoot(projRoot, rel)
+		if err != nil {
+			return fmt.Errorf("exporter: output path %s: %w", out, err)
+		}
+		if !empty {
+			return refuse("an existing directory that is not empty, which an export must not merge into")
+		}
 	case !info.Mode().IsRegular():
 		return refuse(fmt.Sprintf("an existing entry that is not a regular file (mode %s)", info.Mode().Type()))
 	}
 	return nil
+}
+
+// emptyDirInRoot reports whether the directory dir of root has no entries.
+func emptyDirInRoot(root *os.Root, dir string) (bool, error) {
+	d, err := root.Open(dir)
+	if err != nil {
+		return false, err
+	}
+	defer d.Close()
+	_, err = d.ReadDir(1)
+	if errors.Is(err, io.EOF) {
+		return true, nil
+	}
+	return false, err
 }
 
 // checkDistinctOutputs refuses two units resolving to the same output path.
