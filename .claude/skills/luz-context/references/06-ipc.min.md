@@ -30,7 +30,7 @@ DocumentBridge:
 TypographyBridge:
  ListEngines()([]engines.EngineStatus,error)|GetPreambleCatalog()([]solver.PreambleOption,error)
  SolvePreamble(engineID,userValues map[string]any)(*solver.SolveResult,error)
- (G-02 open:no method persists project engineConfig;proposed SaveEngineConfig(EngineConfiguration)error)
+ SaveEngineConfig(workspace.EngineConfiguration)error // D-39:validates(engine id known,option values via solver,customPreambleFile via SafeJoin+.tex),atomic manifest write,emits project:manifest-updated
 ExportBridge:
  SaveExportProfiles([]exporter.ExportProfile)error|ClonePluginExportPreset(presetID)(*ExportProfile,error)
  RunPreFlight(profileID)([]preflight.PreFlightDiagnostic,error)|RunPreFlightAllEnabled()(map[string][]PreFlightDiagnostic,error)
