@@ -2,6 +2,7 @@ package exporter
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -13,9 +14,11 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/benyallan/luz-writer/internal/compiler/engines"
 )
@@ -35,6 +38,25 @@ import (
 // directory is its own staging dir inside the app cache. Its per-run cache becomes the entry by
 // a rename, after the parent checked that it holds only directories and regular files, and is
 // then made read-only.
+//
+// LW-177 adds the cache's upkeep:
+//   - Invalidation. A warm-up that reports a font name of the set as missing publishes no
+//     entry, so a later export warms up again and finds a font installed meanwhile, instead of
+//     being stuck with a names database that lacks it under update-live = false.
+//   - Sealing before publishing. The staged cache is moved next to the entries
+//     (<root>/.stage-<random>), made read-only there, top directory included, and only then
+//     renamed to <root>/<key>. A crash can no longer leave a writable entry. An entry found
+//     writable (left by an older build) is discarded and warmed up again, because what was
+//     written into it while it was writable cannot be trusted.
+//   - Eviction. Every use of an entry sets its mtime (the last-use time). After a publish,
+//     the least recently used entries beyond MaxEntries are removed, but never one used within
+//     the in-use grace, which is far longer than a TeX run: a concurrent export in this or
+//     another process touches its entry before it checks it, seeds it and runs. Removal first
+//     renames the entry to a tomb (<root>/.evict-<random>), atomically, and puts it back when
+//     its mtime shows it was claimed meanwhile.
+//   - Orphans. Warm-up workspaces (<root>/build/warmup-*) and stage dirs older than the orphan
+//     age, and tombs, are removed when the cache is opened and after each publish.
+//   - The root is tightened to 0700 when it already exists with wider permissions.
 
 const (
 	// luaCacheAppDir and luaCacheVarDir name the default root under os.UserCacheDir (ADR-0002
@@ -42,7 +64,7 @@ const (
 	luaCacheAppDir = "luz-writer"
 	luaCacheVarDir = "texmf-var"
 	// luaCacheKeyVersion changes every key when the entry layout or the warm-up changes.
-	luaCacheKeyVersion = "lw162-v1"
+	luaCacheKeyVersion = "lw177-v1"
 	// luaWarmupProfile is the profile id of warm-up workspaces.
 	luaWarmupProfile = "warmup"
 	// luaCacheDirPerm is the mode of the cache root.
@@ -54,7 +76,31 @@ const (
 	maxLuaFontBytes = 256 << 20
 	// maxLuaNamesBytes bounds one file of the names database the runner seeds.
 	maxLuaNamesBytes = 256 << 20
+	// DefaultLuaCacheMaxEntries is the entry cap used when LuaCache.MaxEntries is 0.
+	DefaultLuaCacheMaxEntries = 16
+	// defaultLuaInUseGrace is how long after its last use an entry cannot be evicted. A TeX run
+	// touches its entry before it starts, and one run is bounded by the per-pass time limit
+	// times the pass limit, far below this.
+	defaultLuaInUseGrace = time.Hour
+	// defaultLuaOrphanAge is the age after which a warm-up workspace or a stage dir counts as
+	// left by a crashed process.
+	defaultLuaOrphanAge = 24 * time.Hour
+	// luaStagePrefix and luaTombPrefix name the sealing and eviction dirs in the root. They
+	// never look like an entry (32 hex characters).
+	luaStagePrefix = ".stage-"
+	luaTombPrefix  = ".evict-"
+	// luaWarmupMissingMarker is what the warm-up document writes to its log for a font name of
+	// the set that does not exist. The document spells it with \detokenize, so the source line
+	// echoed in an error context does not contain it.
+	luaWarmupMissingMarker = "LUZ-WARMUP-MISSING-FONT"
+	// luaSeedRetries and luaSeedRetryDelay cover an entry briefly moved to a tomb and put back
+	// by an eviction that lost the race with this run's claim.
+	luaSeedRetries    = 3
+	luaSeedRetryDelay = 20 * time.Millisecond
 )
+
+// errLuaFontMissing is returned by a warm-up whose font set names a font that does not exist.
+var errLuaFontMissing = errors.New("a font name of the set does not exist; the entry is not published")
 
 // luaNamesDir is the names database directory inside a luaotfload cache (TEXMFVAR).
 var luaNamesDir = path.Join("luatex-cache", "generic", "names")
@@ -88,11 +134,20 @@ type LuaFontSet struct {
 }
 
 // LuaCache is the app luaotfload cache. It is safe for concurrent use, also by several
-// processes: warm-ups of one font set are serialized in a process, and a warm-up publishes its
-// entry with a rename that never replaces an existing entry.
+// processes: warm-ups of one font set are serialized in a process, a warm-up publishes its
+// entry with a rename that never replaces an existing entry, and eviction spares every entry
+// used within the in-use grace.
 type LuaCache struct {
 	// Root is the resolved, absolute cache root.
 	Root string
+	// MaxEntries caps the number of entries kept after a publish; 0 means
+	// DefaultLuaCacheMaxEntries. Entries in use (see the in-use grace) are never evicted, so
+	// the cache can exceed the cap while more font sets than that are in use at once.
+	MaxEntries int
+
+	// inUseGrace and orphanAge override the defaults in tests.
+	inUseGrace time.Duration
+	orphanAge  time.Duration
 
 	locks sync.Map // key -> *sync.Mutex
 }
@@ -115,8 +170,8 @@ func DefaultLuaCache() (*LuaCache, error) {
 	return NewLuaCache(d)
 }
 
-// NewLuaCache creates root (mode 0700) when missing and returns the cache there. root must be
-// an absolute path.
+// NewLuaCache creates root (mode 0700) when missing, tightens an existing root to 0700, removes
+// what crashed warm-ups left behind and returns the cache there. root must be an absolute path.
 func NewLuaCache(root string) (*LuaCache, error) {
 	if !filepath.IsAbs(root) {
 		return nil, fmt.Errorf("exporter: lua cache: root %q is not absolute", root)
@@ -128,10 +183,39 @@ func NewLuaCache(root string) (*LuaCache, error) {
 	if err != nil {
 		return nil, fmt.Errorf("exporter: lua cache: %w", err)
 	}
-	if info, err := os.Stat(r); err != nil || !info.IsDir() {
+	info, err := os.Stat(r)
+	if err != nil || !info.IsDir() {
 		return nil, fmt.Errorf("exporter: lua cache: root %s is not a directory", r)
 	}
-	return &LuaCache{Root: r}, nil
+	if runtime.GOOS != "windows" && info.Mode().Perm() != luaCacheDirPerm {
+		if err := os.Chmod(r, luaCacheDirPerm); err != nil {
+			return nil, fmt.Errorf("exporter: lua cache: tighten root %s to %v: %w", r, luaCacheDirPerm, err)
+		}
+	}
+	c := &LuaCache{Root: r}
+	c.removeOrphans()
+	return c, nil
+}
+
+func (c *LuaCache) grace() time.Duration {
+	if c.inUseGrace > 0 {
+		return c.inUseGrace
+	}
+	return defaultLuaInUseGrace
+}
+
+func (c *LuaCache) orphanAfter() time.Duration {
+	if c.orphanAge > 0 {
+		return c.orphanAge
+	}
+	return defaultLuaOrphanAge
+}
+
+func (c *LuaCache) maxEntries() int {
+	if c.MaxEntries > 0 {
+		return c.MaxEntries
+	}
+	return DefaultLuaCacheMaxEntries
 }
 
 // checkLuaFontSet validates set for the warm-up document.
@@ -224,17 +308,166 @@ func (c *LuaCache) entryFor(ctx context.Context, r engines.EnvRunner, binary str
 	mu := c.lock(key)
 	mu.Lock()
 	defer mu.Unlock()
+	// Claim before checking: an eviction spares an entry touched within the in-use grace.
+	touchLuaEntry(entry)
 	if luaEntryReady(entry) {
-		return entry, true, nil
+		if luaEntrySealed(entry) {
+			return entry, true, nil
+		}
+		slog.Warn("exporter: luaotfload cache entry is writable; discarding it", "entry", entry)
+		if err := c.bury(entry, false); err != nil {
+			slog.Warn("exporter: discard the writable luaotfload cache entry", "entry", entry, "err", err)
+			return "", false, nil
+		}
 	}
 	if err := c.warmUp(ctx, r, binary, wsRoot, entry, opts); err != nil {
 		if ctx.Err() != nil {
 			return "", false, fmt.Errorf("exporter: lua cache warm-up cancelled: %w", context.Cause(ctx))
 		}
-		slog.Warn("exporter: luaotfload warm-up failed; running with a cold per-run cache", "entry", entry, "err", err)
+		if errors.Is(err, errLuaFontMissing) {
+			slog.Info("exporter: luaotfload warm-up found a missing font; running with a cold per-run cache", "entry", entry)
+		} else {
+			slog.Warn("exporter: luaotfload warm-up failed; running with a cold per-run cache", "entry", entry, "err", err)
+		}
 		return "", false, nil
 	}
-	return entry, luaEntryReady(entry), nil
+	touchLuaEntry(entry)
+	c.evict(key)
+	c.removeOrphans()
+	return entry, luaEntryReady(entry) && luaEntrySealed(entry), nil
+}
+
+// touchLuaEntry sets the mtime of entry to now: its last-use time, which eviction reads. The
+// owner may set the times of a read-only directory. An error (no entry yet) is ignored.
+func touchLuaEntry(entry string) {
+	now := time.Now()
+	_ = os.Chtimes(entry, now, now)
+}
+
+// luaEntrySealed reports whether the top directory of entry is read-only. Publishing makes the
+// whole tree read-only, deepest first, before the rename, so a read-only top means a sealed
+// tree. Windows has no directory modes, and its runs are not given the entry writable.
+func luaEntrySealed(entry string) bool {
+	if runtime.GOOS == "windows" {
+		return true
+	}
+	info, err := os.Lstat(entry)
+	return err == nil && info.Mode().Perm() == luaEntryDirPerm
+}
+
+// bury removes the entry at p: it renames it to a tomb in the root (atomic, so a concurrent run
+// sees either the whole entry or none), and then deletes the tomb. With spareInUse, a tomb whose
+// mtime shows that a run claimed it meanwhile is put back instead, and bury reports
+// errLuaEntryInUse.
+func (c *LuaCache) bury(p string, spareInUse bool) error {
+	tomb := filepath.Join(c.Root, luaTombPrefix+rand.Text())
+	if err := os.Rename(p, tomb); err != nil {
+		return err
+	}
+	if spareInUse {
+		if info, err := os.Lstat(tomb); err == nil && time.Since(info.ModTime()) < c.grace() {
+			if err := os.Rename(tomb, p); err == nil {
+				return errLuaEntryInUse
+			}
+			// A new entry was published at p meanwhile; the tomb is a duplicate.
+		}
+	}
+	return removeLuaTree(tomb)
+}
+
+// errLuaEntryInUse is returned by bury for an entry that was claimed while it was being evicted.
+var errLuaEntryInUse = errors.New("the entry was claimed by a run")
+
+// removeLuaTree makes dir writable again and removes it.
+func removeLuaTree(dir string) error {
+	_ = filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
+		if err == nil && d.IsDir() {
+			_ = os.Chmod(p, 0o700)
+		}
+		return nil
+	})
+	return os.RemoveAll(dir)
+}
+
+// isLuaEntryName reports whether name is an entry name: 32 lowercase hex characters.
+func isLuaEntryName(name string) bool {
+	return len(name) == 32 && strings.Trim(name, "0123456789abcdef") == ""
+}
+
+// evict removes the least recently used entries beyond the cap, never keep and never an entry
+// used within the in-use grace. Errors are logged; eviction is best effort.
+func (c *LuaCache) evict(keep string) {
+	ents, err := os.ReadDir(c.Root)
+	if err != nil {
+		slog.Warn("exporter: luaotfload cache eviction", "root", c.Root, "err", err)
+		return
+	}
+	type cand struct {
+		name string
+		used time.Time
+	}
+	var cands []cand
+	for _, e := range ents {
+		if !e.IsDir() || !isLuaEntryName(e.Name()) {
+			continue
+		}
+		info, err := e.Info()
+		if err != nil {
+			continue
+		}
+		cands = append(cands, cand{e.Name(), info.ModTime()})
+	}
+	excess := len(cands) - c.maxEntries()
+	if excess <= 0 {
+		return
+	}
+	slices.SortFunc(cands, func(a, b cand) int { return a.used.Compare(b.used) })
+	for _, e := range cands {
+		if excess <= 0 {
+			break
+		}
+		if e.name == keep || time.Since(e.used) < c.grace() {
+			continue
+		}
+		switch err := c.bury(filepath.Join(c.Root, e.name), true); {
+		case err == nil:
+			excess--
+		case errors.Is(err, errLuaEntryInUse), errors.Is(err, fs.ErrNotExist):
+		default:
+			slog.Warn("exporter: evict a luaotfload cache entry", "entry", e.name, "err", err)
+		}
+	}
+}
+
+// removeOrphans removes warm-up workspaces and stage dirs older than the orphan age, which
+// crashed processes left, and tombs whose entry was not claimed within the in-use grace.
+// Errors are logged; the cleanup is best effort.
+func (c *LuaCache) removeOrphans() {
+	sweep := func(dir, prefix string, age time.Duration) {
+		ents, err := os.ReadDir(dir)
+		if err != nil {
+			if !errors.Is(err, fs.ErrNotExist) {
+				slog.Warn("exporter: luaotfload cache cleanup", "dir", dir, "err", err)
+			}
+			return
+		}
+		for _, e := range ents {
+			if !e.IsDir() || !strings.HasPrefix(e.Name(), prefix) {
+				continue
+			}
+			info, err := e.Info()
+			if err != nil || time.Since(info.ModTime()) < age {
+				continue
+			}
+			p := filepath.Join(dir, e.Name())
+			if err := removeLuaTree(p); err != nil {
+				slog.Warn("exporter: remove a luaotfload cache orphan", "dir", p, "err", err)
+			}
+		}
+	}
+	sweep(filepath.Join(c.Root, buildDirName), luaWarmupProfile+"-", c.orphanAfter())
+	sweep(c.Root, luaStagePrefix, c.orphanAfter())
+	sweep(c.Root, luaTombPrefix, c.grace())
 }
 
 // luaEntryReady reports whether entry is a real directory (not a link) holding a names database.
@@ -252,17 +485,18 @@ func luaEntryReady(entry string) bool {
 
 // luaWarmupTeX is the generated warm-up document of set. It loads Latin Modern (the fontspec
 // default), and every font of set in its four shapes. A font name that does not exist is
-// skipped, so the warm-up still caches the rest, and the normal run reports the missing font as
-// a clean fontspec error (E18).
+// skipped and reported in the log with luaWarmupMissingMarker; the warm-up then publishes no
+// entry (LW-177), so a font installed later is found by the next warm-up.
 func luaWarmupTeX(set LuaFontSet) string {
 	var b strings.Builder
 	b.WriteString("\\documentclass{article}\n\\usepackage{fontspec}\n")
 	b.WriteString("\\newcommand\\luzshapes{x\\textbf{x}\\textit{x}\\textbf{\\textit{x}}\\par}\n")
+	b.WriteString("\\newcommand\\luzmissing{\\typeout{LUZ-WARMUP-\\detokenize{MISSING}-FONT}}\n")
 	b.WriteString("\\begin{document}\n\\luzshapes\n")
 	names := slices.Clone(set.Names)
 	slices.Sort(names)
 	for _, n := range slices.Compact(names) {
-		fmt.Fprintf(&b, "\\IfFontExistsTF{%s}{{\\fontspec{%s}\\luzshapes}}{}\n", n, n)
+		fmt.Fprintf(&b, "\\IfFontExistsTF{%s}{{\\fontspec{%s}\\luzshapes}}{\\luzmissing}\n", n, n)
 	}
 	files := slices.Clone(set.Files)
 	slices.Sort(files)
@@ -303,8 +537,12 @@ func (c *LuaCache) warmUp(ctx context.Context, r engines.EnvRunner, binary strin
 	warm.FontSet = LuaFontSet{}
 	warm.HasCustomTeX = false
 	warm.TrustConfirmed = nil
-	if _, err := RunTex(ctx, r, binary, ws, "main.tex", warm); err != nil {
+	res, err := RunTex(ctx, r, binary, ws, "main.tex", warm)
+	if err != nil {
 		return err
+	}
+	if strings.Contains(res.Log, luaWarmupMissingMarker) {
+		return errLuaFontMissing
 	}
 	return publishLuaEntry(filepath.Join(ws.Dir, texVarDirName), entry)
 }
@@ -323,23 +561,44 @@ func copyFontFile(wsRoot *os.Root, ws *BuildWorkspace, name string) error {
 	return ws.WriteFile(filepath.FromSlash(name), data)
 }
 
-// publishLuaEntry renames the warm-up cache src to entry, after checking that src holds only
-// directories and regular files and a names database, and then makes entry read-only. An entry
-// published meanwhile by another warm-up wins; src is then left to the workspace cleanup.
-func publishLuaEntry(src, entry string) error {
+// publishLuaEntry publishes the warm-up cache src as entry, after checking that src holds only
+// directories and regular files and a names database. It moves src next to the entries
+// (<dir of entry>/.stage-<random>), makes it read-only there, top directory included, and then
+// renames it to entry, so an entry is never visible writable, even after a crash. An entry
+// published meanwhile by another warm-up wins; the stage is then removed.
+func publishLuaEntry(src, entry string) (err error) {
 	if err := checkLuaCacheTree(src); err != nil {
 		return err
 	}
 	if !luaEntryReady(src) {
 		return errors.New("the warm-up wrote no luaotfload names database")
 	}
-	if err := os.Rename(src, entry); err != nil {
+	stage := filepath.Join(filepath.Dir(entry), luaStagePrefix+rand.Text())
+	if err := os.Rename(src, stage); err != nil {
+		return err
+	}
+	defer func() {
+		if _, serr := os.Lstat(stage); serr == nil {
+			if rerr := removeLuaTree(stage); rerr != nil && err == nil {
+				slog.Warn("exporter: remove a luaotfload stage dir", "dir", stage, "err", rerr)
+			}
+		}
+	}()
+	// Check again after the move: nothing may have been swapped in between.
+	if err := checkLuaCacheTree(stage); err != nil {
+		return err
+	}
+	if err := makeTreeReadOnly(stage); err != nil {
+		return err
+	}
+	// Same parent: renaming the read-only directory needs write access to the root only.
+	if err := os.Rename(stage, entry); err != nil {
 		if luaEntryReady(entry) {
 			return nil
 		}
 		return err
 	}
-	return makeTreeReadOnly(entry)
+	return nil
 }
 
 // checkLuaCacheTree refuses a tree that holds anything but directories and regular files with
@@ -394,7 +653,19 @@ func makeTreeReadOnly(dir string) error {
 
 // seedLuaNames copies the names database of entry into the per-run cache of root (E15). The
 // copies are writable: luaotfload may update its lookup cache in the per-run cache.
-func seedLuaNames(root *os.Root, entry string) error {
+func seedLuaNames(root *os.Root, entry string) (err error) {
+	for i := range luaSeedRetries {
+		if err = seedLuaNamesOnce(root, entry); !errors.Is(err, fs.ErrNotExist) {
+			return err
+		}
+		if i < luaSeedRetries-1 {
+			time.Sleep(luaSeedRetryDelay)
+		}
+	}
+	return err
+}
+
+func seedLuaNamesOnce(root *os.Root, entry string) error {
 	src, err := os.OpenRoot(filepath.Join(entry, filepath.FromSlash(luaNamesDir)))
 	if err != nil {
 		return err

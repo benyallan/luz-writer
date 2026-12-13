@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -172,13 +173,18 @@ func TestLuaWarmupTeX(t *testing.T) {
 	tex := luaWarmupTeX(LuaFontSet{Names: []string{"TeX Gyre Pagella"}, Files: []string{"assets/fonts/Inter.otf", "top.ttf"}})
 	for _, want := range []string{
 		`\usepackage{fontspec}`,
-		`\IfFontExistsTF{TeX Gyre Pagella}{{\fontspec{TeX Gyre Pagella}\luzshapes}}{}`,
+		`\IfFontExistsTF{TeX Gyre Pagella}{{\fontspec{TeX Gyre Pagella}\luzshapes}}{\luzmissing}`,
+		`\typeout{LUZ-WARMUP-\detokenize{MISSING}-FONT}`,
 		`{\fontspec{Inter.otf}[Path=assets/fonts/]\luzshapes}`,
 		`{\fontspec{top.ttf}[Path=./]\luzshapes}`,
 	} {
 		if !strings.Contains(tex, want) {
 			t.Errorf("warm-up TeX lacks %q:\n%s", want, tex)
 		}
+	}
+	// An error context echoes source lines into the log; the marker must not be among them.
+	if strings.Contains(tex, luaWarmupMissingMarker) {
+		t.Errorf("the warm-up source spells the marker literally:\n%s", tex)
 	}
 }
 
@@ -574,11 +580,385 @@ func TestLuaCacheSmoke_MissingFontIsCleanFontspecError(t *testing.T) {
 			t.Errorf("log has %q, not a clean fontspec error", bad)
 		}
 	}
-	if entries, _ := luaEntries(cache.Root); len(entries) != 1 {
-		t.Errorf("the warm-up did not cache the set with a missing font: %q", entries)
+	// LW-177: a set with a missing font is never published, so installing it later works.
+	if entries, _ := luaEntries(cache.Root); len(entries) != 0 {
+		t.Errorf("the warm-up published the set with a missing font: %q", entries)
 	}
 	t.Logf("sandbox %s", res.SandboxLevel)
 	if lvl := engines.SandboxLevel(); res.SandboxLevel != lvl {
 		t.Errorf("run level %s, machine level %s", res.SandboxLevel, lvl)
+	}
+}
+
+// --- LW-177: invalidation, sealing, eviction and orphans ---
+
+// luaPassMissing is luaPass whose warm-up reports a missing font while *missing is true.
+func luaPassMissing(t testing.TB, warmups *int, missing *bool) func(context.Context, int, string) error {
+	inner := luaPass(t, warmups)
+	return func(ctx context.Context, n int, dir string) error {
+		if err := inner(ctx, n, dir); err != nil {
+			return err
+		}
+		if isWarmupDir(dir) && *missing {
+			put(t, dir, "main.log", luaWarmupMissingMarker+"\n"+fakeLogDone)
+		}
+		return nil
+	}
+}
+
+func TestRunTex_WarmupWithMissingFontPublishesNothingThenFindsTheInstalledFont(t *testing.T) {
+	bin := fakeLuaBinary(t)
+	cache := newTestLuaCache(t)
+	warmups, missing := 0, true
+	f := &fakeTexRunner{pass: luaPassMissing(t, &warmups, &missing)}
+	// The same font set both times: the key does not change when the font is installed.
+	opts := TexRunOptions{LuaCache: cache, FontSet: LuaFontSet{Names: []string{"Late Font"}}}
+
+	ws := texWS(t)
+	if _, err := RunTex(context.Background(), f, bin, ws, "main.tex", opts); err != nil {
+		t.Fatalf("run 1: %v", err)
+	}
+	if entries, _ := luaEntries(cache.Root); len(entries) != 0 {
+		t.Fatalf("a warm-up with a missing font published %q", entries)
+	}
+	if conf, _ := os.ReadFile(filepath.Join(ws.Dir, luaotfloadConf)); string(conf) != luaotfloadConfData {
+		t.Errorf("run 1 luaotfload.conf = %q, want the cold config (live update on)", conf)
+	}
+	if left, _ := filepath.Glob(filepath.Join(cache.Root, ".stage-*")); len(left) != 0 {
+		t.Errorf("stage dirs left: %q", left)
+	}
+
+	missing = false // the user installs the font
+	ws = texWS(t)
+	if _, err := RunTex(context.Background(), f, bin, ws, "main.tex", opts); err != nil {
+		t.Fatalf("run 2: %v", err)
+	}
+	if warmups != 2 {
+		t.Errorf("%d warm-ups, want a new one after the font was installed", warmups)
+	}
+	if entries, _ := luaEntries(cache.Root); len(entries) != 1 {
+		t.Fatalf("entries %q, want one once the font exists", entries)
+	}
+	if conf, _ := os.ReadFile(filepath.Join(ws.Dir, luaotfloadConf)); string(conf) != luaotfloadSeededConfData {
+		t.Errorf("run 2 luaotfload.conf = %q, want the seeded config", conf)
+	}
+}
+
+// runFontSets runs one export per font set name and returns the entry count after each.
+func runFontSets(t *testing.T, cache *LuaCache, names ...string) []int {
+	t.Helper()
+	bin := fakeLuaBinary(t)
+	warmups := 0
+	f := &fakeTexRunner{pass: luaPass(t, &warmups)}
+	var counts []int
+	for _, n := range names {
+		opts := TexRunOptions{LuaCache: cache, FontSet: LuaFontSet{Names: []string{n}}}
+		if _, err := RunTex(context.Background(), f, bin, texWS(t), "main.tex", opts); err != nil {
+			t.Fatalf("font set %q: %v", n, err)
+		}
+		entries, _ := luaEntries(cache.Root)
+		counts = append(counts, len(entries))
+	}
+	return counts
+}
+
+func TestLuaCache_StaysUnderTheCapLRU(t *testing.T) {
+	cache := newTestLuaCache(t)
+	cache.MaxEntries = 3
+	cache.inUseGrace = time.Nanosecond // nothing counts as in use
+	counts := runFontSets(t, cache, "A", "B", "C", "D", "E", "F", "G")
+	for i, n := range counts {
+		if n > 3 {
+			t.Errorf("after font set %d: %d entries, cap 3", i+1, n)
+		}
+	}
+	if counts[len(counts)-1] != 3 {
+		t.Errorf("final entries %d, want 3", counts[len(counts)-1])
+	}
+	// Which entries survive is covered by TestLuaCache_EvictsLeastRecentlyUsed.
+	if left, _ := filepath.Glob(filepath.Join(cache.Root, luaTombPrefix+"*")); len(left) != 0 {
+		t.Errorf("tombs left: %q", left)
+	}
+}
+
+func TestLuaCache_EvictsLeastRecentlyUsed(t *testing.T) {
+	cache := newTestLuaCache(t)
+	cache.MaxEntries = 2
+	cache.inUseGrace = time.Nanosecond
+	bin := fakeLuaBinary(t)
+	warmups := 0
+	f := &fakeTexRunner{pass: luaPass(t, &warmups)}
+	run := func(n string) {
+		t.Helper()
+		if _, err := RunTex(context.Background(), f, bin, texWS(t), "main.tex",
+			TexRunOptions{LuaCache: cache, FontSet: LuaFontSet{Names: []string{n}}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	run("A")
+	run("B")
+	run("A") // A is now more recent than B
+	run("C") // evicts B
+	if warmups != 3 {
+		t.Fatalf("%d warm-ups, want 3", warmups)
+	}
+	run("A")
+	if warmups != 3 {
+		t.Errorf("A was evicted although it was used more recently than B")
+	}
+	run("B")
+	if warmups != 4 {
+		t.Errorf("B, the least recently used, was not evicted")
+	}
+}
+
+func TestLuaCache_EvictionSparesEntriesInUse(t *testing.T) {
+	cache := newTestLuaCache(t) // default in-use grace: one hour
+	cache.MaxEntries = 2
+	counts := runFontSets(t, cache, "A", "B", "C", "D")
+	if counts[3] != 4 {
+		t.Fatalf("entries %v: entries used within the grace were evicted", counts)
+	}
+	// Age one entry past the grace: the next publish evicts it, and only it, because the
+	// other entries are still in use.
+	entries, _ := luaEntries(cache.Root)
+	old := time.Now().Add(-2 * time.Hour)
+	if err := os.Chtimes(entries[0], old, old); err != nil {
+		t.Fatal(err)
+	}
+	if got := runFontSets(t, cache, "E"); got[0] != 4 {
+		t.Errorf("entries %d after the publish, want 4 (5 minus the one out of use)", got[0])
+	}
+	if _, err := os.Lstat(entries[0]); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the entry out of use was kept: %v", err)
+	}
+}
+
+func TestLuaCache_BuryPutsBackAClaimedEntry(t *testing.T) {
+	cache := newTestLuaCache(t)
+	runFontSets(t, cache, "A")
+	entries, _ := luaEntries(cache.Root)
+	touchLuaEntry(entries[0]) // a concurrent run claims it while the eviction decides
+	if err := cache.bury(entries[0], true); !errors.Is(err, errLuaEntryInUse) {
+		t.Fatalf("bury = %v, want errLuaEntryInUse", err)
+	}
+	if !luaEntryReady(entries[0]) || !luaEntrySealed(entries[0]) {
+		t.Error("the claimed entry was not put back whole")
+	}
+	if left, _ := filepath.Glob(filepath.Join(cache.Root, luaTombPrefix+"*")); len(left) != 0 {
+		t.Errorf("tombs left: %q", left)
+	}
+}
+
+func TestLuaCache_SeedRetriesWhileAnEntryIsPutBack(t *testing.T) {
+	cache := newTestLuaCache(t)
+	runFontSets(t, cache, "A")
+	entries, _ := luaEntries(cache.Root)
+	entry := entries[0]
+	tomb := filepath.Join(cache.Root, luaTombPrefix+"x")
+	if err := os.Rename(entry, tomb); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() {
+		time.Sleep(luaSeedRetryDelay / 2)
+		done <- os.Rename(tomb, entry)
+	}()
+	ws := texWS(t)
+	root, err := os.OpenRoot(ws.Dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	if err := makeRunDirs(root); err != nil {
+		t.Fatal(err)
+	}
+	if err := seedLuaNames(root, entry); err != nil {
+		t.Fatalf("seed: %v", err)
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestNewLuaCache_RemovesOrphans(t *testing.T) {
+	cache := newTestLuaCache(t)
+	old := time.Now().Add(-48 * time.Hour)
+	mk := func(rel string, readOnly bool, mtime time.Time) string {
+		t.Helper()
+		p := filepath.Join(cache.Root, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Join(p, "sub"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		put(t, filepath.Join(p, "sub"), "f", "x")
+		if readOnly {
+			if err := makeTreeReadOnly(p); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := os.Chtimes(p, mtime, mtime); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	oldWarm := mk("build/warmup-20261201T000000Z-aaaaaa", false, old)
+	newWarm := mk("build/warmup-20261213T000000Z-bbbbbb", false, time.Now())
+	otherBuild := mk("build/pdf-20261201T000000Z-cccccc", false, old)
+	oldStage := mk(".stage-old", true, old)
+	newStage := mk(".stage-new", true, time.Now())
+	oldTomb := mk(".evict-old", true, old)
+	if _, err := NewLuaCache(cache.Root); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []string{oldWarm, oldStage, oldTomb} {
+		if _, err := os.Lstat(p); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("orphan %s kept", p)
+		}
+	}
+	for _, p := range []string{newWarm, newStage, otherBuild} {
+		if _, err := os.Lstat(p); err != nil {
+			t.Errorf("%s removed: %v", p, err)
+		}
+	}
+}
+
+func TestNewLuaCache_TightensAnExistingRoot(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX modes")
+	}
+	root := filepath.Join(t.TempDir(), "texmf-var")
+	if err := os.Mkdir(root, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(root, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := NewLuaCache(root); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm() != luaCacheDirPerm {
+		t.Errorf("root mode %v, want %v", info.Mode().Perm(), luaCacheDirPerm)
+	}
+}
+
+func TestRunTex_WritableEntryIsDiscardedAndRebuilt(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX modes")
+	}
+	bin := fakeLuaBinary(t)
+	cache := newTestLuaCache(t)
+	warmups := 0
+	f := &fakeTexRunner{pass: luaPass(t, &warmups)}
+	opts := TexRunOptions{LuaCache: cache, FontSet: LuaFontSet{Names: []string{"X"}}}
+	if _, err := RunTex(context.Background(), f, bin, texWS(t), "main.tex", opts); err != nil {
+		t.Fatal(err)
+	}
+	entries, _ := luaEntries(cache.Root)
+	// An older build crashed between its rename and its chmod: the entry is writable, and a
+	// run planted a file in it.
+	if err := chmodTreeWritable(entries[0]); err != nil {
+		t.Fatal(err)
+	}
+	planted := filepath.Join(entries[0], "planted.luc")
+	put(t, entries[0], "planted.luc", "x")
+	if _, err := RunTex(context.Background(), f, bin, texWS(t), "main.tex", opts); err != nil {
+		t.Fatal(err)
+	}
+	if warmups != 2 {
+		t.Errorf("%d warm-ups, want the writable entry rebuilt", warmups)
+	}
+	if _, err := os.Lstat(planted); !errors.Is(err, os.ErrNotExist) {
+		t.Error("the planted file survived")
+	}
+	if !luaEntrySealed(entries[0]) {
+		t.Error("the rebuilt entry is not read-only")
+	}
+}
+
+func TestPublishLuaEntry_NeverVisibleWritable(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX modes")
+	}
+	src := filepath.Join(t.TempDir(), "var")
+	names := filepath.Join(src, filepath.FromSlash(luaNamesDir))
+	if err := os.MkdirAll(names, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	put(t, names, "luaotfload-names.luc.gz", "DB")
+	parent := t.TempDir()
+	entry := filepath.Join(parent, "0123456789abcdef0123456789abcdef")
+	t.Cleanup(func() { _ = chmodTreeWritable(parent) })
+	if err := publishLuaEntry(src, entry); err != nil {
+		t.Fatal(err)
+	}
+	if !luaEntrySealed(entry) {
+		t.Error("published entry is writable")
+	}
+	if left, _ := filepath.Glob(filepath.Join(parent, luaStagePrefix+"*")); len(left) != 0 {
+		t.Errorf("stage dirs left: %q", left)
+	}
+}
+
+// TestLuaCacheSmoke_MissingFontThenImportedFontSucceeds is the acceptance flow of LW-177: an
+// export whose font is missing fails cleanly and caches nothing; the user then imports the font
+// into the project, and the next export succeeds with no manual cache clear, and is cached.
+func TestLuaCacheSmoke_MissingFontThenImportedFontSucceeds(t *testing.T) {
+	bin := texSmoke(t, "lualatex")
+	cache := smokeLuaCache(t)
+	const missing = "ZzLuzLateFont"
+
+	doc := strings.Replace(luaFontDoc, "TeX Gyre Pagella", missing, 1)
+	_, res, err := smokeRun(t, bin, doc, TexRunOptions{LuaCache: cache, FontSet: LuaFontSet{Names: []string{missing}}})
+	if !errors.Is(err, ErrTexFailed) || !strings.Contains(res.Log, `The font "`+missing+`" cannot be found`) {
+		t.Fatalf("missing font: err = %v, want a clean fontspec error:\n%s", err, lastLines(res.Log, 20))
+	}
+	if entries, _ := luaEntries(cache.Root); len(entries) != 0 {
+		t.Fatalf("the set with a missing font was published: %q", entries)
+	}
+
+	// Install: the project imports the font file, and the profile's main font refers to it.
+	font, err := exec.Command("kpsewhich", "Comfortaa-Regular.ttf").Output()
+	if err != nil || len(strings.TrimSpace(string(font))) == 0 {
+		t.Skip("no Comfortaa-Regular.ttf in the TeX trees to import")
+	}
+	data, err := os.ReadFile(strings.TrimSpace(string(font)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	const rel = "assets/fonts/LateFont.ttf"
+	set := LuaFontSet{Files: []string{rel}}
+	docImported := strings.Replace(luaFontDoc, `\setmainfont{TeX Gyre Pagella}`,
+		`\setmainfont{LateFont.ttf}[Path=assets/fonts/]`, 1)
+	for run := 1; run <= 2; run++ {
+		ws := newWS(t, t.TempDir(), "smoke")
+		if err := ws.WriteFile("main.tex", []byte(docImported)); err != nil {
+			t.Fatal(err)
+		}
+		if err := ws.WriteFile(filepath.FromSlash(rel), data); err != nil {
+			t.Fatal(err)
+		}
+		res, err := RunTex(context.Background(), engines.ExecRunner{}, bin, ws, "main.tex",
+			TexRunOptions{LuaCache: cache, FontSet: set})
+		if err != nil {
+			t.Fatalf("export %d after the import: %v\n%s", run, err, lastLines(res.Log, 30))
+		}
+		if !strings.Contains(res.Log, "Output written on main.pdf") {
+			t.Fatalf("export %d: no PDF:\n%s", run, lastLines(res.Log, 20))
+		}
+		conf, _ := os.ReadFile(filepath.Join(ws.Dir, luaotfloadConf))
+		if string(conf) != luaotfloadSeededConfData {
+			t.Errorf("export %d: luaotfload.conf = %q, want the run seeded from the app cache", run, conf)
+		}
+		t.Logf("export %d: sandbox %s", run, res.SandboxLevel)
+		if lvl := engines.SandboxLevel(); res.SandboxLevel != lvl {
+			t.Errorf("run level %s, machine level %s", res.SandboxLevel, lvl)
+		}
+	}
+	if entries, _ := luaEntries(cache.Root); len(entries) != 1 {
+		t.Errorf("entries %q, want the imported set cached once", entries)
 	}
 }
