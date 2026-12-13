@@ -5,52 +5,71 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"strings"
 	"syscall"
 )
 
 func init() { openReadBackNoFollow = openatNoFollow }
 
-// openatNoFollow opens name in root for reading without following a link at its last component
+const (
+	// readBackDirFlags opens one parent directory of a read-back file: never a link, never
+	// anything but a directory, and never blocking (a FIFO fails with ENOTDIR first).
+	readBackDirFlags = syscall.O_RDONLY | syscall.O_DIRECTORY | syscall.O_NOFOLLOW | syscall.O_NONBLOCK | syscall.O_CLOEXEC
+	// readBackFileFlags opens the read-back file itself: never a link, never blocking.
+	readBackFileFlags = syscall.O_RDONLY | syscall.O_NOFOLLOW | syscall.O_NONBLOCK | syscall.O_CLOEXEC
+)
+
+// openatNoFollow opens name in root for reading without following a link at any component
 // (ADR-0002 §9). os.Root.OpenFile ignores a caller's O_NOFOLLOW and resolves symlinks that stay
-// inside the root, so the parent directory is opened through root and the file with
-// openat(O_NOFOLLOW) relative to it. Every directory on the way must be a real directory, not a
-// link. A link at the last component (ELOOP) is refused like any other link; O_NONBLOCK keeps a
-// FIFO from blocking. The caller re-checks the opened file with Fstat.
+// inside the root, so the name is walked one component at a time with openat, each relative to
+// the fd of the one before, starting at the root's own fd. Parents are opened with
+// O_DIRECTORY|O_NOFOLLOW|O_NONBLOCK, so a parent swapped for a link or a FIFO can neither
+// redirect nor block the walk; the file is opened with O_NOFOLLOW|O_NONBLOCK. A link anywhere
+// (ELOOP) or a parent that is not a directory (ENOTDIR) is refused. The caller re-checks the
+// opened file with Fstat.
 func openatNoFollow(root *os.Root, name string) (*os.File, error) {
-	name = filepath.Clean(name)
-	dir, base := filepath.Split(name)
-	if base == "" || base == "." || base == ".." || strings.ContainsRune(base, filepath.Separator) {
-		return nil, fmt.Errorf("%s: %w: not a file name", name, errReadBackRefused)
-	}
-	dir = filepath.Clean(dir)
-	if dir != "." {
-		prefix := ""
-		for _, part := range strings.Split(dir, string(filepath.Separator)) {
-			prefix = filepath.Join(prefix, part)
-			info, err := root.Lstat(prefix)
-			if err != nil {
-				return nil, err
-			}
-			if !info.IsDir() {
-				return nil, fmt.Errorf("%s: %w: %s is not a directory (mode %s)", name, errReadBackRefused, prefix, info.Mode().Type())
-			}
-		}
-	}
-	parent, err := root.Open(dir)
+	parts, err := readBackParts(name)
 	if err != nil {
 		return nil, err
 	}
-	defer parent.Close()
-	sc, err := parent.SyscallConn()
+	cur, err := root.Open(".")
+	if err != nil {
+		return nil, err
+	}
+	prefix := ""
+	for i, part := range parts {
+		last := i == len(parts)-1
+		prefix = filepath.Join(prefix, part)
+		flags := readBackDirFlags
+		if last {
+			flags = readBackFileFlags
+		}
+		next, err := openatIn(cur, part, flags, filepath.Join(root.Name(), prefix))
+		cur.Close()
+		switch {
+		case errors.Is(err, syscall.ELOOP):
+			return nil, fmt.Errorf("%s: %w: %s is a symbolic link", name, errReadBackRefused, prefix)
+		case !last && errors.Is(err, syscall.ENOTDIR):
+			return nil, fmt.Errorf("%s: %w: %s is not a directory", name, errReadBackRefused, prefix)
+		case err != nil:
+			return nil, &os.PathError{Op: "openat", Path: name, Err: err}
+		}
+		cur = next
+	}
+	return cur, nil
+}
+
+// openatIn opens part relative to the directory dir with flags, retrying on EINTR. path names
+// the returned file.
+func openatIn(dir *os.File, part string, flags int, path string) (*os.File, error) {
+	sc, err := dir.SyscallConn()
 	if err != nil {
 		return nil, err
 	}
 	fd := -1
 	var openErr error
-	ctlErr := sc.Control(func(pfd uintptr) {
+	ctlErr := sc.Control(func(dfd uintptr) {
 		for {
-			fd, openErr = syscall.Openat(int(pfd), base, syscall.O_RDONLY|syscall.O_NONBLOCK|syscall.O_NOFOLLOW|syscall.O_CLOEXEC, 0)
+			fd, openErr = syscall.Openat(int(dfd), part, flags, 0)
 			if !errors.Is(openErr, syscall.EINTR) {
 				return
 			}
@@ -59,11 +78,8 @@ func openatNoFollow(root *os.Root, name string) (*os.File, error) {
 	if ctlErr != nil {
 		return nil, ctlErr
 	}
-	if errors.Is(openErr, syscall.ELOOP) {
-		return nil, fmt.Errorf("%s: %w: a symbolic link", name, errReadBackRefused)
-	}
 	if openErr != nil {
-		return nil, &os.PathError{Op: "openat", Path: name, Err: openErr}
+		return nil, openErr
 	}
-	return os.NewFile(uintptr(fd), filepath.Join(root.Name(), name)), nil
+	return os.NewFile(uintptr(fd), path), nil
 }

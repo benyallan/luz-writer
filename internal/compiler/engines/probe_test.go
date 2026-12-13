@@ -849,3 +849,55 @@ func TestTexEnv_AppCacheIsLayeredBehindTheRunCache(t *testing.T) {
 		}
 	}
 }
+
+// tmpDirRunner records, while each probe runs, whether the temp dir its
+// environment names exists as a directory and its permission bits.
+type tmpDirRunner struct {
+	*fakeRunner
+	t     *testing.T
+	mu    sync.Mutex
+	perms []os.FileMode
+}
+
+func (r *tmpDirRunner) RunWith(ctx context.Context, opts RunOptions, name string, args ...string) ([]byte, []byte, error) {
+	key := "TMPDIR"
+	if runtime.GOOS == "windows" {
+		key = "TMP"
+	}
+	env := envMap(r.t, opts.Env)
+	if want := filepath.Join(opts.Dir, TexTmpDir); env[key] != want {
+		return nil, nil, fmt.Errorf("%s = %q, want %q", key, env[key], want)
+	}
+	info, err := os.Stat(env[key])
+	if err != nil || !info.IsDir() {
+		return nil, nil, fmt.Errorf("%s %q is not a directory: %v", key, env[key], err)
+	}
+	r.mu.Lock()
+	r.perms = append(r.perms, info.Mode().Perm())
+	r.mu.Unlock()
+	return r.fakeRunner.RunWith(ctx, opts, name, args...)
+}
+
+// The probe's TMPDIR (<home>/.tmp) exists, private to the user, while each
+// engine runs.
+func TestEngineProbe_TmpDirExistsDuringProbe(t *testing.T) {
+	r := &tmpDirRunner{fakeRunner: allFound(), t: t}
+	p := NewEngineProbe(r)
+	for _, st := range p.ProbeAll(context.Background()) {
+		if !st.Available {
+			t.Errorf("%s unavailable: the probe's temp dir was missing", st.EngineID)
+		}
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if len(r.perms) != 3 {
+		t.Fatalf("%d probes ran, want 3", len(r.perms))
+	}
+	if runtime.GOOS != "windows" {
+		for _, perm := range r.perms {
+			if perm != 0o700 {
+				t.Errorf("temp dir mode = %v, want 0700", perm)
+			}
+		}
+	}
+}
