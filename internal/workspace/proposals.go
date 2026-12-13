@@ -3,7 +3,6 @@ package workspace
 import (
 	"errors"
 	"fmt"
-	"sync"
 	"unicode/utf8"
 
 	"github.com/benyallan/luz-writer/internal/compiler/ast"
@@ -50,51 +49,19 @@ type DocumentUpdatedPayload struct {
 // user's decision. Plugins never overwrite the AST: Add only appends an annotation, and only
 // Resolve with accept=true changes doc.content.
 //
-// Every node read and write goes through the DocStore, which takes the node lock and writes
-// atomically. DocStore has no read-modify-write operation and its methods must not be called
-// while holding a NodeLockRegistry lock, so the service serialises its own Load→change→Save
-// sequences per node with an internal mutex. Operations on different nodes run in parallel.
+// Every change is one DocStore read-modify-write (DocStore.Update): the node is read, changed and
+// saved under a single exclusive node lock, so neither another proposal operation nor any other
+// writer of the node (DocumentBridge SaveNodeDocument, LW-078) can land in between and be lost.
+// Operations on different nodes run in parallel.
 type ProposalService struct {
 	store *DocStore
 	hub   *events.Hub
-
-	mu    sync.Mutex // guards nodes
-	nodes map[string]*proposalNodeMu
-}
-
-type proposalNodeMu struct {
-	mu   sync.Mutex
-	refs int
 }
 
 // NewProposalService returns a service that reads and writes nodes through store and publishes
 // events on hub.
 func NewProposalService(store *DocStore, hub *events.Hub) *ProposalService {
-	return &ProposalService{store: store, hub: hub, nodes: make(map[string]*proposalNodeMu)}
-}
-
-// lockNode serialises proposal operations on nodeID. The entry is dropped when its last user
-// unlocks, so the map does not grow with the number of nodes ever touched.
-func (s *ProposalService) lockNode(nodeID string) (unlock func()) {
-	s.mu.Lock()
-	n := s.nodes[nodeID]
-	if n == nil {
-		n = &proposalNodeMu{}
-		s.nodes[nodeID] = n
-	}
-	n.refs++
-	s.mu.Unlock()
-
-	n.mu.Lock()
-	return func() {
-		n.mu.Unlock()
-		s.mu.Lock()
-		n.refs--
-		if n.refs == 0 {
-			delete(s.nodes, nodeID)
-		}
-		s.mu.Unlock()
-	}
+	return &ProposalService{store: store, hub: hub}
 }
 
 // Add validates p and stores it in nodeID's annotations with status pending, then publishes
@@ -112,28 +79,23 @@ func (s *ProposalService) Add(nodeID string, p AnnotationProposal) error {
 	p.Status = ast.StatusPending
 	p.Resolved = false
 
-	unlock := s.lockNode(nodeID)
-	defer unlock()
-
-	doc, err := s.store.Load(nodeID)
-	if err != nil {
-		return err
-	}
-	for _, a := range doc.Annotations {
-		if a.ID == p.ID {
-			return fmt.Errorf("%w: %q in node %s", ErrProposalExists, p.ID, nodeID)
+	_, err := s.store.Update(nodeID, func(doc *ast.NodeDocument) error {
+		for _, a := range doc.Annotations {
+			if a.ID == p.ID {
+				return fmt.Errorf("%w: %q in node %s", ErrProposalExists, p.ID, nodeID)
+			}
 		}
-	}
-	got, err := ast.TextAfterAnchor(&doc, p.AnchorID, utf8.RuneCountInString(p.OriginalText))
+		got, err := ast.TextAfterAnchor(doc, p.AnchorID, utf8.RuneCountInString(p.OriginalText))
+		if err != nil {
+			return fmt.Errorf("workspace: add proposal %q: %w", p.ID, err)
+		}
+		if got != p.OriginalText {
+			return fmt.Errorf("workspace: add proposal %q: %w: anchor %q", p.ID, ast.ErrStaleAnchorText, p.AnchorID)
+		}
+		doc.Annotations = append(doc.Annotations, p)
+		return nil
+	})
 	if err != nil {
-		return fmt.Errorf("workspace: add proposal %q: %w", p.ID, err)
-	}
-	if got != p.OriginalText {
-		return fmt.Errorf("workspace: add proposal %q: %w: anchor %q", p.ID, ast.ErrStaleAnchorText, p.AnchorID)
-	}
-
-	doc.Annotations = append(doc.Annotations, p)
-	if _, err := s.store.Save(doc); err != nil {
 		return err
 	}
 	s.hub.Publish(events.TopicPluginProposalAdded, "", ProposalAddedPayload{NodeID: nodeID, Proposal: p})
@@ -152,47 +114,41 @@ func (s *ProposalService) Add(nodeID string, p AnnotationProposal) error {
 // ast.ErrStaleAnchorText and leaves the file untouched; the proposal stays pending. An unknown id
 // returns ErrProposalNotFound and an accepted or rejected one ErrProposalResolved.
 func (s *ProposalService) Resolve(nodeID, proposalID string, accept bool, origin string) (*ast.NodeDocument, error) {
-	unlock := s.lockNode(nodeID)
-	defer unlock()
-
-	doc, err := s.store.Load(nodeID)
-	if err != nil {
-		return nil, err
-	}
-	idx := -1
-	for i, a := range doc.Annotations {
-		if a.ID == proposalID && a.Kind == ast.KindSuggestion {
-			idx = i
-			break
+	doc, rev, err := s.store.update(nodeID, func(doc *ast.NodeDocument) error {
+		idx := -1
+		for i, a := range doc.Annotations {
+			if a.ID == proposalID && a.Kind == ast.KindSuggestion {
+				idx = i
+				break
+			}
 		}
-	}
-	if idx < 0 {
-		return nil, fmt.Errorf("%w: %q in node %s", ErrProposalNotFound, proposalID, nodeID)
-	}
-	p := doc.Annotations[idx]
-	if p.Status != "" && p.Status != ast.StatusPending {
-		return nil, fmt.Errorf("%w: %q is %s", ErrProposalResolved, proposalID, p.Status)
-	}
-
-	if accept {
-		if err := ast.ReplaceAfterAnchor(&doc, p.AnchorID, p.OriginalText, p.ProposedText); err != nil {
-			return nil, fmt.Errorf("workspace: accept proposal %q: %w", proposalID, err)
+		if idx < 0 {
+			return fmt.Errorf("%w: %q in node %s", ErrProposalNotFound, proposalID, nodeID)
 		}
-		p.Status = ast.StatusAccepted
-	} else {
-		p.Status = ast.StatusRejected
-	}
-	p.Resolved = true
-	doc.Annotations[idx] = p
+		p := doc.Annotations[idx]
+		if p.Status != "" && p.Status != ast.StatusPending {
+			return fmt.Errorf("%w: %q is %s", ErrProposalResolved, proposalID, p.Status)
+		}
 
-	rev, err := s.store.Save(doc)
+		if accept {
+			if err := ast.ReplaceAfterAnchor(doc, p.AnchorID, p.OriginalText, p.ProposedText); err != nil {
+				return fmt.Errorf("workspace: accept proposal %q: %w", proposalID, err)
+			}
+			p.Status = ast.StatusAccepted
+		} else {
+			p.Status = ast.StatusRejected
+		}
+		p.Resolved = true
+		doc.Annotations[idx] = p
+		return nil
+	})
 	if err != nil {
 		return nil, err
 	}
 	s.hub.Publish(events.TopicDocumentUpdated, origin, DocumentUpdatedPayload{
 		NodeID: nodeID, OriginWindowID: origin, Revision: rev,
 	})
-	return &doc, nil
+	return doc, nil
 }
 
 // checkProposal checks the fields of a proposal submitted by a plugin.

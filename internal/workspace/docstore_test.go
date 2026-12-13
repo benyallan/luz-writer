@@ -627,3 +627,318 @@ func assertNoTempFiles(t *testing.T, root string) {
 		}
 	}
 }
+
+// paragraphTexts returns the text of every top-level paragraph of doc, in order.
+func paragraphTexts(doc ast.NodeDocument) []string {
+	var out []string
+	for _, n := range doc.Doc.Content {
+		if n.Type == ast.NodeParagraph && len(n.Content) == 1 {
+			out = append(out, n.Content[0].Text)
+		}
+	}
+	return out
+}
+
+func appendParagraph(doc *ast.NodeDocument, text string) {
+	doc.Doc.Content = append(doc.Doc.Content, ast.Node{
+		Type:    ast.NodeParagraph,
+		Content: []ast.Node{{Type: ast.NodeText, Text: text}},
+	})
+}
+
+func TestDocStore_UpdateAppliesFnAndBumpsRevision(t *testing.T) {
+	t.Parallel()
+	s, _, root := newTestDocStore(t, nil)
+	if _, err := s.Save(docWithText(dsNodeA, "first")); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := s.Update(dsNodeA, func(d *ast.NodeDocument) error {
+		appendParagraph(d, "second")
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("Update: %v", err)
+	}
+	if want := []string{"first", "second"}; !reflect.DeepEqual(paragraphTexts(*got), want) {
+		t.Fatalf("Update returned %v, want %v", paragraphTexts(*got), want)
+	}
+	loaded, err := s.Load(dsNodeA)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(loaded, *got) {
+		t.Fatalf("Load after Update = %+v, want returned doc %+v", loaded, *got)
+	}
+	if r := s.Revision(dsNodeA); r != 2 {
+		t.Fatalf("Revision after Save+Update = %d, want 2", r)
+	}
+	assertNoTempFiles(t, root)
+}
+
+// TestDocStore_UpdateRejectedLeavesNodeUntouched covers every way an Update can refuse to write:
+// fn errors (even after mutating its copy), fn changes the nodeId, fn leaves an invalid document.
+func TestDocStore_UpdateRejectedLeavesNodeUntouched(t *testing.T) {
+	t.Parallel()
+	errBoom := errors.New("boom")
+
+	tests := []struct {
+		name    string
+		fn      func(*ast.NodeDocument) error
+		wantErr error
+	}{
+		{"fn error", func(*ast.NodeDocument) error { return errBoom }, errBoom},
+		{"fn error after mutating", func(d *ast.NodeDocument) error {
+			d.Doc.Content = nil
+			appendParagraph(d, "half-done")
+			return errBoom
+		}, errBoom},
+		{"fn changes nodeId", func(d *ast.NodeDocument) error { d.NodeID = dsNodeB; return nil }, ErrNodeIDMismatch},
+		{"fn leaves invalid document", func(d *ast.NodeDocument) error {
+			d.Doc.Content = append(d.Doc.Content, ast.Node{Type: "script"})
+			return nil
+		}, ast.ErrValidationFailed},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			s, _, root := newTestDocStore(t, nil)
+			if _, err := s.Save(docWithText(dsNodeA, "original")); err != nil {
+				t.Fatal(err)
+			}
+			before := readFile(t, dsNodeFile(root, dsNodeA))
+
+			got, err := s.Update(dsNodeA, tc.fn)
+			if !errors.Is(err, tc.wantErr) {
+				t.Fatalf("Update: err = %v, want %v", err, tc.wantErr)
+			}
+			if got != nil {
+				t.Fatalf("Update returned doc %+v on error, want nil", got)
+			}
+			if after := readFile(t, dsNodeFile(root, dsNodeA)); !bytes.Equal(before, after) {
+				t.Fatal("rejected Update modified the file")
+			}
+			if r := s.Revision(dsNodeA); r != 1 {
+				t.Fatalf("Revision after rejected Update = %d, want 1", r)
+			}
+			if _, err := os.Stat(dsNodeFile(root, dsNodeB)); !errors.Is(err, fs.ErrNotExist) {
+				t.Fatalf("rejected Update created another node file: %v", err)
+			}
+			assertNoTempFiles(t, root)
+		})
+	}
+}
+
+func TestDocStore_UpdateFailsLikeLoad(t *testing.T) {
+	t.Parallel()
+	s, locks, root := newTestDocStore(t, nil)
+	called := false
+	fn := func(*ast.NodeDocument) error { called = true; return nil }
+
+	if _, err := s.Update(dsNodeA, fn); !errors.Is(err, ErrNodeFileMissing) {
+		t.Fatalf("Update missing: err = %v, want ErrNodeFileMissing", err)
+	}
+	if _, err := os.Stat(dsNodeFile(root, dsNodeA)); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("Update of a missing node created its file: %v", err)
+	}
+	if n := locks.entryCount(); n != 0 {
+		t.Fatalf("lock registry holds %d entries after Update of a missing node, want 0", n)
+	}
+	if _, err := s.Update("../evil", fn); !errors.Is(err, ErrInvalidNodeID) {
+		t.Fatalf("Update bad id: err = %v, want ErrInvalidNodeID", err)
+	}
+	if err := os.MkdirAll(filepath.Join(root, "nodes"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(dsNodeFile(root, dsNodeA), []byte("{not json"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Update(dsNodeA, fn); !errors.Is(err, ErrNodeFileCorrupt) {
+		t.Fatalf("Update corrupt: err = %v, want ErrNodeFileCorrupt", err)
+	}
+	if _, err := s.Update(dsNodeA, nil); err == nil {
+		t.Fatal("Update with nil fn succeeded")
+	}
+	if called {
+		t.Fatal("fn called although the node could not be loaded")
+	}
+}
+
+func TestDocStore_SaveIfRevision(t *testing.T) {
+	t.Parallel()
+	s, _, root := newTestDocStore(t, nil)
+	if _, err := s.Save(docWithText(dsNodeA, "v1")); err != nil {
+		t.Fatal(err)
+	}
+
+	// Matching revision: written, revision becomes expected+1.
+	v2 := docWithText(dsNodeA, "v2")
+	if err := s.SaveIfRevision(dsNodeA, &v2, 1); err != nil {
+		t.Fatalf("SaveIfRevision(1): %v", err)
+	}
+	if r := s.Revision(dsNodeA); r != 2 {
+		t.Fatalf("Revision = %d, want 2", r)
+	}
+	before := readFile(t, dsNodeFile(root, dsNodeA))
+
+	stale := docWithText(dsNodeA, "stale")
+	err := s.SaveIfRevision(dsNodeA, &stale, 1)
+	if !errors.Is(err, ErrRevisionConflict) {
+		t.Fatalf("SaveIfRevision(stale): err = %v, want ErrRevisionConflict", err)
+	}
+
+	mismatch := docWithText(dsNodeB, "other")
+	if err := s.SaveIfRevision(dsNodeA, &mismatch, 2); !errors.Is(err, ErrNodeIDMismatch) {
+		t.Fatalf("SaveIfRevision(other nodeId): err = %v, want ErrNodeIDMismatch", err)
+	}
+	invalid := docWithText(dsNodeA, "x")
+	invalid.Doc.Type = ast.NodeParagraph
+	if err := s.SaveIfRevision(dsNodeA, &invalid, 2); !errors.Is(err, ast.ErrValidationFailed) {
+		t.Fatalf("SaveIfRevision(invalid): err = %v, want ErrValidationFailed", err)
+	}
+	if err := s.SaveIfRevision(dsNodeA, nil, 2); !errors.Is(err, ast.ErrValidationFailed) {
+		t.Fatalf("SaveIfRevision(nil): err = %v, want ErrValidationFailed", err)
+	}
+	if err := s.SaveIfRevision("../evil", &v2, 2); !errors.Is(err, ErrInvalidNodeID) {
+		t.Fatalf("SaveIfRevision(bad id): err = %v, want ErrInvalidNodeID", err)
+	}
+
+	if after := readFile(t, dsNodeFile(root, dsNodeA)); !bytes.Equal(before, after) {
+		t.Fatal("refused SaveIfRevision modified the file")
+	}
+	if r := s.Revision(dsNodeA); r != 2 {
+		t.Fatalf("Revision after refused saves = %d, want 2", r)
+	}
+	if _, err := os.Stat(dsNodeFile(root, dsNodeB)); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("mismatching SaveIfRevision wrote node B: %v", err)
+	}
+
+	// A missing node is at revision 0, so SaveIfRevision(…, 0) creates it like Save.
+	b := docWithText(dsNodeB, "new")
+	if err := s.SaveIfRevision(dsNodeB, &b, 0); err != nil {
+		t.Fatalf("SaveIfRevision(new node, 0): %v", err)
+	}
+	assertNoTempFiles(t, root)
+}
+
+// TestDocStore_ConcurrentUpdatesAndSavesLoseNoUpdate races read-modify-write writers of one node:
+// Update writers, and optimistic writers that Load, edit and SaveIfRevision (retrying on
+// ErrRevisionConflict) the way DocumentBridge.SaveNodeDocument will, with readers alongside.
+// Every writer appends one unique paragraph per write, so a lost update shows as a missing
+// paragraph.
+func TestDocStore_ConcurrentUpdatesAndSavesLoseNoUpdate(t *testing.T) {
+	t.Parallel()
+	s, _, root := newTestDocStore(t, nil)
+	if _, err := s.Save(docWithText(dsNodeA, "base")); err != nil {
+		t.Fatal(err)
+	}
+
+	const updaters, savers, readers, perWriter = 8, 8, 4, 15
+	var writers, readersWG sync.WaitGroup
+	stop := make(chan struct{})
+	conflicts := make(chan int, savers)
+
+	for w := range updaters {
+		writers.Add(1)
+		go func() {
+			defer writers.Done()
+			for i := range perWriter {
+				if _, err := s.Update(dsNodeA, func(d *ast.NodeDocument) error {
+					appendParagraph(d, fmt.Sprintf("u%d-%d", w, i))
+					return nil
+				}); err != nil {
+					t.Errorf("Update: %v", err)
+					return
+				}
+			}
+		}()
+	}
+	for w := range savers {
+		writers.Add(1)
+		go func() {
+			defer writers.Done()
+			n := 0
+			for i := range perWriter {
+				for {
+					rev := s.Revision(dsNodeA) // before Load: see SaveIfRevision
+					doc, err := s.Load(dsNodeA)
+					if err != nil {
+						t.Errorf("Load: %v", err)
+						return
+					}
+					appendParagraph(&doc, fmt.Sprintf("s%d-%d", w, i))
+					err = s.SaveIfRevision(dsNodeA, &doc, rev)
+					if err == nil {
+						break
+					}
+					if !errors.Is(err, ErrRevisionConflict) {
+						t.Errorf("SaveIfRevision: %v", err)
+						return
+					}
+					n++
+					runtime.Gosched()
+				}
+			}
+			conflicts <- n
+		}()
+	}
+	for range readers {
+		readersWG.Add(1)
+		go func() {
+			defer readersWG.Done()
+			for {
+				select {
+				case <-stop:
+					return
+				default:
+				}
+				if _, err := s.Load(dsNodeA); err != nil {
+					t.Errorf("Load: %v", err)
+					return
+				}
+			}
+		}()
+	}
+	writers.Wait()
+	close(stop)
+	readersWG.Wait()
+	close(conflicts)
+	total := 0
+	for n := range conflicts {
+		total += n
+	}
+	t.Logf("SaveIfRevision conflicts retried: %d", total)
+
+	doc, err := s.Load(dsNodeA)
+	if err != nil {
+		t.Fatal(err)
+	}
+	texts := paragraphTexts(doc)
+	seen := make(map[string]int, len(texts))
+	for _, tx := range texts {
+		seen[tx]++
+	}
+	want := []string{"base"}
+	for w := range updaters {
+		for i := range perWriter {
+			want = append(want, fmt.Sprintf("u%d-%d", w, i))
+		}
+	}
+	for w := range savers {
+		for i := range perWriter {
+			want = append(want, fmt.Sprintf("s%d-%d", w, i))
+		}
+	}
+	for _, tx := range want {
+		if seen[tx] != 1 {
+			t.Fatalf("paragraph %q appears %d times, want 1 (lost or duplicated update)", tx, seen[tx])
+		}
+	}
+	if len(texts) != len(want) {
+		t.Fatalf("document holds %d paragraphs, want %d", len(texts), len(want))
+	}
+	if r, want := s.Revision(dsNodeA), uint64(1+(updaters+savers)*perWriter); r != want {
+		t.Fatalf("final revision = %d, want %d", r, want)
+	}
+	assertNoTempFiles(t, root)
+}
