@@ -1,0 +1,124 @@
+{
+  "schemaVersion": "1.0.0",
+  "layout": {
+    "type": "split",
+    "id": "01JF0000000000000000000L01",
+    "direction": "horizontal",
+    "sizes": [
+      62.5,
+      37.5
+    ],
+    "first": {
+      "type": "split",
+      "id": "01JF0000000000000000000L02",
+      "direction": "vertical",
+      "sizes": [
+        33.33,
+        66.67
+      ],
+      "first": {
+        "type": "tabGroup",
+        "id": "01JF0000000000000000000G01",
+        "tabs": [
+          {
+            "id": "01JF0000000000000000000T01",
+            "kind": "node-editor",
+            "targetId": "01JF0000000000000000000N01",
+            "title": "Capítulo 1",
+            "pinned": true
+          },
+          {
+            "id": "01JF0000000000000000000T02",
+            "kind": "node-editor",
+            "targetId": "01JF0000000000000000000N02",
+            "title": "Capítulo 2",
+            "pinned": false
+          }
+        ],
+        "activeTabId": "01JF0000000000000000000T02",
+        "syncGroupId": "sync-a"
+      },
+      "second": {
+        "type": "split",
+        "id": "01JF0000000000000000000L03",
+        "direction": "horizontal",
+        "sizes": [
+          50,
+          50
+        ],
+        "first": {
+          "type": "tabGroup",
+          "id": "01JF0000000000000000000G02",
+          "tabs": [
+            {
+              "id": "01JF0000000000000000000T03",
+              "kind": "node-editor",
+              "targetId": "01JF0000000000000000000N01",
+              "title": "Capítulo 1",
+              "pinned": false
+            }
+          ],
+          "activeTabId": "01JF0000000000000000000T03",
+          "syncGroupId": "sync-a"
+        },
+        "second": {
+          "type": "tabGroup",
+          "id": "01JF0000000000000000000G03",
+          "tabs": [],
+          "activeTabId": null,
+          "syncGroupId": null
+        }
+      }
+    },
+    "second": {
+      "type": "tabGroup",
+      "id": "01JF0000000000000000000G04",
+      "tabs": [
+        {
+          "id": "01JF0000000000000000000T04",
+          "kind": "preamble-form",
+          "targetId": "01JF0000000000000000000E01",
+          "title": "Preamble",
+          "pinned": false
+        },
+        {
+          "id": "01JF0000000000000000000T05",
+          "kind": "export-profiles",
+          "targetId": "01JF0000000000000000000P01",
+          "title": "Export profiles",
+          "pinned": false
+        }
+      ],
+      "activeTabId": "01JF0000000000000000000T04",
+      "syncGroupId": null
+    }
+  },
+  "companionWindows": [
+    {
+      "windowId": "01JF0000000000000000000W01",
+      "layout": {
+        "type": "tabGroup",
+        "id": "01JF0000000000000000000G05",
+        "tabs": [
+          {
+            "id": "01JF0000000000000000000T06",
+            "kind": "plugin-panel",
+            "targetId": "com.example.wordcount",
+            "title": "Word count",
+            "pinned": false
+          }
+        ],
+        "activeTabId": "01JF0000000000000000000T06",
+        "syncGroupId": null
+      },
+      "geometry": {
+        "x": 1920,
+        "y": -40,
+        "width": 800,
+        "height": 600,
+        "monitorHint": "secondary"
+      }
+    }
+  ],
+  "activeNodeId": "01JF0000000000000000000N02"
+}
