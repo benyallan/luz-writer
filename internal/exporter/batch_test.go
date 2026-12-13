@@ -1,0 +1,579 @@
+package exporter
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"slices"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/benyallan/luz-writer/internal/domain/workspace"
+	"github.com/benyallan/luz-writer/internal/events"
+	"github.com/benyallan/luz-writer/internal/preflight"
+)
+
+// --- fakes -----------------------------------------------------------------------------------
+
+type fakeManifest struct {
+	m   *workspace.ProjectManifest
+	err error
+}
+
+func (f fakeManifest) Active() (*workspace.ProjectManifest, error) { return f.m, f.err }
+
+type published struct {
+	topic   string
+	payload any
+}
+
+type recordingHub struct {
+	mu  sync.Mutex
+	evs []published
+}
+
+func (h *recordingHub) Publish(topic, _ string, payload any) {
+	h.mu.Lock()
+	h.evs = append(h.evs, published{topic, payload})
+	h.mu.Unlock()
+}
+
+func (h *recordingHub) all() []published {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return slices.Clone(h.evs)
+}
+
+// topicsFor returns the topics published for profileID, in publication order.
+func (h *recordingHub) topicsFor(profileID string) []string {
+	var out []string
+	for _, e := range h.all() {
+		if payloadProfile(e.payload) == profileID {
+			out = append(out, e.topic)
+		}
+	}
+	return out
+}
+
+func payloadProfile(p any) string {
+	switch v := p.(type) {
+	case ExportStartedPayload:
+		return v.ProfileID
+	case ExportPreflightPayload:
+		return v.ProfileID
+	case ExportProgressPayload:
+		return v.ProfileID
+	case ExportFailedPayload:
+		return v.ProfileID
+	case BuildCompletedEvent:
+		return v.ProfileID
+	}
+	return ""
+}
+
+// funcPipeline is a Pipeline built from a function.
+type funcPipeline func(ctx context.Context, p workspace.ExportProfile, progress func(string, int)) ProfileResult
+
+func (f funcPipeline) Run(ctx context.Context, p workspace.ExportProfile, progress func(string, int)) ProfileResult {
+	return f(ctx, p, progress)
+}
+
+func profile(id, format string, enabled bool) workspace.ExportProfile {
+	return workspace.ExportProfile{
+		ID: id, Name: "Profile " + id, Slug: "p-" + id, EnabledInBatch: enabled, TargetFormat: format,
+		PageGeometry: workspace.PageGeometry{TrimWidthMm: 140, TrimHeightMm: 210, BleedMm: 3},
+	}
+}
+
+func manifestWith(ps ...workspace.ExportProfile) fakeManifest {
+	return fakeManifest{m: &workspace.ProjectManifest{ProjectID: "01PROJECT0000000000000000A", ExportProfiles: ps}}
+}
+
+func okResult(p workspace.ExportProfile, n int) ProfileResult {
+	res := ProfileResult{ProfileID: p.ID}
+	for i := range n {
+		res.Artifacts = append(res.Artifacts, ArtifactResult{
+			OutputPath: fmt.Sprintf("/proj/exports/%s-%d.pdf", p.Slug, i), PageCount: 10 + i, DurationMs: 5,
+		})
+	}
+	return res
+}
+
+func newTestBatch(t *testing.T, m ManifestReader, hub Publisher, cpus int, pls map[string]Pipeline) *BatchExporter {
+	t.Helper()
+	reg := NewPipelineRegistry()
+	for f, p := range pls {
+		if err := reg.Register(f, p); err != nil {
+			t.Fatal(err)
+		}
+	}
+	b := NewBatchExporter(BatchDeps{Manifest: m, Pipelines: reg, Hub: hub, NewID: func() string { return "01BATCH00000000000000000AA" }})
+	b.numCPU = func() int { return cpus }
+	return b
+}
+
+func resultIDs(rs []ProfileResult) []string {
+	out := make([]string, len(rs))
+	for i, r := range rs {
+		out[i] = r.ProfileID
+	}
+	return out
+}
+
+// --- pool ------------------------------------------------------------------------------------
+
+// Four profiles run at the same time on four CPUs, finish in reverse order, one fails, and
+// the results still come back in input order with the others successful.
+func TestRunBatch_ConcurrentOrderedAndIsolated(t *testing.T) {
+	ps := []workspace.ExportProfile{profile("A", "pdf", true), profile("B", "pdf", true), profile("C", "pdf", true), profile("D", "pdf", true)}
+	var started sync.WaitGroup
+	started.Add(len(ps))
+	allStarted := make(chan struct{})
+	go func() { started.Wait(); close(allStarted) }()
+
+	delay := map[string]time.Duration{"A": 40 * time.Millisecond, "B": 30 * time.Millisecond, "C": 20 * time.Millisecond, "D": 0}
+	var mu sync.Mutex
+	var finished []string
+	pl := funcPipeline(func(ctx context.Context, p workspace.ExportProfile, _ func(string, int)) ProfileResult {
+		started.Done()
+		select {
+		case <-allStarted: // proves all four run concurrently
+		case <-time.After(5 * time.Second):
+			return ProfileResult{Err: errors.New("profiles did not run concurrently")}
+		}
+		time.Sleep(delay[p.ID])
+		mu.Lock()
+		finished = append(finished, p.ID)
+		mu.Unlock()
+		if p.ID == "B" {
+			return ProfileResult{Err: errors.New("boom")}
+		}
+		return okResult(p, 1)
+	})
+
+	b := newTestBatch(t, manifestWith(ps...), &recordingHub{}, 4, map[string]Pipeline{"pdf": pl})
+	id, rs := b.RunBatch(context.Background(), []string{"A", "B", "C", "D"})
+	if id != "01BATCH00000000000000000AA" {
+		t.Fatalf("batch id = %q", id)
+	}
+	if got := resultIDs(rs); !slices.Equal(got, []string{"A", "B", "C", "D"}) {
+		t.Fatalf("result order = %v", got)
+	}
+	if slices.Equal(finished, []string{"A", "B", "C", "D"}) {
+		t.Fatalf("completion order equals input order; the test proves nothing: %v", finished)
+	}
+	for _, r := range rs {
+		if r.ProfileID == "B" {
+			if r.Err == nil || r.Err.Error() != "boom" {
+				t.Fatalf("B err = %v", r.Err)
+			}
+			continue
+		}
+		if r.Err != nil || len(r.Artifacts) != 1 {
+			t.Fatalf("%s: err=%v artifacts=%d", r.ProfileID, r.Err, len(r.Artifacts))
+		}
+	}
+}
+
+func TestRunBatch_PoolBoundedByNumCPU(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		profiles, cpus int
+		want           int32
+	}{
+		{"cpus below profiles", 4, 2, 2},
+		{"profiles below cpus", 2, 8, 2},
+		{"one cpu", 3, 1, 1},
+		{"zero cpus treated as one", 2, 0, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var ps []workspace.ExportProfile
+			for i := range tc.profiles {
+				ps = append(ps, profile(fmt.Sprint(i), "pdf", true))
+			}
+			var cur, peak atomic.Int32
+			pl := funcPipeline(func(_ context.Context, p workspace.ExportProfile, _ func(string, int)) ProfileResult {
+				n := cur.Add(1)
+				for {
+					old := peak.Load()
+					if n <= old || peak.CompareAndSwap(old, n) {
+						break
+					}
+				}
+				time.Sleep(20 * time.Millisecond)
+				cur.Add(-1)
+				return okResult(p, 1)
+			})
+			b := newTestBatch(t, manifestWith(ps...), nil, tc.cpus, map[string]Pipeline{"pdf": pl})
+			_, rs := b.RunBatch(context.Background(), nil)
+			if len(rs) != tc.profiles {
+				t.Fatalf("results = %d", len(rs))
+			}
+			if got := peak.Load(); got != tc.want {
+				t.Fatalf("peak concurrency = %d, want %d", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestRunBatch_EmptyListRunsEnabledInBatchOnly(t *testing.T) {
+	ps := []workspace.ExportProfile{profile("A", "pdf", true), profile("B", "pdf", false), profile("C", "tex-bundle", true)}
+	var ran sync.Map
+	pl := funcPipeline(func(_ context.Context, p workspace.ExportProfile, _ func(string, int)) ProfileResult {
+		ran.Store(p.ID, true)
+		return okResult(p, 1)
+	})
+	b := newTestBatch(t, manifestWith(ps...), nil, 4, map[string]Pipeline{"pdf": pl, "tex-bundle": pl})
+	_, rs := b.RunBatch(context.Background(), nil)
+	if got := resultIDs(rs); !slices.Equal(got, []string{"A", "C"}) {
+		t.Fatalf("results = %v", got)
+	}
+	if _, ok := ran.Load("B"); ok {
+		t.Fatal("disabled profile B ran")
+	}
+
+	// An explicit list runs a disabled profile too.
+	_, rs = b.RunBatch(context.Background(), []string{"B"})
+	if len(rs) != 1 || rs[0].Err != nil {
+		t.Fatalf("explicit B: %+v", rs)
+	}
+}
+
+func TestRunBatch_NoProfiles(t *testing.T) {
+	b := newTestBatch(t, manifestWith(profile("A", "pdf", false)), nil, 4, nil)
+	id, rs := b.RunBatch(context.Background(), nil)
+	if id == "" || len(rs) != 0 {
+		t.Fatalf("id=%q results=%v", id, rs)
+	}
+}
+
+// --- per-profile failures ------------------------------------------------------------------
+
+func TestRunBatch_UnregisteredFormatFailsOnlyThatProfile(t *testing.T) {
+	hub := &recordingHub{}
+	ps := []workspace.ExportProfile{profile("E", workspace.FormatEPUB, true), profile("P", "pdf", true)}
+	pl := funcPipeline(func(_ context.Context, p workspace.ExportProfile, _ func(string, int)) ProfileResult {
+		return okResult(p, 1)
+	})
+	b := newTestBatch(t, manifestWith(ps...), hub, 4, map[string]Pipeline{"pdf": pl})
+	_, rs := b.RunBatch(context.Background(), nil)
+	if !errors.Is(rs[0].Err, ErrUnsupportedFormat) {
+		t.Fatalf("epub err = %v", rs[0].Err)
+	}
+	if rs[1].Err != nil {
+		t.Fatalf("pdf err = %v", rs[1].Err)
+	}
+	if got := hub.topicsFor("E"); !slices.Equal(got, []string{events.TopicExportFailed}) {
+		t.Fatalf("epub topics = %v", got)
+	}
+	fp := findFailed(t, hub, "E")
+	if ee, ok := fp.Error.(*ExportError); !ok || ee.Code != "ERR_VALIDATION_FAILED" {
+		t.Fatalf("failed payload error = %#v", fp.Error)
+	}
+}
+
+func TestRunBatch_UnknownProfileAndManifestError(t *testing.T) {
+	hub := &recordingHub{}
+	pl := funcPipeline(func(_ context.Context, p workspace.ExportProfile, _ func(string, int)) ProfileResult {
+		return okResult(p, 1)
+	})
+	b := newTestBatch(t, manifestWith(profile("A", "pdf", true)), hub, 4, map[string]Pipeline{"pdf": pl})
+	_, rs := b.RunBatch(context.Background(), []string{"missing", "A"})
+	if !errors.Is(rs[0].Err, ErrProfileNotFound) || rs[0].ProfileID != "missing" || rs[1].Err != nil {
+		t.Fatalf("results = %+v", rs)
+	}
+
+	notOpen := errors.New("no project open")
+	b = newTestBatch(t, fakeManifest{err: notOpen}, hub, 4, map[string]Pipeline{"pdf": pl})
+	_, rs = b.RunBatch(context.Background(), []string{"A"})
+	if len(rs) != 1 || !errors.Is(rs[0].Err, ErrBatchProject) || !errors.Is(rs[0].Err, notOpen) {
+		t.Fatalf("results = %+v", rs)
+	}
+	_, rs = b.RunBatch(context.Background(), nil)
+	if len(rs) != 0 {
+		t.Fatalf("empty list without project: %+v", rs)
+	}
+}
+
+func TestRunBatch_PanickingPipelineFailsOnlyItsProfile(t *testing.T) {
+	ps := []workspace.ExportProfile{profile("X", "pdf", true), profile("Y", "tex-bundle", true)}
+	bad := funcPipeline(func(context.Context, workspace.ExportProfile, func(string, int)) ProfileResult { panic("kaboom") })
+	good := funcPipeline(func(_ context.Context, p workspace.ExportProfile, _ func(string, int)) ProfileResult {
+		return okResult(p, 1)
+	})
+	b := newTestBatch(t, manifestWith(ps...), &recordingHub{}, 2, map[string]Pipeline{"pdf": bad, "tex-bundle": good})
+	_, rs := b.RunBatch(context.Background(), nil)
+	if rs[0].Err == nil || rs[0].ProfileID != "X" || rs[1].Err != nil {
+		t.Fatalf("results = %+v", rs)
+	}
+}
+
+// --- events --------------------------------------------------------------------------------
+
+func findFailed(t *testing.T, hub *recordingHub, profileID string) ExportFailedPayload {
+	t.Helper()
+	for _, e := range hub.all() {
+		if fp, ok := e.payload.(ExportFailedPayload); ok && fp.ProfileID == profileID {
+			return fp
+		}
+	}
+	t.Fatalf("no export:failed for %s", profileID)
+	return ExportFailedPayload{}
+}
+
+func TestRunBatch_PublishesTopicsAndOneCompletedPerArtifact(t *testing.T) {
+	hub := &recordingHub{}
+	ps := []workspace.ExportProfile{profile("OK", "pdf", true), profile("BAD", "pdf", true), profile("BLK", "pdf", true)}
+	pl := funcPipeline(func(_ context.Context, p workspace.ExportProfile, progress func(string, int)) ProfileResult {
+		progress(StagePreflight, 0)
+		switch p.ID {
+		case "BAD":
+			return ProfileResult{Err: fmt.Errorf("build failed in /secret/build/dir: %w", ErrEngineUnavailable)}
+		case "BLK":
+			return ProfileResult{
+				Preflight: preflight.Report{ProfileID: p.ID, Blocked: true, Diagnostics: []preflight.PreFlightDiagnostic{{RuleCode: "PF-SYN-001", Message: "x"}}},
+				Err:       fmt.Errorf("profile %s: %w", p.ID, ErrPreflightBlocked),
+			}
+		}
+		progress(StageTex, 50)
+		progress(StageCopy, 100)
+		return okResult(p, 2) // split_per_node: two artifacts
+	})
+	b := newTestBatch(t, manifestWith(ps...), hub, 3, map[string]Pipeline{"pdf": pl})
+	var hooked []BuildCompletedEvent
+	var hmu sync.Mutex
+	b.OnBuildCompleted(func(ev BuildCompletedEvent) { hmu.Lock(); hooked = append(hooked, ev); hmu.Unlock() })
+	b.OnBuildCompleted(func(BuildCompletedEvent) { panic("plugin hook bug") }) // must not break the batch
+	b.OnBuildCompleted(nil)
+
+	_, rs := b.RunBatch(context.Background(), nil)
+	if rs[0].Err != nil || rs[1].Err == nil || rs[2].Err == nil {
+		t.Fatalf("results = %+v", rs)
+	}
+
+	want := map[string][]string{
+		"OK": {events.TopicExportStarted, events.TopicExportProgress, events.TopicExportProgress, events.TopicExportProgress,
+			events.TopicExportPreflight, events.TopicExportCompleted, events.TopicExportCompleted},
+		"BAD": {events.TopicExportStarted, events.TopicExportProgress, events.TopicExportPreflight, events.TopicExportFailed},
+		"BLK": {events.TopicExportStarted, events.TopicExportProgress, events.TopicExportPreflight, events.TopicExportFailed},
+	}
+	for id, w := range want {
+		if got := hub.topicsFor(id); !slices.Equal(got, w) {
+			t.Errorf("%s topics = %v\nwant %v", id, got, w)
+		}
+	}
+
+	if len(hooked) != 2 {
+		t.Fatalf("OnBuildCompleted calls = %d, want 2", len(hooked))
+	}
+	for i, ev := range hooked {
+		if ev.BuildID != "01BATCH00000000000000000AA" || ev.ProjectID != "01PROJECT0000000000000000A" ||
+			ev.ProfileID != "OK" || ev.ProfileName != "Profile OK" || ev.TargetFormat != "pdf" ||
+			ev.PageCount != 10+i || ev.TrimWidthMm != 140 || ev.TrimHeightMm != 210 || ev.BleedMm != 3 || ev.DurationMs != 5 {
+			t.Errorf("event %d = %+v", i, ev)
+		}
+	}
+
+	for _, e := range hub.all() {
+		switch v := e.payload.(type) {
+		case ExportProgressPayload:
+			if v.BuildID == "" || v.Stage == "" {
+				t.Errorf("progress payload = %+v", v)
+			}
+		case ExportPreflightPayload:
+			if v.Diagnostics == nil {
+				t.Errorf("preflight diagnostics must be [] not null: %+v", v)
+			}
+			if v.ProfileID == "BLK" && (!v.Blocked || len(v.Diagnostics) != 1) {
+				t.Errorf("BLK preflight payload = %+v", v)
+			}
+		}
+	}
+
+	bad := findFailed(t, hub, "BAD")
+	raw, _ := json.Marshal(bad)
+	if string(raw) != `{"buildId":"01BATCH00000000000000000AA","profileId":"BAD","error":{"code":"ERR_ENGINE_NOT_FOUND","message":"the TeX engine is not available"}}` {
+		t.Errorf("BAD failed JSON = %s", raw)
+	}
+	if ee := findFailed(t, hub, "BLK").Error.(*ExportError); ee.Code != "ERR_PREFLIGHT_FAILED" {
+		t.Errorf("BLK code = %s", ee.Code)
+	}
+}
+
+func TestRunBatch_MapErrorIsUsed(t *testing.T) {
+	hub := &recordingHub{}
+	sentinel := errors.New("mapped")
+	pl := funcPipeline(func(context.Context, workspace.ExportProfile, func(string, int)) ProfileResult {
+		return ProfileResult{Err: errors.New("raw")}
+	})
+	b := newTestBatch(t, manifestWith(profile("A", "pdf", true)), hub, 1, map[string]Pipeline{"pdf": pl})
+	b.deps.MapError = func(error) error { return sentinel }
+	b.RunBatch(context.Background(), nil)
+	if fp := findFailed(t, hub, "A"); fp.Error != sentinel {
+		t.Fatalf("error = %v", fp.Error)
+	}
+}
+
+func TestRunBatch_WithRealHub(t *testing.T) {
+	hub := events.NewHub()
+	var got []string
+	var mu sync.Mutex
+	for _, topic := range []string{events.TopicExportStarted, events.TopicExportPreflight, events.TopicExportProgress, events.TopicExportCompleted, events.TopicExportFailed} {
+		hub.Subscribe(topic, func(env events.Envelope) { mu.Lock(); got = append(got, env.Topic); mu.Unlock() })
+	}
+	pl := funcPipeline(func(_ context.Context, p workspace.ExportProfile, progress func(string, int)) ProfileResult {
+		progress(StageBody, 10)
+		if p.ID == "F" {
+			return ProfileResult{Err: errors.New("x")}
+		}
+		return okResult(p, 1)
+	})
+	b := newTestBatch(t, manifestWith(profile("A", "pdf", true), profile("F", "pdf", true)), hub, 1, map[string]Pipeline{"pdf": pl})
+	b.RunBatch(context.Background(), nil)
+	want := []string{
+		events.TopicExportStarted, events.TopicExportProgress, events.TopicExportPreflight, events.TopicExportCompleted,
+		events.TopicExportStarted, events.TopicExportProgress, events.TopicExportPreflight, events.TopicExportFailed,
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("topics = %v\nwant %v", got, want)
+	}
+}
+
+// buildCompletedGolden is the wire form of BuildCompletedEvent (references/04 §BuildCompletedEvent).
+const buildCompletedGolden = `{"buildId":"01BATCH00000000000000000AA","projectId":"01PROJECT0000000000000000A","profileId":"01PROFILE0000000000000000A","profileName":"Print A5","targetFormat":"pdf","outputPath":"/proj/exports/book.pdf","pageCount":128,"trimWidthMm":148,"trimHeightMm":210,"bleedMm":3.5,"durationMs":4210}`
+
+func TestBuildCompletedEvent_JSONGolden(t *testing.T) {
+	ev := BuildCompletedEvent{
+		BuildID: "01BATCH00000000000000000AA", ProjectID: "01PROJECT0000000000000000A", ProfileID: "01PROFILE0000000000000000A",
+		ProfileName: "Print A5", TargetFormat: "pdf", OutputPath: "/proj/exports/book.pdf", PageCount: 128,
+		TrimWidthMm: 148, TrimHeightMm: 210, BleedMm: 3.5, DurationMs: 4210,
+	}
+	raw, err := json.Marshal(ev)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(raw) != buildCompletedGolden {
+		t.Fatalf("JSON =\n%s\nwant\n%s", raw, buildCompletedGolden)
+	}
+
+	ev.PluginData = workspace.PluginDataMap{"com.example.x": {"k": "v"}}
+	raw, _ = json.Marshal(ev)
+	want := buildCompletedGolden[:len(buildCompletedGolden)-1] + `,"pluginData":{"com.example.x":{"k":"v"}}}`
+	if string(raw) != want {
+		t.Fatalf("JSON with pluginData =\n%s\nwant\n%s", raw, want)
+	}
+	var back BuildCompletedEvent
+	if err := json.Unmarshal(raw, &back); err != nil || back.BleedMm != 3.5 || back.PluginData["com.example.x"]["k"] != "v" {
+		t.Fatalf("round trip = %+v, %v", back, err)
+	}
+}
+
+// --- cancellation --------------------------------------------------------------------------
+
+func TestRunBatch_CancelStopsQueuedProfiles(t *testing.T) {
+	hub := &recordingHub{}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	var ran []string
+	var mu sync.Mutex
+	pl := funcPipeline(func(ctx context.Context, p workspace.ExportProfile, _ func(string, int)) ProfileResult {
+		mu.Lock()
+		ran = append(ran, p.ID)
+		mu.Unlock()
+		cancel() // the user cancels while the first profile is running
+		<-ctx.Done()
+		return ProfileResult{Err: ctx.Err()}
+	})
+	ps := []workspace.ExportProfile{profile("1", "pdf", true), profile("2", "pdf", true), profile("3", "pdf", true)}
+	b := newTestBatch(t, manifestWith(ps...), hub, 1, map[string]Pipeline{"pdf": pl})
+	_, rs := b.RunBatch(ctx, nil)
+
+	if !slices.Equal(ran, []string{"1"}) {
+		t.Fatalf("ran = %v, want only the running profile", ran)
+	}
+	if got := resultIDs(rs); !slices.Equal(got, []string{"1", "2", "3"}) {
+		t.Fatalf("result order = %v", got)
+	}
+	for _, r := range rs {
+		if !errors.Is(r.Err, context.Canceled) {
+			t.Errorf("%s err = %v", r.ProfileID, r.Err)
+		}
+	}
+	for _, id := range []string{"2", "3"} {
+		if got := hub.topicsFor(id); !slices.Equal(got, []string{events.TopicExportFailed}) {
+			t.Errorf("%s topics = %v", id, got)
+		}
+		if ee := findFailed(t, hub, id).Error.(*ExportError); ee.Message != "the export was cancelled" {
+			t.Errorf("%s message = %q", id, ee.Message)
+		}
+	}
+}
+
+func TestRunBatch_AlreadyCancelledRunsNothing(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	var calls atomic.Int32
+	pl := funcPipeline(func(_ context.Context, p workspace.ExportProfile, _ func(string, int)) ProfileResult {
+		calls.Add(1)
+		return okResult(p, 1)
+	})
+	b := newTestBatch(t, manifestWith(profile("1", "pdf", true), profile("2", "pdf", true)), nil, 2, map[string]Pipeline{"pdf": pl})
+	_, rs := b.RunBatch(ctx, nil)
+	if calls.Load() != 0 || len(rs) != 2 || !errors.Is(rs[0].Err, context.Canceled) || !errors.Is(rs[1].Err, context.Canceled) {
+		t.Fatalf("calls=%d results=%+v", calls.Load(), rs)
+	}
+}
+
+// --- registry ------------------------------------------------------------------------------
+
+func TestPipelineRegistry(t *testing.T) {
+	r := NewPipelineRegistry()
+	pl := funcPipeline(func(context.Context, workspace.ExportProfile, func(string, int)) ProfileResult {
+		return ProfileResult{}
+	})
+	if err := r.Register("", pl); err == nil {
+		t.Error("empty format accepted")
+	}
+	if err := r.Register("pdf", nil); err == nil {
+		t.Error("nil pipeline accepted")
+	}
+	if err := r.Register("pdf", pl); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Register("pdf", pl); err == nil {
+		t.Error("duplicate format accepted")
+	}
+	if _, ok := r.Lookup("epub"); ok {
+		t.Error("epub found")
+	}
+
+	r = NewPipelineRegistry()
+	if err := RegisterBuiltinPipelines(r, PDFDeps{}, TexBundleDeps{}); err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range []string{workspace.FormatPDF, workspace.FormatTexBundle} {
+		if _, ok := r.Lookup(f); !ok {
+			t.Errorf("%s not registered", f)
+		}
+	}
+	if _, ok := r.Lookup(workspace.FormatEPUB); ok {
+		t.Error("epub must be registered by LW-056, not here")
+	}
+	var _ Publisher = events.NewHub()
+}
+
+func TestRunBatch_NilRegistryAndManifest(t *testing.T) {
+	b := NewBatchExporter(BatchDeps{Manifest: manifestWith(profile("A", "pdf", true))})
+	_, rs := b.RunBatch(context.Background(), nil)
+	if len(rs) != 1 || !errors.Is(rs[0].Err, ErrUnsupportedFormat) {
+		t.Fatalf("results = %+v", rs)
+	}
+	b = NewBatchExporter(BatchDeps{})
+	id, rs := b.RunBatch(context.Background(), []string{"A"})
+	if !errors.Is(rs[0].Err, ErrBatchProject) || len(id) != 26 {
+		t.Fatalf("id=%q results=%+v", id, rs)
+	}
+}
