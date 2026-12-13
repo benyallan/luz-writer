@@ -19,3 +19,8 @@ var ErrProjectExists = errors.New("workspace: target directory is not empty")
 // ErrNodeFileMissing, the fourth sentinel of the LW-016 contract, is declared in docstore.go
 // (LW-015) and reused as is.
 var ErrInvalidProject = errors.New("workspace: invalid project")
+
+// ErrLastNodeProtected is returned by Service.DeleteNode when the deletion would leave the tree
+// with no content node (I-WS-01, D-08); nothing is changed. It is a sentinel of its own, not a
+// validation error: the bridge maps it to ERR_LAST_NODE_PROTECTED.
+var ErrLastNodeProtected = errors.New("workspace: cannot delete the last content node")
