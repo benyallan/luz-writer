@@ -10,6 +10,7 @@ import (
 	"slices"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/benyallan/luz-writer/internal/compiler/ast"
 	domain "github.com/benyallan/luz-writer/internal/domain/workspace"
@@ -519,4 +520,33 @@ func TestResolveAnnotationProposal(t *testing.T) {
 			return err
 		}(), ErrValidationFailed)
 	})
+}
+
+// LW-212: WaitForDocumentWrites waits for node writes in progress, bounded.
+func TestWaitForDocumentWrites(t *testing.T) {
+	b := &DocumentBridge{}
+	if !WaitForDocumentWrites(b, time.Millisecond) {
+		t.Fatal("no write in progress, but WaitForDocumentWrites timed out")
+	}
+	end := b.beginWrite()
+	end2 := b.beginWrite()
+	if WaitForDocumentWrites(b, 20*time.Millisecond) {
+		t.Fatal("WaitForDocumentWrites returned true with writes in progress")
+	}
+	go func() {
+		time.Sleep(20 * time.Millisecond)
+		end()
+		end2()
+	}()
+	if !WaitForDocumentWrites(b, time.Second) {
+		t.Fatal("WaitForDocumentWrites timed out after the writes ended")
+	}
+	end3 := b.beginWrite() // a new write after idle gets a fresh idle channel
+	if WaitForDocumentWrites(b, 5*time.Millisecond) {
+		t.Fatal("new write not waited for")
+	}
+	end3()
+	if !WaitForDocumentWrites(b, time.Millisecond) {
+		t.Fatal("idle again, but WaitForDocumentWrites timed out")
+	}
 }
