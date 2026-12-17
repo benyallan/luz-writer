@@ -35,6 +35,9 @@ type QuitFunc func(ctx context.Context)
 // to save its pending edits and then quit (LW-204, frontend/src/lifecycle/closeGuard.ts).
 const BeforeCloseEvent = "app:before-close"
 
+// shutdownWriteWait bounds how long OnShutdown waits for node writes in progress (LW-212).
+const shutdownWriteWait = 2 * time.Second
+
 // closeGrace is how long OnBeforeClose waits for the window to quit by itself before quitting
 // anyway. It is longer than the window's own flush timeout.
 const closeGrace = 5 * time.Second
@@ -248,13 +251,17 @@ func (a *App) OnBeforeClose(ctx context.Context) (prevent bool) {
 }
 
 // OnShutdown is the wails.Run OnShutdown hook: it cancels the app context and a running batch
-// export, disconnects the main window and closes the open project.
+// export, disconnects the main window, waits (at most shutdownWriteWait) for node saves in
+// progress and closes the open project.
 func (a *App) OnShutdown(_ context.Context) {
 	a.cancel()
 	if err := a.Export.CancelActiveBatchExport(); err != nil {
 		slog.Warn("app: cancel batch export on shutdown", "error", err)
 	}
 	a.hub.RemoveEmitter(MainWindowEmitterID)
+	if !bridge.WaitForDocumentWrites(a.Document, shutdownWriteWait) {
+		slog.Warn("app: node saves still running at shutdown", "waited", shutdownWriteWait)
+	}
 	if err := a.ws.Close(); err != nil {
 		slog.Warn("app: close project on shutdown", "error", err)
 	}

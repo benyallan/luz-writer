@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"sync"
+	"time"
 
 	"github.com/benyallan/luz-writer/internal/compiler/ast"
 	domain "github.com/benyallan/luz-writer/internal/domain/workspace"
@@ -41,6 +42,52 @@ type DocumentDeps struct {
 type DocumentBridge struct {
 	ws  DocumentWorkspace
 	hub *events.Hub
+
+	// writes counts the node writes in progress (SaveNodeDocument, ResolveAnnotationProposal),
+	// so shutdown can wait for them before closing the project (WaitForDocumentWrites, LW-212).
+	writesMu sync.Mutex
+	writes   int
+	idle     chan struct{} // closed when writes drops back to 0
+}
+
+// beginWrite records a node write in progress; the returned function ends it.
+func (b *DocumentBridge) beginWrite() func() {
+	b.writesMu.Lock()
+	if b.writes == 0 {
+		b.idle = make(chan struct{})
+	}
+	b.writes++
+	b.writesMu.Unlock()
+	return func() {
+		b.writesMu.Lock()
+		b.writes--
+		if b.writes == 0 {
+			close(b.idle)
+		}
+		b.writesMu.Unlock()
+	}
+}
+
+// WaitForDocumentWrites waits until no node write of b is in progress, at most timeout. It
+// reports whether every write finished. Called at shutdown before the project is closed
+// (LW-212), so a save that reached Go just before the app quits is not cut off. It is a
+// function, not a method, so Wails does not bind it for the frontend (06-ipc §DocumentBridge).
+func WaitForDocumentWrites(b *DocumentBridge, timeout time.Duration) bool {
+	b.writesMu.Lock()
+	if b.writes == 0 {
+		b.writesMu.Unlock()
+		return true
+	}
+	idle := b.idle
+	b.writesMu.Unlock()
+	t := time.NewTimer(timeout)
+	defer t.Stop()
+	select {
+	case <-idle:
+		return true
+	case <-t.C:
+		return false
+	}
 }
 
 // errMissingDocumentDeps is returned by NewDocumentBridge when a required dependency is nil.
@@ -126,6 +173,7 @@ func (b *DocumentBridge) LoadNodeDocument(nodeID string) (*ast.NodeDocument, err
 // project open is ERR_PROJECT_NOT_OPEN; a nodeId that is not a ULID is ERR_PATH_TRAVERSAL; a
 // node with no file is ERR_VALIDATION_FAILED.
 func (b *DocumentBridge) SaveNodeDocument(doc ast.NodeDocument, originWindowID string) error {
+	defer b.beginWrite()()
 	docs, err := b.docs()
 	if err != nil {
 		return MapError(err)
@@ -224,6 +272,7 @@ func (b *DocumentBridge) anchorIndex() (*workspace.AnchorIndex, error) {
 // Errors: an unknown, already resolved or stale proposal is ERR_VALIDATION_FAILED and the file
 // is left untouched; no project open is ERR_PROJECT_NOT_OPEN.
 func (b *DocumentBridge) ResolveAnnotationProposal(nodeID, proposalID string, accept bool) (*ast.NodeDocument, error) {
+	defer b.beginWrite()()
 	docs, err := b.docs()
 	if err != nil {
 		return nil, MapError(err)

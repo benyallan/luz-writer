@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -14,6 +15,7 @@ import (
 	"time"
 
 	"github.com/benyallan/luz-writer/internal/bridge"
+	"github.com/benyallan/luz-writer/internal/compiler/ast"
 	"github.com/benyallan/luz-writer/internal/compiler/engines"
 	domain "github.com/benyallan/luz-writer/internal/domain/workspace"
 	"github.com/benyallan/luz-writer/internal/events"
@@ -309,5 +311,62 @@ func TestOnBeforeClose_WithoutWindowNeverHolds(t *testing.T) {
 	b := newApp(t, func(context.Context, string, ...any) {})
 	if b.OnBeforeClose(context.Background()) {
 		t.Fatal("close held without a Quit function")
+	}
+}
+
+// LW-212: a node save that reached Go before shutdown finishes, and is written, before the
+// project is closed.
+func TestApp_OnShutdownWaitsForSaveInProgress(t *testing.T) {
+	a := newApp(t, nil)
+	root := filepath.Join(t.TempDir(), "book")
+	m, err := a.Project.CreateProject(root, "Book", "")
+	if err != nil {
+		t.Fatalf("CreateProject: %v", err)
+	}
+	nodeID := m.Tree[0].ID
+	doc, err := a.Document.LoadNodeDocument(nodeID)
+	if err != nil {
+		t.Fatalf("LoadNodeDocument: %v", err)
+	}
+
+	// Hold the node's write lock so the save below blocks inside Go.
+	locked := make(chan struct{})
+	unlock := make(chan struct{})
+	go func() {
+		_, _ = a.ws.Docs().Update(nodeID, func(*ast.NodeDocument) error {
+			close(locked)
+			<-unlock
+			return nil
+		})
+	}()
+	<-locked
+
+	saved := make(chan error, 1)
+	next := *doc
+	next.Doc = ast.Node{Type: "doc", Content: []ast.Node{{Type: "paragraph", Content: []ast.Node{{Type: "text", Text: "kept at shutdown"}}}}}
+	go func() { saved <- a.Document.SaveNodeDocument(next, "w") }()
+	time.Sleep(20 * time.Millisecond) // the save is now waiting for the node lock
+
+	shut := make(chan struct{})
+	go func() {
+		a.OnShutdown(context.Background())
+		close(shut)
+	}()
+	select {
+	case <-shut:
+		t.Fatal("OnShutdown returned while a save was in progress")
+	case <-time.After(100 * time.Millisecond):
+	}
+	close(unlock)
+	if err := <-saved; err != nil {
+		t.Fatalf("SaveNodeDocument: %v", err)
+	}
+	<-shut
+	raw, err := os.ReadFile(filepath.Join(root, "nodes", nodeID+".ast.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(raw), "kept at shutdown") {
+		t.Fatalf("node file does not hold the saved text: %s", raw)
 	}
 }
