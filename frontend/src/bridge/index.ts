@@ -88,3 +88,4 @@ export const ExportBridge = service<ExportBridgeApi>('ExportBridge', [
   'RunBatchExport',
   'CancelActiveBatchExport',
 ])
+export { wailsAppLifecycle, type AppLifecycle } from './appLifecycle'

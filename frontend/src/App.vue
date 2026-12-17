@@ -2,7 +2,8 @@
 // App root: theme tokens + shell. With no project open the workspace shows the welcome screen;
 // with one open it shows the tab layout. Bridge errors surface as a dismissible toast.
 import './styles/theme.css'
-import { onMounted } from 'vue'
+import { onMounted, onUnmounted } from 'vue'
+import { wailsAppLifecycle } from './bridge'
 import AppShell from './components/shell/AppShell.vue'
 import StatusBar from './components/shell/StatusBar.vue'
 import LayoutRenderer from './components/layout/LayoutRenderer.vue'
@@ -14,6 +15,8 @@ import PreambleFormTab from './components/export/PreambleFormTab.vue'
 import { registerTabKind } from './components/layout/tabRegistry'
 import { useWorkspaceStore } from './stores/workspace'
 import { useLayoutStore } from './stores/layout'
+import { useDocumentsStore } from './stores/documents'
+import { installCloseGuard } from './lifecycle/closeGuard'
 
 registerTabKind('node-editor', NodeEditorTab)
 registerTabKind('export-profiles', ExportProfilesManager)
@@ -27,9 +30,18 @@ function openExportProfiles(): void {
   layout.open({ id: `export-profiles-${Date.now().toString(36)}`, kind: 'export-profiles', targetId: 'project', title: 'Export profiles', pinned: false })
 }
 
+// LW-204: save pending edits before the app closes. Only in the Wails main window (not in tests
+// or a companion browser window).
+const documents = useDocumentsStore()
+let uninstallCloseGuard: (() => void) | null = null
+
 onMounted(() => {
   void workspace.init()
+  const lifecycle = wailsAppLifecycle()
+  if (lifecycle) uninstallCloseGuard = installCloseGuard({ ...lifecycle, flush: () => documents.flushAll() })
 })
+
+onUnmounted(() => uninstallCloseGuard?.())
 </script>
 
 <template>
