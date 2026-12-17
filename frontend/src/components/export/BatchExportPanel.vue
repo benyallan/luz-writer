@@ -169,8 +169,8 @@ onMounted(() => {
           class="luz-batch__outputs"
         >
           <li
-            v-for="o in store.runOf(p.id)!.outputs"
-            :key="o.fileName"
+            v-for="(o, i) in store.runOf(p.id)!.outputs"
+            :key="i"
             data-testid="luz-batch-output"
           >
             📄 {{ o.fileName }}<template v-if="o.pageCount > 0">
