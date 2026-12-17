@@ -9,7 +9,7 @@ import type * as ProjectBindings from '../../wailsjs/go/bridge/ProjectBridge'
 import type * as DocumentBindings from '../../wailsjs/go/bridge/DocumentBridge'
 import type * as TypographyBindings from '../../wailsjs/go/bridge/TypographyBridge'
 import type * as ExportBindings from '../../wailsjs/go/bridge/ExportBridge'
-import type { solver } from '../../wailsjs/go/models'
+import type { solver, workspace } from '../../wailsjs/go/models'
 import { getTransport } from './transport'
 
 export type { ast, engines, preflight, solver, workspace } from '../../wailsjs/go/models'
@@ -23,8 +23,15 @@ export type { EventTopic, LuzEnvelope } from './useLuzEvent'
 /** Go workspace.PluginDataMap (not emitted by the Wails generator): namespace -> values. */
 export type PluginDataMap = Record<string, Record<string, unknown>>
 
-export type ProjectBridgeApi = Omit<typeof ProjectBindings, 'UpdateNodeMetadata'> & {
+export type ProjectBridgeApi = Omit<
+  typeof ProjectBindings,
+  'UpdateNodeMetadata' | 'CreateProjectInteractive' | 'OpenProjectInteractive'
+> & {
   UpdateNodeMetadata(nodeId: string, role: string, excludeFromDefaultBuild: boolean, pluginData: PluginDataMap): Promise<void>
+  /** Shows the native folder dialog in Go and creates the project there (D-40). null = cancelled. */
+  CreateProjectInteractive(title: string, defaultLang: string): Promise<workspace.ProjectManifest | null>
+  /** Shows the native folder dialog in Go and opens the project there (D-40). null = cancelled. */
+  OpenProjectInteractive(): Promise<workspace.ProjectManifest | null>
 }
 export type DocumentBridgeApi = typeof DocumentBindings
 export type TypographyBridgeApi = Omit<typeof TypographyBindings, 'SolvePreamble'> & {
@@ -45,6 +52,8 @@ function service<Api>(name: string, methods: readonly MethodName<Api>[]): Api {
 export const ProjectBridge = service<ProjectBridgeApi>('ProjectBridge', [
   'CreateProject',
   'OpenProject',
+  'CreateProjectInteractive',
+  'OpenProjectInteractive',
   'CloseProject',
   'GetActiveProject',
   'CreateNode',

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"embed"
 	"log"
 
@@ -25,7 +26,12 @@ func main() {
 	// returns then. It must run before wails.Run.
 	engines.RunTrampolineIfRequested()
 
-	core, err := app.New(app.Options{Emit: runtime.EventsEmit})
+	core, err := app.New(app.Options{
+		Emit: runtime.EventsEmit,
+		OpenDirectoryDialog: func(ctx context.Context, title string) (string, error) {
+			return runtime.OpenDirectoryDialog(ctx, runtime.OpenDialogOptions{Title: title, CanCreateDirectories: true})
+		},
+	})
 	if err != nil {
 		log.Fatalf("luz-writer: %v", err)
 	}

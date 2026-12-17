@@ -213,3 +213,49 @@ func TestFormatError_SendsBridgeErrorsAsObjects(t *testing.T) {
 		t.Fatalf("JSON = %s, %v", b, err)
 	}
 }
+
+func TestApp_FolderDialogUsesTheWindowContext(t *testing.T) {
+	t.Parallel()
+	cache, err := exporter.NewLuaCache(filepath.Join(t.TempDir(), "texmf-var"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	type ctxKey struct{}
+	dir := filepath.Join(t.TempDir(), "book")
+	var gotTitle string
+	var gotCtx context.Context
+	a, err := New(Options{
+		Runner:   noRunner{},
+		LuaCache: cache,
+		OpenDirectoryDialog: func(ctx context.Context, title string) (string, error) {
+			gotCtx, gotTitle = ctx, title
+			return dir, nil
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { a.OnShutdown(context.Background()) })
+
+	// Before OnStartup there is no window to show the dialog on.
+	_, err = a.Project.OpenProjectInteractive()
+	wantBridgeCode(t, err, bridge.ErrInternal)
+
+	uiCtx := context.WithValue(context.Background(), ctxKey{}, "window")
+	a.OnStartup(uiCtx)
+	m, err := a.Project.CreateProjectInteractive("Book", "en")
+	if err != nil || m == nil {
+		t.Fatalf("CreateProjectInteractive = %v, %v", m, err)
+	}
+	if gotCtx != uiCtx || gotTitle == "" {
+		t.Fatalf("dialog got ctx %v title %q; want the OnStartup context and a title", gotCtx, gotTitle)
+	}
+}
+
+func TestApp_NoFolderDialogWithoutOption(t *testing.T) {
+	t.Parallel()
+	a := newApp(t, nil)
+	a.OnStartup(context.Background())
+	_, err := a.Project.OpenProjectInteractive()
+	wantBridgeCode(t, err, bridge.ErrInternal)
+}

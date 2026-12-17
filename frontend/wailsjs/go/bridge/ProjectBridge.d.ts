@@ -8,6 +8,8 @@ export function CreateNode(arg1:workspace.CreateNodeRequest):Promise<workspace.N
 
 export function CreateProject(arg1:string,arg2:string,arg3:string):Promise<workspace.ProjectManifest>;
 
+export function CreateProjectInteractive(arg1:string,arg2:string):Promise<workspace.ProjectManifest>;
+
 export function DeleteNode(arg1:string):Promise<void>;
 
 export function GetActiveProject():Promise<workspace.ProjectManifest>;
@@ -17,6 +19,8 @@ export function LoadWorkspaceSession():Promise<workspace.WorkspaceSessionState>;
 export function MoveNode(arg1:string,arg2:string,arg3:number):Promise<void>;
 
 export function OpenProject(arg1:string):Promise<workspace.ProjectManifest>;
+
+export function OpenProjectInteractive():Promise<workspace.ProjectManifest>;
 
 export function RenameNode(arg1:string,arg2:string):Promise<void>;
 

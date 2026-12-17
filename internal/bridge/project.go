@@ -2,6 +2,7 @@ package bridge
 
 import (
 	"errors"
+	"fmt"
 	"log/slog"
 	"strings"
 	"sync"
@@ -27,9 +28,33 @@ import (
 // to send. The session methods write .luz-workspace.json only, which is not part of the
 // manifest (I-WS-02), so they publish nothing either.
 type ProjectBridge struct {
-	ws  *wsvc.Service
-	hub *events.Hub
+	ws     *wsvc.Service
+	hub    *events.Hub
+	picker DirectoryPicker
 }
+
+// DirectoryPicker shows the native folder dialog with the given title and returns the chosen
+// directory, or "" when the user cancels. In the app it is the Wails OpenDirectoryDialog of the
+// main window (D-40).
+type DirectoryPicker interface {
+	PickDirectory(title string) (string, error)
+}
+
+// DirectoryPickerFunc adapts a function to DirectoryPicker.
+type DirectoryPickerFunc func(title string) (string, error)
+
+// PickDirectory calls f(title).
+func (f DirectoryPickerFunc) PickDirectory(title string) (string, error) { return f(title) }
+
+// Dialog titles of the interactive project methods.
+const (
+	createProjectDialogTitle = "Choose an empty folder for the new project"
+	openProjectDialogTitle   = "Open a Luz Writer project folder"
+)
+
+// errNoDirectoryPicker is returned (as ERR_INTERNAL) by the interactive methods of a bridge
+// built without a DirectoryPicker.
+var errNoDirectoryPicker = errors.New("bridge: folder dialog unavailable")
 
 var registerProjectErrorsOnce sync.Once
 
@@ -60,12 +85,52 @@ func registerProjectErrors() {
 	})
 }
 
-// NewProjectBridge returns a ProjectBridge over ws that publishes on hub, and registers the
-// domain errors its methods can return with the bridge error mapping. ws and hub must not be
-// nil.
-func NewProjectBridge(ws *wsvc.Service, hub *events.Hub) *ProjectBridge {
+// NewProjectBridge returns a ProjectBridge over ws that publishes on hub and asks picker for
+// folders in its interactive methods, and registers the domain errors its methods can return
+// with the bridge error mapping. ws and hub must not be nil; a nil picker makes the interactive
+// methods fail with ERR_INTERNAL.
+func NewProjectBridge(ws *wsvc.Service, hub *events.Hub, picker DirectoryPicker) *ProjectBridge {
 	registerProjectErrors()
-	return &ProjectBridge{ws: ws, hub: hub}
+	return &ProjectBridge{ws: ws, hub: hub, picker: picker}
+}
+
+// CreateProjectInteractive shows the native folder dialog and creates the project in the
+// chosen folder, exactly as CreateProject (D-40). The folder must not exist or be empty. The
+// path never reaches the frontend (I-01). It returns nil, and changes nothing, when the user
+// cancels the dialog.
+//
+// Errors: as CreateProject; a dialog failure or a bridge with no picker is ERR_INTERNAL.
+func (b *ProjectBridge) CreateProjectInteractive(title, defaultLang string) (*workspace.ProjectManifest, error) {
+	dir, err := b.pick(createProjectDialogTitle)
+	if err != nil || dir == "" {
+		return nil, err
+	}
+	return b.CreateProject(dir, title, defaultLang)
+}
+
+// OpenProjectInteractive shows the native folder dialog and opens the project in the chosen
+// folder, exactly as OpenProject (D-40). The path never reaches the frontend (I-01). It returns
+// nil, and changes nothing, when the user cancels the dialog.
+//
+// Errors: as OpenProject; a dialog failure or a bridge with no picker is ERR_INTERNAL.
+func (b *ProjectBridge) OpenProjectInteractive() (*workspace.ProjectManifest, error) {
+	dir, err := b.pick(openProjectDialogTitle)
+	if err != nil || dir == "" {
+		return nil, err
+	}
+	return b.OpenProject(dir)
+}
+
+// pick shows the folder dialog; "" means cancelled.
+func (b *ProjectBridge) pick(title string) (string, error) {
+	if b.picker == nil {
+		return "", MapError(errNoDirectoryPicker)
+	}
+	dir, err := b.picker.PickDirectory(title)
+	if err != nil {
+		return "", MapError(fmt.Errorf("bridge: folder dialog: %w", err))
+	}
+	return dir, nil
 }
 
 // CreateProject creates a new project in dirPath and makes it the active project, closing the
