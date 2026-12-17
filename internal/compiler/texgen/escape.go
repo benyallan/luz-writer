@@ -33,9 +33,10 @@ import (
 // between the two characters ("---" becomes "-\kern0pt-\kern0pt-"). A zero
 // kern separates the glyph nodes, so it also stops the OpenType ligatures of
 // lualatex with fontspec, where an empty group {} does not (D-18, amended). It
-// adds no line-break point: a kern is a breakpoint only when glue follows it. A pair is broken also when a removed control character
-// stood between its two halves, since removing it would otherwise join them. Typographic Unicode quotes and
-// dashes (“ ” ‘ ’ – —) are not ligatures and pass through untouched.
+// adds no line-break point: a kern is a breakpoint only when glue follows it.
+// A pair is broken also when a removed control character stood between its
+// two halves, since removing it would otherwise join them. Typographic Unicode
+// quotes and dashes (“ ” ‘ ’ – —) are not ligatures and pass through untouched.
 //
 // All other Unicode text passes through untouched (lualatex and xelatex read
 // UTF-8 natively; pdflatex gets inputenc). Invalid UTF-8 bytes are replaced
