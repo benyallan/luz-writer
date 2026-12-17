@@ -1,0 +1,172 @@
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
+import { createPinia, setActivePinia } from 'pinia'
+import { setTransport, type Transport } from '../../../bridge'
+import type { BuildComposition, NodeItem, ProjectManifest } from '../../../types/manifest'
+import { useWorkspaceStore } from '../../../stores/workspace'
+import CompositionsEditor from '../CompositionsEditor.vue'
+
+function node(id: string, children: NodeItem[] = []): NodeItem {
+  return { id, title: `Node ${id}`, slug: id, role: 'chapter', hasContent: true, excludeFromDefaultBuild: false, children } as NodeItem
+}
+
+const ALL: BuildComposition = {
+  id: '01JALL00000000000000000000',
+  name: 'Whole book',
+  mode: 'merged',
+  selection: { strategy: 'all', nodeIds: [], respectExcludeFlag: true },
+}
+
+function manifest(compositions: BuildComposition[] = [ALL]): ProjectManifest {
+  return {
+    schemaVersion: '1.0.0',
+    projectId: 'p1',
+    title: 'Book',
+    authors: [],
+    tree: [node('a', [node('a1')]), node('b')],
+    compositions,
+    exportProfiles: [],
+  } as unknown as ProjectManifest
+}
+
+class FakeTransport implements Transport {
+  calls: [string, unknown[]][] = []
+  fail: unknown = null
+  call<T>(method: string, args: unknown[]): Promise<T> {
+    this.calls.push([method, args])
+    if (method === 'ProjectBridge.SaveCompositions' && this.fail) return Promise.reject(this.fail)
+    return Promise.resolve(undefined as T)
+  }
+  on(): () => void {
+    return () => {}
+  }
+  saves(): BuildComposition[][] {
+    return this.calls.filter(([m]) => m === 'ProjectBridge.SaveCompositions').map(([, a]) => a[0] as BuildComposition[])
+  }
+}
+
+let t: FakeTransport
+let w: VueWrapper
+
+function mountEditor(m = manifest()): VueWrapper {
+  useWorkspaceStore().manifest = m
+  w = mount(CompositionsEditor)
+  return w
+}
+
+const preview = () => w.findAll('[data-testid="luz-composition-preview-node"]').map((e) => e.text())
+const save = () => w.get('[data-testid="luz-compositions-save"]')
+
+beforeEach(() => {
+  t = new FakeTransport()
+  setTransport(t)
+  setActivePinia(createPinia())
+})
+
+afterEach(() => {
+  w?.unmount()
+  setTransport(null)
+})
+
+describe('CompositionsEditor', () => {
+  it('shows the compositions and previews the resolved order', () => {
+    mountEditor()
+    expect(w.findAll('[data-testid="luz-composition-item"]').map((e) => e.text())).toEqual(['Whole book'])
+    expect(preview()).toEqual(['Node a', 'Node a1', 'Node b'])
+    expect(save().attributes('disabled')).toBeDefined()
+  })
+
+  it('offers only the modes merged and split_per_node', () => {
+    mountEditor()
+    const modes = w.findAll('input[name="mode"]').map((e) => (e.element as HTMLInputElement).value)
+    expect(modes).toEqual(['merged', 'split_per_node'])
+  })
+
+  it('edits mode, strategy and node list, then saves the edited list', async () => {
+    mountEditor()
+    await w.get('[data-testid="luz-composition-mode-split_per_node"]').setValue(true)
+    await w.get('[data-testid="luz-composition-strategy-explicit"]').setValue(true)
+    // Explicit with no nodes blocks Save.
+    expect(w.find('[data-testid="luz-composition-problem"]').exists()).toBe(true)
+    expect(save().attributes('disabled')).toBeDefined()
+
+    for (const id of ['a1', 'b']) {
+      await w.get('[data-testid="luz-composition-node-select"]').setValue(id)
+      await w.get('[data-testid="luz-composition-node-add"]').trigger('click')
+    }
+    // Reorder: b first.
+    await w.findAll('[data-testid="luz-composition-node-up"]')[1]!.trigger('click')
+    expect(w.findAll('[data-testid="luz-composition-unit"] h4').map((e) => e.text())).toEqual(['Node b', 'Node a1'])
+    expect(w.find('[data-testid="luz-composition-problem"]').exists()).toBe(false)
+
+    await save().trigger('click')
+    await flushPromises()
+    expect(t.saves()).toHaveLength(1)
+    expect(t.saves()[0]).toEqual([
+      { ...ALL, mode: 'split_per_node', selection: { strategy: 'explicit', nodeIds: ['b', 'a1'], respectExcludeFlag: true } },
+    ])
+  })
+
+  it('creates, duplicates and deletes compositions with valid ids', async () => {
+    mountEditor()
+    await w.get('[data-testid="luz-composition-add"]').trigger('click')
+    await w.get('[data-testid="luz-composition-duplicate"]').trigger('click')
+    expect(w.findAll('[data-testid="luz-composition-item"]').map((e) => e.text())).toEqual([
+      'Whole book',
+      'Composition 2',
+      'Composition 2 (copy)',
+    ])
+    // Delete needs a second click.
+    await w.get('[data-testid="luz-composition-delete"]').trigger('click')
+    expect(w.findAll('[data-testid="luz-composition-item"]')).toHaveLength(3)
+    await w.get('[data-testid="luz-composition-delete"]').trigger('click')
+    expect(w.findAll('[data-testid="luz-composition-item"]')).toHaveLength(2)
+
+    await save().trigger('click')
+    await flushPromises()
+    const saved = t.saves()[0]!
+    expect(saved.map((c) => c.name)).toEqual(['Whole book', 'Composition 2'])
+    expect(saved[1]!.id).toMatch(/^[0-7][0-9A-HJKMNP-TV-Z]{25}$/)
+  })
+
+  it('blocks deleting a composition used by an export profile', () => {
+    const m = manifest()
+    ;(m as unknown as { exportProfiles: unknown[] }).exportProfiles = [{ compositionId: ALL.id, name: 'Print PDF' }]
+    mountEditor(m)
+    expect(w.get('[data-testid="luz-composition-delete"]').attributes('disabled')).toBeDefined()
+    expect(w.get('[data-testid="luz-composition-used-by"]').text()).toContain('Print PDF')
+  })
+
+  it('blocks Save on an empty name', async () => {
+    mountEditor()
+    await w.get('[data-testid="luz-composition-name"]').setValue('  ')
+    expect(save().attributes('disabled')).toBeDefined()
+  })
+
+  it('shows a Go validation error and keeps the draft', async () => {
+    t.fail = { code: 'ERR_VALIDATION_FAILED', message: 'bad composition' }
+    mountEditor()
+    await w.get('[data-testid="luz-composition-name"]').setValue('Renamed')
+    await save().trigger('click')
+    await flushPromises()
+    expect(useWorkspaceStore().lastError?.code).toBe('ERR_VALIDATION_FAILED')
+    expect(w.find('[data-testid="luz-compositions-dirty"]').exists()).toBe(true)
+    expect((w.get('[data-testid="luz-composition-name"]').element as HTMLInputElement).value).toBe('Renamed')
+  })
+
+  it('follows manifest updates while clean, keeps the draft while dirty, and reverts', async () => {
+    mountEditor()
+    const store = useWorkspaceStore()
+    store.manifest = manifest([{ ...ALL, name: 'From Go' }])
+    await flushPromises()
+    expect(w.get('[data-testid="luz-composition-item"]').text()).toBe('From Go')
+
+    await w.get('[data-testid="luz-composition-name"]').setValue('Mine')
+    store.manifest = manifest([{ ...ALL, name: 'Again from Go' }])
+    await flushPromises()
+    expect(w.get('[data-testid="luz-composition-item"]').text()).toBe('Mine')
+
+    await w.get('[data-testid="luz-compositions-revert"]').trigger('click')
+    expect(w.get('[data-testid="luz-composition-item"]').text()).toBe('Again from Go')
+  })
+})
