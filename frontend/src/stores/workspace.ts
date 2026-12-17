@@ -27,6 +27,8 @@ export const useWorkspaceStore = defineStore('workspace', () => {
   const lastError = ref<BridgeError | null>(null)
 
   const layout = useLayoutStore()
+  /** Bumped by every setManifest, so init() can tell that a newer manifest arrived (LW-201). */
+  let manifestVersion = 0
 
   useLuzEvent<unknown>('project:manifest-updated', (payload) => {
     if (isProjectManifest(payload)) setManifest(payload)
@@ -35,6 +37,7 @@ export const useWorkspaceStore = defineStore('workspace', () => {
   /** Applies a manifest; a different project starts with an empty layout. */
   function setManifest(next: ProjectManifest | null): void {
     const previousId = manifest.value?.projectId ?? null
+    manifestVersion += 1
     manifest.value = next
     if ((next?.projectId ?? null) !== previousId) {
       layout.setRoot({ type: 'tabGroup', id: DEFAULT_GROUP_ID, tabs: [], activeTabId: null, syncGroupId: null })
@@ -62,11 +65,18 @@ export const useWorkspaceStore = defineStore('workspace', () => {
     }
   }
 
-  /** Loads the project Go already has open (e.g. after a frontend reload). None open is fine. */
+  /**
+   * Loads the project Go already has open (e.g. after a frontend reload). None open is fine. A
+   * manifest set while the call runs (project:manifest-updated, or an open/create/close) is
+   * newer than its result, which is then dropped.
+   */
   async function init(): Promise<void> {
+    const version = manifestVersion
     try {
-      setManifest(await ProjectBridge.GetActiveProject())
+      const m = await ProjectBridge.GetActiveProject()
+      if (manifestVersion === version) setManifest(m)
     } catch (e) {
+      if (manifestVersion !== version) return
       if (isBridgeError(e) && e.code === 'ERR_PROJECT_NOT_OPEN') return
       fail(e)
     }

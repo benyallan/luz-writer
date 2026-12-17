@@ -334,7 +334,7 @@ function dropAsChild(): void {
 }
 
 .luz-tree-node__confirm {
-  color: #d9534f !important;
+  color: var(--luz-danger) !important;
   font-weight: 600;
 }
 </style>
