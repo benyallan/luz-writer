@@ -1,0 +1,249 @@
+// Export profiles store (LW-100): one shared draft of the project's export profiles, edited by
+// the profiles manager tab and by preamble-form tabs, saved as a whole with
+// ExportBridge.SaveExportProfiles. Go validates (ExportProfile rules, slug uniqueness D-12,
+// outputPattern tokens); a failure keeps the draft and surfaces the error. The draft follows
+// project:manifest-updated (through the workspace store) while it has no unsaved edits.
+import { defineStore } from 'pinia'
+import { computed, ref, watch } from 'vue'
+import { ExportBridge, toBridgeError, type BridgeError, type workspace as models } from '../bridge'
+import { newUlid } from '../components/compositions/resolveOrder'
+import { useWorkspaceStore } from './workspace'
+
+/** Page setup of a profile, in millimetres (04-export.min.md PageGeometry). */
+export interface PageGeometry {
+  trimWidthMm: number
+  trimHeightMm: number
+  bleedMm: number
+  marginTopMm: number
+  marginBottomMm: number
+  marginInnerMm: number
+  marginOuterMm: number
+  mirrorMargins: boolean
+}
+
+export type TargetFormat = 'pdf' | 'epub' | 'tex-bundle'
+
+/** ExportProfile exactly as 04-export.min.md §ExportProfile (JSON field names). */
+export interface ExportProfile {
+  id: string
+  name: string
+  slug: string
+  enabledInBatch: boolean
+  compositionId: string
+  targetFormat: string
+  outputPattern: string
+  engineId: string
+  preambleSource: string
+  customPreamblePath?: string
+  sourcePresetId?: string
+  pageGeometry: PageGeometry
+  preambleValues?: Record<string, unknown>
+  annotationLayers?: Record<string, string>
+  pluginData?: Record<string, Record<string, unknown>>
+}
+
+export const TARGET_FORMATS: readonly { value: TargetFormat; label: string; ext: string }[] = [
+  { value: 'pdf', label: 'PDF', ext: 'pdf' },
+  { value: 'epub', label: 'EPUB', ext: 'epub' },
+  { value: 'tex-bundle', label: 'LaTeX bundle (.zip)', ext: 'zip' },
+]
+
+/** Defaults of Go's workspace.NewDefaultPDFProfile. */
+export const DEFAULT_ENGINE_ID = 'lualatex'
+export const DEFAULT_GEOMETRY: PageGeometry = {
+  trimWidthMm: 148,
+  trimHeightMm: 210,
+  bleedMm: 0,
+  marginTopMm: 20,
+  marginBottomMm: 25,
+  marginInnerMm: 22,
+  marginOuterMm: 18,
+  mirrorMargins: true,
+}
+
+const MAX_SLUG = 64
+
+/** Mirror of Go's workspace.Slugify (D-12): ASCII-folded, lowercase kebab, max 64, "untitled". */
+export function slugify(title: string): string {
+  const folded = title
+    .normalize('NFKD')
+    .replace(/\p{Mn}/gu, '')
+    .toLowerCase()
+    .replace(/ß/g, 'ss')
+    .replace(/æ/g, 'ae')
+    .replace(/œ/g, 'oe')
+    .replace(/ø/g, 'o')
+    .replace(/đ/g, 'd')
+    .replace(/ł/g, 'l')
+  const s = folded.replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '')
+  const cut = s.slice(0, MAX_SLUG).replace(/-+$/g, '')
+  return cut || 'untitled'
+}
+
+/** base, or base-2, base-3, … — the first not in `taken` (Go's UniqueSlug). */
+export function uniqueSlug(base: string, taken: ReadonlySet<string>): string {
+  if (!taken.has(base)) return base
+  for (let n = 2; ; n++) {
+    const suffix = `-${n}`
+    const candidate = base.slice(0, MAX_SLUG - suffix.length).replace(/-+$/g, '') + suffix
+    if (!taken.has(candidate)) return candidate
+  }
+}
+
+/** The default output pattern for a format, with {nodeSlug} when the composition is split. */
+export function defaultOutputPattern(format: string, split: boolean): string {
+  const ext = TARGET_FORMATS.find((f) => f.value === format)?.ext ?? 'pdf'
+  return split ? `exports/{projectSlug}-{profileSlug}-{nodeSlug}.${ext}` : `exports/{projectSlug}-{profileSlug}.${ext}`
+}
+
+const KNOWN_TOKENS = new Set(['projectSlug', 'profileSlug', 'nodeSlug', 'date'])
+
+/** Client-side hints for one profile; Go stays the validator. Empty = nothing to report. */
+export function profileProblems(
+  p: ExportProfile,
+  all: readonly ExportProfile[],
+  compositionModes: ReadonlyMap<string, string>,
+): Record<string, string> {
+  const out: Record<string, string> = {}
+  if (p.name.trim() === '') out.name = 'Give the profile a name.'
+  if (p.slug === '') out.slug = 'The short name cannot be empty.'
+  else if (!/^[a-z0-9]+(-[a-z0-9]+)*$/.test(p.slug)) out.slug = 'Use lowercase letters, digits and dashes.'
+  else if (all.some((o) => o !== p && o.slug === p.slug)) out.slug = `"${p.slug}" is already used by another profile.`
+  const mode = compositionModes.get(p.compositionId)
+  if (mode === undefined) out.compositionId = 'Choose a composition.'
+  const pattern = p.outputPattern
+  if (pattern.trim() === '') out.outputPattern = 'The output file name cannot be empty.'
+  else {
+    const tokens = [...pattern.matchAll(/\{([^{}]*)\}/g)].map((m) => m[1] ?? '')
+    const unknown = tokens.find((t) => !KNOWN_TOKENS.has(t))
+    const stray = pattern.replace(/\{[^{}]*\}/g, '').match(/[{}]/)
+    if (unknown !== undefined) out.outputPattern = `Unknown token {${unknown}}.`
+    else if (stray) out.outputPattern = 'Unmatched { or }.'
+    else if (pattern.split(/[\\/]/).includes('..')) out.outputPattern = 'The file must stay inside the project (no "..").'
+    else if (mode === 'split_per_node' && !tokens.includes('nodeSlug'))
+      out.outputPattern = 'A split composition needs {nodeSlug} in the file name.'
+    else if (mode === 'merged' && tokens.includes('nodeSlug'))
+      out.outputPattern = '{nodeSlug} only works with a split composition.'
+  }
+  if (p.preambleSource === 'custom_file' && !(p.customPreamblePath ?? '').trim())
+    out.customPreamblePath = 'Choose the preamble file.'
+  if (p.targetFormat !== 'epub') {
+    const g = p.pageGeometry
+    const fields: (keyof PageGeometry)[] = ['trimWidthMm', 'trimHeightMm', 'bleedMm', 'marginTopMm', 'marginBottomMm', 'marginInnerMm', 'marginOuterMm']
+    for (const f of fields) {
+      const v = g[f] as number
+      const positive = f === 'trimWidthMm' || f === 'trimHeightMm'
+      if (!Number.isFinite(v) || (positive ? v <= 0 : v < 0)) out[`pageGeometry.${f}`] = positive ? 'Must be greater than 0.' : 'Must not be negative.'
+    }
+    if (g.marginInnerMm + g.marginOuterMm >= g.trimWidthMm) out['pageGeometry.marginInnerMm'] = 'Inner + outer margins must be less than the page width.'
+    if (g.marginTopMm + g.marginBottomMm >= g.trimHeightMm) out['pageGeometry.marginTopMm'] = 'Top + bottom margins must be less than the page height.'
+  }
+  return out
+}
+
+function cloneProfile(p: ExportProfile): ExportProfile {
+  return JSON.parse(JSON.stringify(p)) as ExportProfile
+}
+
+export const useExportProfilesStore = defineStore('exportProfiles', () => {
+  const workspace = useWorkspaceStore()
+  const draft = ref<ExportProfile[]>([])
+  const dirty = ref(false)
+  const saving = ref(false)
+  const error = ref<BridgeError | null>(null)
+
+  const saved = computed<ExportProfile[]>(() => (workspace.manifest?.exportProfiles ?? []) as unknown as ExportProfile[])
+  const compositions = computed(() => workspace.manifest?.compositions ?? [])
+  const compositionModes = computed(() => new Map(compositions.value.map((c) => [c.id, c.mode])))
+
+  function revert(): void {
+    draft.value = saved.value.map(cloneProfile)
+    dirty.value = false
+    error.value = null
+  }
+
+  watch(saved, () => {
+    if (!dirty.value) revert()
+  }, { immediate: true })
+
+  const problems = computed(() => new Map(draft.value.map((p) => [p.id, profileProblems(p, draft.value, compositionModes.value)])))
+  const invalidCount = computed(() => [...problems.value.values()].filter((p) => Object.keys(p).length > 0).length)
+  const canSave = computed(() => dirty.value && !saving.value && invalidCount.value === 0)
+
+  function get(id: string): ExportProfile | undefined {
+    return draft.value.find((p) => p.id === id)
+  }
+
+  function takenSlugs(except?: ExportProfile): Set<string> {
+    return new Set(draft.value.filter((p) => p !== except).map((p) => p.slug))
+  }
+
+  function create(name = 'New PDF'): ExportProfile {
+    const comp = compositions.value[0]
+    const p: ExportProfile = {
+      id: newUlid(),
+      name,
+      slug: uniqueSlug(slugify(name), takenSlugs()),
+      enabledInBatch: true,
+      compositionId: comp?.id ?? '',
+      targetFormat: 'pdf',
+      outputPattern: defaultOutputPattern('pdf', comp?.mode === 'split_per_node'),
+      engineId: DEFAULT_ENGINE_ID,
+      preambleSource: 'solver',
+      pageGeometry: { ...DEFAULT_GEOMETRY },
+    }
+    draft.value.push(p)
+    dirty.value = true
+    return p
+  }
+
+  function duplicate(id: string): ExportProfile | null {
+    const src = get(id)
+    if (!src) return null
+    const copy = cloneProfile(src)
+    copy.id = newUlid()
+    copy.name = `${src.name} (copy)`
+    copy.slug = uniqueSlug(src.slug, takenSlugs())
+    draft.value.splice(draft.value.indexOf(src) + 1, 0, copy)
+    dirty.value = true
+    return copy
+  }
+
+  function remove(id: string): void {
+    const i = draft.value.findIndex((p) => p.id === id)
+    if (i < 0) return
+    draft.value.splice(i, 1)
+    dirty.value = true
+  }
+
+  /** Replaces profile `id` with `next` (same id). */
+  function update(id: string, next: ExportProfile): void {
+    const i = draft.value.findIndex((p) => p.id === id)
+    if (i < 0) return
+    draft.value[i] = next
+    dirty.value = true
+  }
+
+  /** Saves the whole draft. Returns true on success; on failure the draft is kept. */
+  async function save(): Promise<boolean> {
+    if (!canSave.value) return false
+    saving.value = true
+    try {
+      // Plain JSON DTOs; the generated class type only adds a convertValues helper.
+      await ExportBridge.SaveExportProfiles(draft.value.map(cloneProfile) as unknown as models.ExportProfile[])
+      // Keep the saved draft on screen; project:manifest-updated brings the same list back.
+      dirty.value = false
+      error.value = null
+      return true
+    } catch (e) {
+      const err = toBridgeError(e)
+      error.value = err
+      workspace.lastError = err
+      return false
+    } finally {
+      saving.value = false
+    }
+  }
+
+  return { draft, dirty, saving, error, compositions, compositionModes, problems, invalidCount, canSave, get, create, duplicate, remove, update, save, revert, takenSlugs }
+})
