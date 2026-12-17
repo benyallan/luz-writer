@@ -1,0 +1,263 @@
+// Documents store (LW-092): one entry per open node document, shared by every pane that shows the
+// node (single source of truth), with debounced saves and echo-safe remote sync.
+//
+// - acquire(nodeId) / release(nodeId) count the panes using an entry; the first acquire loads
+//   the document (DocumentBridge.LoadNodeDocument), the last release saves pending edits and
+//   drops the entry.
+// - update(nodeId, doc, sourceId) records an edit: the entry becomes dirty and is saved with
+//   SaveNodeDocument(doc, windowId) 400 ms after the last edit of a burst. Saves of one node never
+//   overlap; edits made while a save runs are saved right after it.
+// - document:updated from another window (own echoes are dropped by useLuzEvent) reloads a clean
+//   entry, or marks a dirty one as in conflict: autosave stops until the author keeps their
+//   version (saved over the remote one) or loads the remote one.
+// - Every content change bumps `rev` and records its `source`, so each editor applies changes
+//   that came from elsewhere (another pane, a reload) and ignores its own.
+import { defineStore } from 'pinia'
+import { reactive } from 'vue'
+import { DocumentBridge, toBridgeError, useLuzEvent, windowId, type ast, type BridgeError } from '../bridge'
+import { useWorkspaceStore } from './workspace'
+
+/** Debounce between the last edit of a burst and its save. */
+export const SAVE_DELAY_MS = 400
+
+/** TipTap/ProseMirror JSON of a node's `doc` (02-ast §FILE: Block is TipTap JSON). */
+export interface DocJSON {
+  type: string
+  attrs?: Record<string, unknown>
+  content?: DocJSON[]
+  marks?: { type: string; attrs?: Record<string, unknown> }[]
+  text?: string
+}
+
+export type EntryStatus = 'loading' | 'ready' | 'error'
+
+export interface DocumentEntry {
+  nodeId: string
+  status: EntryStatus
+  /** The whole NodeDocument as Go stores it; `doc` holds the latest local content. */
+  document: ast.NodeDocument | null
+  dirty: boolean
+  saving: boolean
+  /** A remote change arrived while this entry had unsaved edits. */
+  conflict: boolean
+  error: BridgeError | null
+  /** Bumped on every content change; `source` says who made it ('' = loaded from Go). */
+  rev: number
+  source: string
+}
+
+interface Internal {
+  refs: number
+  timer: ReturnType<typeof setTimeout> | null
+  /** Edit counter, to tell whether edits happened while a save was running. */
+  edits: number
+  /** Running save, if any. */
+  inflight: Promise<void> | null
+  /** Bumped by every load, so a late load result never overwrites a newer one. */
+  loadSeq: number
+}
+
+interface DocumentUpdatedPayload {
+  nodeId: string
+  originWindowId?: string
+  revision: number
+}
+
+function isDocumentUpdated(p: unknown): p is DocumentUpdatedPayload {
+  return typeof p === 'object' && p !== null && typeof (p as { nodeId?: unknown }).nodeId === 'string'
+}
+
+/** The `doc` of a NodeDocument as TipTap JSON. */
+export function docOf(document: ast.NodeDocument): DocJSON {
+  return document.doc as unknown as DocJSON
+}
+
+export const useDocumentsStore = defineStore('documents', () => {
+  const entries = reactive(new Map<string, DocumentEntry>())
+  const internals = new Map<string, Internal>()
+
+  useLuzEvent<unknown>('document:updated', (payload) => {
+    if (!isDocumentUpdated(payload)) return
+    // A same-window echo reaching here (e.g. relayed) is ignored too.
+    if (payload.originWindowId !== undefined && payload.originWindowId === windowId) return
+    const entry = entries.get(payload.nodeId)
+    if (!entry || entry.status === 'loading') return
+    if (entry.dirty || entry.saving) {
+      entry.conflict = true
+      cancelTimer(payload.nodeId)
+      return
+    }
+    void load(payload.nodeId)
+  })
+
+  function internal(nodeId: string): Internal {
+    let i = internals.get(nodeId)
+    if (!i) {
+      i = { refs: 0, timer: null, edits: 0, inflight: null, loadSeq: 0 }
+      internals.set(nodeId, i)
+    }
+    return i
+  }
+
+  function cancelTimer(nodeId: string): void {
+    const i = internals.get(nodeId)
+    if (i?.timer) {
+      clearTimeout(i.timer)
+      i.timer = null
+    }
+  }
+
+  function report(entry: DocumentEntry, e: unknown): void {
+    const err = toBridgeError(e)
+    entry.error = err
+    useWorkspaceStore().lastError = err
+  }
+
+  async function load(nodeId: string): Promise<void> {
+    const entry = entries.get(nodeId)
+    if (!entry) return
+    const i = internal(nodeId)
+    const seq = ++i.loadSeq
+    try {
+      const document = await DocumentBridge.LoadNodeDocument(nodeId)
+      if (i.loadSeq !== seq || entries.get(nodeId) !== entry) return
+      entry.document = document
+      entry.status = 'ready'
+      entry.dirty = false
+      entry.conflict = false
+      entry.error = null
+      entry.rev += 1
+      entry.source = ''
+    } catch (e) {
+      if (i.loadSeq !== seq || entries.get(nodeId) !== entry) return
+      if (entry.status === 'loading') entry.status = 'error'
+      report(entry, e)
+    }
+  }
+
+  /** Starts using nodeId's document (loads it on first use). Returns the shared entry. */
+  function acquire(nodeId: string): DocumentEntry {
+    internal(nodeId).refs += 1
+    let entry = entries.get(nodeId)
+    if (!entry) {
+      entries.set(nodeId, {
+        nodeId,
+        status: 'loading',
+        document: null,
+        dirty: false,
+        saving: false,
+        conflict: false,
+        error: null,
+        rev: 0,
+        source: '',
+      })
+      entry = entries.get(nodeId) as DocumentEntry
+      void load(nodeId)
+    }
+    return entry
+  }
+
+  /** Stops using nodeId's document; the last user saves pending edits and drops the entry. */
+  async function release(nodeId: string): Promise<void> {
+    const i = internals.get(nodeId)
+    if (!i || i.refs === 0) return
+    i.refs -= 1
+    if (i.refs > 0) return
+    const entry = entries.get(nodeId)
+    if (entry && !entry.conflict) await flush(nodeId)
+    else await i.inflight
+    if (i.refs === 0) {
+      cancelTimer(nodeId)
+      entries.delete(nodeId)
+      internals.delete(nodeId)
+    }
+  }
+
+  /** Records an edit made by editor `sourceId` and schedules the save. */
+  function update(nodeId: string, doc: DocJSON, sourceId: string): void {
+    const entry = entries.get(nodeId)
+    if (!entry?.document || entry.status !== 'ready') return
+    const i = internal(nodeId)
+    entry.document = { ...entry.document, doc: doc as unknown as ast.Node } as ast.NodeDocument
+    entry.dirty = true
+    entry.rev += 1
+    entry.source = sourceId
+    i.edits += 1
+    if (entry.conflict) return
+    cancelTimer(nodeId)
+    i.timer = setTimeout(() => {
+      i.timer = null
+      void flush(nodeId)
+    }, SAVE_DELAY_MS)
+  }
+
+  /**
+   * Saves nodeId now if it has unsaved edits. Only one save of a node runs at a time: callers
+   * that find one running wait for it and check again, and edits made during a save are saved
+   * right after it (unless a debounce timer will do it).
+   */
+  async function flush(nodeId: string): Promise<void> {
+    cancelTimer(nodeId)
+    const i = internals.get(nodeId)
+    const entry = entries.get(nodeId)
+    if (!i || !entry) return
+    for (;;) {
+      if (i.inflight) {
+        await i.inflight
+        continue
+      }
+      if (entries.get(nodeId) !== entry || !entry.dirty || !entry.document || entry.conflict) return
+      const edits = i.edits
+      const document = entry.document
+      let failed = false
+      entry.saving = true
+      const run = (async () => {
+        try {
+          await DocumentBridge.SaveNodeDocument(document, windowId)
+          entry.error = null
+          if (i.edits === edits) entry.dirty = false
+        } catch (e) {
+          failed = true
+          report(entry, e)
+        } finally {
+          entry.saving = false
+        }
+      })()
+      i.inflight = run
+      try {
+        await run
+      } finally {
+        if (i.inflight === run) i.inflight = null
+      }
+      if (failed || i.timer) return
+    }
+  }
+
+  /** Conflict: overwrite the remote version with the local one. */
+  async function keepMine(nodeId: string): Promise<void> {
+    const entry = entries.get(nodeId)
+    if (!entry?.conflict) return
+    entry.conflict = false
+    await flush(nodeId)
+  }
+
+  /** Conflict: drop local edits and load the remote version. */
+  async function loadTheirs(nodeId: string): Promise<void> {
+    const entry = entries.get(nodeId)
+    if (!entry) return
+    cancelTimer(nodeId)
+    await internals.get(nodeId)?.inflight
+    await load(nodeId)
+  }
+
+  /** Saves every entry with pending edits. */
+  async function flushAll(): Promise<void> {
+    await Promise.all([...entries.keys()].map((id) => flush(id)))
+  }
+
+  function get(nodeId: string): DocumentEntry | undefined {
+    return entries.get(nodeId)
+  }
+
+  return { entries, acquire, release, update, flush, flushAll, keepMine, loadTheirs, get }
+})

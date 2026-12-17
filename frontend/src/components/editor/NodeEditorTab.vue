@@ -1,0 +1,198 @@
+<script setup lang="ts">
+// `node-editor` tab (LW-092): edits one node document with TipTap. The content lives in the
+// documents store, shared by every pane showing the node; this pane pushes its edits there and
+// applies changes made elsewhere (another pane, a remote reload) while keeping its cursor.
+import { computed, onBeforeUnmount, shallowRef, watch } from 'vue'
+import { Editor, EditorContent } from '@tiptap/vue-3'
+import { TextSelection } from '@tiptap/pm/state'
+import { createSchemaExtensions } from '../../editor/schema'
+import { docOf, useDocumentsStore, type DocJSON } from '../../stores/documents'
+import type { TabComponentProps } from '../layout/tabRegistry'
+import EditorToolbar from './EditorToolbar.vue'
+
+const props = defineProps<TabComponentProps>()
+
+const documents = useDocumentsStore()
+const nodeId = props.tab.targetId
+const entry = documents.acquire(nodeId)
+
+/** Identifies this pane's edits in the shared entry. */
+const sourceId = `${props.groupId}:${props.tab.id}:${Math.random().toString(36).slice(2, 10)}`
+
+const editor = shallowRef<Editor | null>(null)
+let applying = false
+
+function createEditor(content: DocJSON): Editor {
+  return new Editor({
+    extensions: createSchemaExtensions(),
+    content,
+    editorProps: { attributes: { class: 'luz-node-editor__content', 'data-testid': 'luz-node-editor-content' } },
+    onUpdate: ({ editor: ed }) => {
+      if (applying) return
+      documents.update(nodeId, ed.getJSON() as DocJSON, sourceId)
+    },
+  })
+}
+
+/** Replaces the editor content with `content`, keeping the cursor at the same position (clamped). */
+function applyContent(ed: Editor, content: DocJSON): void {
+  const { from, to } = ed.state.selection
+  applying = true
+  try {
+    ed.commands.setContent(content, false)
+    const max = ed.state.doc.content.size
+    const sel = TextSelection.create(ed.state.doc, Math.min(from, max), Math.min(to, max))
+    ed.view.dispatch(ed.state.tr.setSelection(sel))
+  } finally {
+    applying = false
+  }
+}
+
+watch(
+  () => [entry.status, entry.rev] as const,
+  () => {
+    if (entry.status !== 'ready' || !entry.document) return
+    const content = docOf(entry.document)
+    if (!editor.value) {
+      editor.value = createEditor(content)
+      return
+    }
+    if (entry.source !== sourceId) applyContent(editor.value, content)
+  },
+  { immediate: true },
+)
+
+const state = computed<string>(() => {
+  if (entry.status === 'loading') return 'Loading…'
+  if (entry.saving) return 'Saving…'
+  if (entry.dirty) return 'Unsaved changes'
+  return 'Saved'
+})
+
+onBeforeUnmount(() => {
+  editor.value?.destroy()
+  editor.value = null
+  void documents.release(nodeId)
+})
+</script>
+
+<template>
+  <section
+    class="luz-node-editor"
+    data-testid="luz-node-editor"
+    :data-node-id="nodeId"
+  >
+    <EditorToolbar
+      :editor="editor"
+      :state="state"
+    />
+
+    <div
+      v-if="entry.conflict"
+      class="luz-node-editor__conflict"
+      role="alert"
+      data-testid="luz-node-editor-conflict"
+    >
+      <span>This text was changed in another window.</span>
+      <button
+        type="button"
+        data-testid="luz-conflict-keep-mine"
+        @click="documents.keepMine(nodeId)"
+      >
+        Keep mine
+      </button>
+      <button
+        type="button"
+        data-testid="luz-conflict-load-theirs"
+        @click="documents.loadTheirs(nodeId)"
+      >
+        Load theirs
+      </button>
+    </div>
+
+    <div
+      v-if="entry.status === 'error'"
+      class="luz-node-editor__error"
+      role="alert"
+      data-testid="luz-node-editor-error"
+    >
+      <code>{{ entry.error?.code }}</code> {{ entry.error?.message }}
+    </div>
+    <p
+      v-else-if="entry.status === 'loading'"
+      class="luz-node-editor__loading"
+      data-testid="luz-node-editor-loading"
+    >
+      Loading…
+    </p>
+
+    <EditorContent
+      v-if="editor"
+      class="luz-node-editor__scroll"
+      :editor="editor"
+    />
+  </section>
+</template>
+
+<style scoped>
+.luz-node-editor {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+}
+
+.luz-node-editor__scroll {
+  flex: 1 1 auto;
+  overflow: auto;
+  padding: 24px max(24px, calc((100% - 720px) / 2));
+}
+
+.luz-node-editor__scroll :deep(.luz-node-editor__content) {
+  min-height: 100%;
+  outline: none;
+  font-size: 16px;
+  line-height: 1.6;
+}
+
+.luz-node-editor__scroll :deep(.luz-node-editor__content p) {
+  margin: 0 0 0.8em;
+}
+
+.luz-node-editor__scroll :deep(.luz-node-editor__content blockquote) {
+  margin: 0 0 0.8em;
+  padding-left: 1em;
+  border-left: 3px solid var(--luz-border);
+  color: var(--luz-fg-muted);
+}
+
+.luz-node-editor__scroll :deep(.luz-node-editor__content :is(ul, ol)) {
+  margin: 0 0 0.8em;
+  padding-left: 1.5em;
+}
+
+.luz-node-editor__conflict,
+.luz-node-editor__error {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 12px;
+  border-bottom: 1px solid var(--luz-border);
+  background: var(--luz-bg-subtle);
+  font-size: 13px;
+}
+
+.luz-node-editor__conflict button {
+  padding: 2px 8px;
+  border: 1px solid var(--luz-border);
+  border-radius: 4px;
+  background: var(--luz-bg);
+  color: var(--luz-fg);
+  cursor: pointer;
+}
+
+.luz-node-editor__loading {
+  padding: 24px;
+  color: var(--luz-fg-muted);
+}
+</style>

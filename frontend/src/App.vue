@@ -8,7 +8,11 @@ import StatusBar from './components/shell/StatusBar.vue'
 import LayoutRenderer from './components/layout/LayoutRenderer.vue'
 import WelcomeScreen from './components/welcome/WelcomeScreen.vue'
 import ProjectTree from './components/tree/ProjectTree.vue'
+import NodeEditorTab from './components/editor/NodeEditorTab.vue'
+import { registerTabKind } from './components/layout/tabRegistry'
 import { useWorkspaceStore } from './stores/workspace'
+
+registerTabKind('node-editor', NodeEditorTab)
 
 const workspace = useWorkspaceStore()
 
