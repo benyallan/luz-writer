@@ -3,13 +3,16 @@
 // preview the resolved node order. Edits stay in a local draft until Save, which sends the
 // whole list with ProjectBridge.SaveCompositions; Go validates and the manifest-updated event
 // refreshes the workspace store. The preview is informative; Go decides the real build order.
-import { computed, ref, watch } from 'vue'
+import { computed, ref, useId, watch } from 'vue'
 import { ProjectBridge, toBridgeError, type workspace as models } from '../../bridge'
 import type { BuildComposition, NodeItem } from '../../types/manifest'
 import { useWorkspaceStore } from '../../stores/workspace'
-import { MODES, STRATEGIES, newUlid, resolveOrder } from './resolveOrder'
+import { MODES, STRATEGIES, resolveOrder } from './resolveOrder'
+import { newUlid } from '../../utils/ulid'
 
 const workspace = useWorkspaceStore()
+/** Radio group names unique per editor instance (two editors must not share a group). */
+const radioName = useId()
 
 const MODE_LABELS: Record<string, string> = {
   merged: 'Merged — one document',
@@ -82,9 +85,23 @@ const problems = computed<Map<string, string>>(() => {
     if (c.name.trim() === '') out.set(c.id, 'Give the composition a name.')
     else if (c.selection.strategy === 'explicit' && c.selection.nodeIds.length === 0)
       out.set(c.id, 'Choose at least one node, or use the whole book.')
+    else if (c.selection.strategy === 'explicit' && missingIn(c).length > 0)
+      out.set(c.id, 'Some chosen nodes no longer exist: remove them before saving.')
   }
   return out
 })
+
+/** Explicit node ids of a composition that are not in the tree (Go rejects them). */
+function missingIn(c: BuildComposition): string[] {
+  const known = new Set(flatTree.value.map((n) => n.id))
+  return c.selection.nodeIds.filter((id) => !known.has(id))
+}
+
+function removeMissing(c: BuildComposition): void {
+  const missing = new Set(missingIn(c))
+  c.selection.nodeIds = c.selection.nodeIds.filter((id) => !missing.has(id))
+  touch()
+}
 
 /** Export profiles that use each composition (a used composition cannot be deleted). */
 const usedBy = computed<Map<string, string[]>>(() => {
@@ -175,9 +192,10 @@ async function save(): Promise<void> {
   try {
     // Plain JSON DTOs; the generated class type only adds a convertValues helper.
     await ProjectBridge.SaveCompositions(clone(draft.value) as unknown as models.BuildComposition[])
+    // Keep the saved draft on screen: the manifest-updated event (which may already have come)
+    // brings the same list, and resetting now could flash the old one until it arrives.
     dirty.value = false
-    // The manifest-updated event refreshes the store; resync now in case it already did.
-    resetDraft()
+    pendingDelete.value = null
   } catch (e) {
     workspace.lastError = toBridgeError(e)
   } finally {
@@ -272,7 +290,7 @@ function revert(): void {
           >
             <input
               type="radio"
-              name="mode"
+              :name="`${radioName}-mode`"
               :value="m"
               :checked="selected.mode === m"
               :data-testid="`luz-composition-mode-${m}`"
@@ -290,7 +308,7 @@ function revert(): void {
           >
             <input
               type="radio"
-              name="strategy"
+              :name="`${radioName}-strategy`"
               :value="s"
               :checked="selected.selection.strategy === s"
               :data-testid="`luz-composition-strategy-${s}`"
@@ -400,11 +418,18 @@ function revert(): void {
             class="luz-compositions__problem"
           >
             {{ resolution.missing.length }} chosen node(s) no longer exist.
+            <button
+              type="button"
+              data-testid="luz-composition-remove-missing"
+              @click="removeMissing(selected)"
+            >
+              Remove missing
+            </button>
           </p>
           <template v-if="resolution">
             <div
               v-for="(unit, ui) in resolution.units"
-              :key="unit.rootId ?? `merged-${ui}`"
+              :key="ui"
               class="luz-compositions__unit"
               data-testid="luz-composition-unit"
             >
