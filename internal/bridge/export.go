@@ -100,6 +100,7 @@ func registerExportErrors() {
 			{fsutil.ErrPathTraversal, ErrPathTraversal},
 			{exporter.ErrProfileNotFound, ErrValidationFailed},
 			{exporter.ErrUnsupportedFormat, ErrValidationFailed},
+			{exporter.ErrNothingToExport, ErrValidationFailed},
 			{exporter.ErrInvalidProfile, ErrValidationFailed},
 			{exporter.ErrUnknownToken, ErrValidationFailed},
 			{exporter.ErrMissingNodeSlugToken, ErrValidationFailed},

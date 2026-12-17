@@ -470,6 +470,7 @@ func TestExportFailedPayload_MarshalsBridgeErrorShape(t *testing.T) {
 	}{
 		{"unknown profile", []string{tMissing}, nil, ErrValidationFailed, "export profile not found"},
 		{"preflight blocked", []string{tProfA}, fmt.Errorf("%w: 1 error", exporter.ErrPreflightBlocked), ErrPreFlightFailed, "preflight blocked"},
+		{"nothing to export", []string{tProfA}, exporter.ErrNothingToExport, ErrValidationFailed, "nothing to export"},
 		{"engine missing", []string{tProfA}, fmt.Errorf("%w: lualatex", exporter.ErrEngineUnavailable), ErrEngineNotFound, "not available"},
 		{"untrusted custom tex", []string{tProfA}, &exporter.TexError{Kind: exporter.ErrTexUntrusted, Err: exporter.ErrTexUntrusted}, ErrPermissionDenied, ""},
 		{"tex failure", []string{tProfA}, &exporter.TexError{Pass: 2, Diagnostic: "Undefined control sequence",
@@ -546,6 +547,7 @@ func TestNewExportBridge_RegistersErrorsOnce(t *testing.T) {
 	}
 	asBridgeError(t, MapExportError(exporter.ErrPreflightBlocked), ErrPreFlightFailed)
 	asBridgeError(t, MapExportError(exporter.ErrProfileNotFound), ErrValidationFailed)
+	asBridgeError(t, MapExportError(exporter.ErrNothingToExport), ErrValidationFailed)
 }
 
 // ---- SaveExportProfiles ------------------------------------------------------------------

@@ -23,6 +23,10 @@ var (
 	ErrUnsupportedFormat = errors.New("exporter: no pipeline for target format")
 	// ErrBatchProject: the open project's manifest could not be read.
 	ErrBatchProject = errors.New("exporter: cannot read the open project")
+	// ErrNothingToExport: the pipeline finished without error but produced no file, because
+	// every unit of the profile's composition is empty (PF-RUN-000). It is reported so every
+	// started profile ends with exactly one terminal event (export:completed or export:failed).
+	ErrNothingToExport = errors.New("exporter: nothing to export: the composition has no content")
 )
 
 // PipelineRegistry holds one Pipeline per targetFormat. It is safe for concurrent use.
@@ -255,6 +259,9 @@ func (b *BatchExporter) runOne(ctx context.Context, batchID, projectID string, p
 
 	res = b.runPipeline(ctx, pl, p, progress)
 	res.ProfileID = p.ID
+	if res.Err == nil && len(res.Artifacts) == 0 {
+		res.Err = ErrNothingToExport
+	}
 
 	diags := res.Preflight.Diagnostics
 	if diags == nil {
@@ -328,6 +335,8 @@ func fallbackExportError(err error) *ExportError {
 		return &ExportError{Code: "ERR_VALIDATION_FAILED", Message: "export profile not found"}
 	case errors.Is(err, ErrUnsupportedFormat):
 		return &ExportError{Code: "ERR_VALIDATION_FAILED", Message: "no pipeline for the profile's target format"}
+	case errors.Is(err, ErrNothingToExport):
+		return &ExportError{Code: "ERR_VALIDATION_FAILED", Message: "nothing to export: the composition has no content"}
 	case errors.Is(err, ErrBatchProject):
 		return &ExportError{Code: "ERR_PROJECT_NOT_OPEN", Message: "no project is open"}
 	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
