@@ -1,0 +1,176 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
+import { createPinia, setActivePinia } from 'pinia'
+import { nextTick } from 'vue'
+import { setTransport, type Transport } from '../../../bridge'
+import { SAVE_DELAY_MS, useDocumentsStore, type DocJSON } from '../../../stores/documents'
+import type { WorkspaceTab } from '../../../layout/types'
+import { resolveTabKind } from '../../layout/tabRegistry'
+import NodeEditorTab from '../NodeEditorTab.vue'
+import App from '../../../App.vue'
+
+function para(text: string): DocJSON {
+  return { type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text }] }] }
+}
+
+class FakeTransport implements Transport {
+  calls: [string, unknown[]][] = []
+  text = 'Hello world'
+  private subs = new Map<string, Set<(p: unknown) => void>>()
+  private seq = 0
+  call<T>(method: string, args: unknown[]): Promise<T> {
+    this.calls.push([method, args])
+    if (method === 'DocumentBridge.LoadNodeDocument') {
+      return Promise.resolve({ schemaVersion: '1.0.0', nodeId: args[0], doc: para(this.text), annotations: [], pluginData: {} } as T)
+    }
+    if (method === 'ProjectBridge.GetActiveProject') return Promise.reject({ code: 'ERR_PROJECT_NOT_OPEN', message: 'x' })
+    return Promise.resolve(undefined as T)
+  }
+  on(topic: string, cb: (p: unknown) => void): () => void {
+    const set = this.subs.get(topic) ?? new Set()
+    this.subs.set(topic, set)
+    set.add(cb)
+    return () => set.delete(cb)
+  }
+  emit(topic: string, payload: unknown, originWindowId?: string): void {
+    const env = { topic, seq: ++this.seq, payload, ...(originWindowId ? { originWindowId } : {}) }
+    for (const cb of [...(this.subs.get(topic) ?? [])]) cb(env)
+  }
+  saves(): unknown[][] {
+    return this.calls.filter(([m]) => m === 'DocumentBridge.SaveNodeDocument').map(([, a]) => a)
+  }
+}
+
+const tab = (id: string): WorkspaceTab => ({ id, kind: 'node-editor', targetId: 'n1', title: 'Chapter', pinned: false })
+
+let t: FakeTransport
+const mounted: VueWrapper[] = []
+
+function mountTab(id: string, groupId = 'g1'): VueWrapper {
+  const w = mount(NodeEditorTab, { props: { tab: tab(id), groupId }, attachTo: document.body })
+  mounted.push(w)
+  return w
+}
+
+function text(w: VueWrapper): string {
+  return w.get('[data-testid="luz-node-editor-content"]').text()
+}
+
+beforeEach(() => {
+  t = new FakeTransport()
+  setTransport(t)
+  setActivePinia(createPinia())
+})
+
+afterEach(() => {
+  for (const w of mounted.splice(0)) w.unmount()
+  vi.useRealTimers()
+  setTransport(null)
+})
+
+describe('NodeEditorTab', () => {
+  it('loads the node document into TipTap', async () => {
+    const w = mountTab('t1')
+    expect(w.find('[data-testid="luz-node-editor-loading"]').exists()).toBe(true)
+    await flushPromises()
+    expect(text(w)).toBe('Hello world')
+    expect(w.get('[data-testid="luz-editor-state"]').text()).toBe('Saved')
+  })
+
+  it('typing marks the doc dirty and saves after 400 ms', async () => {
+    const w = mountTab('t1')
+    await flushPromises()
+    vi.useFakeTimers()
+    const store = useDocumentsStore()
+    // Simulate an edit through the editor API (jsdom has no real input pipeline).
+    const vm = w.findComponent(NodeEditorTab).vm as unknown as { $: unknown }
+    expect(vm).toBeTruthy()
+    const editorEl = w.get('.ProseMirror').element as HTMLElement & { editor?: { commands: { insertContent(s: string): boolean } } }
+    editorEl.editor!.commands.insertContent('!')
+    await nextTick()
+    expect(store.get('n1')?.dirty).toBe(true)
+    expect(w.get('[data-testid="luz-editor-state"]').text()).toBe('Unsaved changes')
+    vi.advanceTimersByTime(SAVE_DELAY_MS)
+    await flushPromises()
+    expect(t.saves()).toHaveLength(1)
+    expect(t.saves()[0]![1]).toBe('main')
+  })
+
+  it('two panes on one node share the entry and mirror each other\'s edits', async () => {
+    const a = mountTab('t1', 'g1')
+    const b = mountTab('t2', 'g2')
+    await flushPromises()
+    expect(t.calls.filter(([m]) => m === 'DocumentBridge.LoadNodeDocument')).toHaveLength(1)
+    const elA = a.get('.ProseMirror').element as HTMLElement & { editor?: { commands: { insertContent(s: string): boolean } } }
+    elA.editor!.commands.insertContent('Big ')
+    await nextTick()
+    expect(text(b)).toBe(text(a))
+    expect(text(b)).toContain('Big')
+
+    a.unmount()
+    mounted.splice(mounted.indexOf(a), 1)
+    await flushPromises()
+    expect(t.saves()).toHaveLength(0) // pane b still has it open
+    b.unmount()
+    mounted.splice(mounted.indexOf(b), 1)
+    await flushPromises()
+    expect(t.saves()).toHaveLength(1) // last pane closed: saved
+  })
+
+  it('a remote update replaces a clean doc; a dirty one shows the conflict banner', async () => {
+    const w = mountTab('t1')
+    await flushPromises()
+    t.text = 'Remote text'
+    t.emit('document:updated', { nodeId: 'n1', originWindowId: 'w2', revision: 2 }, 'w2')
+    await flushPromises()
+    expect(text(w)).toBe('Remote text')
+    expect(w.find('[data-testid="luz-node-editor-conflict"]').exists()).toBe(false)
+
+    vi.useFakeTimers()
+    const el = w.get('.ProseMirror').element as HTMLElement & { editor?: { commands: { insertContent(s: string): boolean } } }
+    el.editor!.commands.insertContent('local ')
+    await nextTick()
+    t.text = 'Third version'
+    t.emit('document:updated', { nodeId: 'n1', originWindowId: 'w2', revision: 3 }, 'w2')
+    await nextTick()
+    expect(w.find('[data-testid="luz-node-editor-conflict"]').exists()).toBe(true)
+    expect(text(w)).toContain('local')
+    vi.useRealTimers()
+
+    await w.get('[data-testid="luz-conflict-load-theirs"]').trigger('click')
+    await flushPromises()
+    expect(text(w)).toBe('Third version')
+    expect(w.find('[data-testid="luz-node-editor-conflict"]').exists()).toBe(false)
+  })
+
+  it('ignores its own echo', async () => {
+    const w = mountTab('t1')
+    await flushPromises()
+    t.text = 'Should not load'
+    t.emit('document:updated', { nodeId: 'n1', originWindowId: 'main', revision: 2 }, 'main')
+    await flushPromises()
+    expect(text(w)).toBe('Hello world')
+  })
+
+  it('toolbar toggles bold on the selection', async () => {
+    const w = mountTab('t1')
+    await flushPromises()
+    const el = w.get('.ProseMirror').element as HTMLElement & {
+      editor?: { commands: { selectAll(): boolean }; isActive(n: string): boolean }
+    }
+    el.editor!.commands.selectAll()
+    await w.get('[data-testid="luz-toolbar-bold"]').trigger('click')
+    expect(el.editor!.isActive('bold')).toBe(true)
+    expect(w.get('[data-testid="luz-toolbar-bold"]').attributes('aria-pressed')).toBe('true')
+  })
+})
+
+describe('App', () => {
+  it('registers the node-editor tab kind', () => {
+    const pinia = createPinia()
+    setActivePinia(pinia)
+    const w = mount(App, { global: { plugins: [pinia] } })
+    mounted.push(w)
+    expect(resolveTabKind('node-editor')).not.toBeNull()
+  })
+})

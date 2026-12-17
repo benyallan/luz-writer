@@ -1,0 +1,235 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { createPinia, setActivePinia } from 'pinia'
+import { setTransport, type Transport } from '../../bridge'
+import { SAVE_DELAY_MS, docOf, useDocumentsStore, type DocJSON } from '../documents'
+import { useWorkspaceStore } from '../workspace'
+
+function para(text: string): DocJSON {
+  return { type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text }] }] }
+}
+
+function nodeDoc(nodeId: string, text: string) {
+  return { schemaVersion: '1.0.0', nodeId, doc: para(text), annotations: [], pluginData: {} }
+}
+
+type Handler = (args: unknown[]) => unknown
+
+class FakeTransport implements Transport {
+  calls: [string, unknown[]][] = []
+  handlers: Record<string, Handler> = {}
+  private subs = new Map<string, Set<(p: unknown) => void>>()
+  private seq = 0
+  call<T>(method: string, args: unknown[]): Promise<T> {
+    this.calls.push([method, args])
+    const h = this.handlers[method]
+    if (!h) return Promise.resolve(undefined as T)
+    try {
+      return Promise.resolve(h(args) as T)
+    } catch (e) {
+      return Promise.reject(e)
+    }
+  }
+  on(topic: string, cb: (p: unknown) => void): () => void {
+    const set = this.subs.get(topic) ?? new Set()
+    this.subs.set(topic, set)
+    set.add(cb)
+    return () => set.delete(cb)
+  }
+  emit(topic: string, payload: unknown, originWindowId?: string): void {
+    const env = { topic, seq: ++this.seq, payload, ...(originWindowId ? { originWindowId } : {}) }
+    for (const cb of [...(this.subs.get(topic) ?? [])]) cb(env)
+  }
+  saves(): unknown[][] {
+    return this.calls.filter(([m]) => m === 'DocumentBridge.SaveNodeDocument').map(([, a]) => a)
+  }
+  loads(): number {
+    return this.calls.filter(([m]) => m === 'DocumentBridge.LoadNodeDocument').length
+  }
+}
+
+let t: FakeTransport
+
+async function settle(): Promise<void> {
+  for (let i = 0; i < 5; i++) await Promise.resolve()
+}
+
+async function ready(store: ReturnType<typeof useDocumentsStore>, nodeId = 'n1') {
+  const entry = store.acquire(nodeId)
+  await vi.waitFor(() => expect(entry.status).toBe('ready'))
+  return entry
+}
+
+beforeEach(() => {
+  t = new FakeTransport()
+  t.handlers['DocumentBridge.LoadNodeDocument'] = ([id]) => nodeDoc(String(id), `remote ${t.loads()}`)
+  setTransport(t)
+  setActivePinia(createPinia())
+})
+
+afterEach(() => {
+  vi.useRealTimers()
+  setTransport(null)
+})
+
+describe('useDocumentsStore: load and share', () => {
+  it('loads on first acquire and shares one entry between panes', async () => {
+    const s = useDocumentsStore()
+    const a = s.acquire('n1')
+    const b = s.acquire('n1')
+    expect(a).toBe(b)
+    expect(a.status).toBe('loading')
+    await vi.waitFor(() => expect(a.status).toBe('ready'))
+    expect(t.loads()).toBe(1)
+    expect(docOf(a.document!)).toEqual(para('remote 1'))
+  })
+
+  it('marks a failed load as error and surfaces the code', async () => {
+    t.handlers['DocumentBridge.LoadNodeDocument'] = () => {
+      throw { code: 'ERR_VALIDATION_FAILED', message: 'unknown node' }
+    }
+    const s = useDocumentsStore()
+    const e = s.acquire('gone')
+    await vi.waitFor(() => expect(e.status).toBe('error'))
+    expect(e.error?.code).toBe('ERR_VALIDATION_FAILED')
+    expect(useWorkspaceStore().lastError?.code).toBe('ERR_VALIDATION_FAILED')
+  })
+})
+
+describe('useDocumentsStore: debounced save', () => {
+  it('saves once per 400 ms burst with (doc, windowId)', async () => {
+    const s = useDocumentsStore()
+    const e = await ready(s)
+    vi.useFakeTimers()
+    s.update('n1', para('a'), 'pane-1')
+    vi.advanceTimersByTime(SAVE_DELAY_MS - 1)
+    s.update('n1', para('ab'), 'pane-1')
+    vi.advanceTimersByTime(SAVE_DELAY_MS - 1)
+    s.update('n1', para('abc'), 'pane-1')
+    expect(t.saves()).toEqual([])
+    expect(e.dirty).toBe(true)
+    vi.advanceTimersByTime(SAVE_DELAY_MS)
+    await settle()
+    expect(t.saves()).toHaveLength(1)
+    const [doc, origin] = t.saves()[0]!
+    expect(origin).toBe('main')
+    expect((doc as { doc: DocJSON; nodeId: string }).doc).toEqual(para('abc'))
+    expect((doc as { nodeId: string }).nodeId).toBe('n1')
+    expect(e.dirty).toBe(false)
+
+    s.update('n1', para('second burst'), 'pane-1')
+    vi.advanceTimersByTime(SAVE_DELAY_MS)
+    await settle()
+    expect(t.saves()).toHaveLength(2)
+  })
+
+  it('saves pending edits when the last pane releases (tab close) and drops the entry', async () => {
+    const s = useDocumentsStore()
+    await ready(s)
+    s.acquire('n1')
+    vi.useFakeTimers()
+    s.update('n1', para('typed'), 'pane-1')
+    await s.release('n1')
+    expect(t.saves()).toHaveLength(0) // another pane still uses it
+    await s.release('n1')
+    expect(t.saves()).toHaveLength(1)
+    expect(s.get('n1')).toBeUndefined()
+    vi.advanceTimersByTime(SAVE_DELAY_MS * 2)
+    await settle()
+    expect(t.saves()).toHaveLength(1)
+  })
+
+  it('never overlaps saves; edits during a save are saved right after it', async () => {
+    const s = useDocumentsStore()
+    const e = await ready(s)
+    let release: () => void = () => {}
+    t.handlers['DocumentBridge.SaveNodeDocument'] = () => new Promise<void>((r) => (release = r))
+    s.update('n1', para('one'), 'p')
+    const first = s.flush('n1')
+    await settle()
+    expect(e.saving).toBe(true)
+    s.update('n1', para('two'), 'p')
+    const second = s.flush('n1')
+    await settle()
+    expect(t.saves()).toHaveLength(1)
+    release()
+    await settle()
+    expect(t.saves()).toHaveLength(2)
+    release()
+    await first
+    await second
+    expect(t.saves()).toHaveLength(2)
+    expect((t.saves()[1]![0] as { doc: DocJSON }).doc).toEqual(para('two'))
+    expect(e.dirty).toBe(false)
+  })
+
+  it('keeps the entry dirty and surfaces the error when a save fails', async () => {
+    t.handlers['DocumentBridge.SaveNodeDocument'] = () => {
+      throw { code: 'ERR_VALIDATION_FAILED', message: 'bad block' }
+    }
+    const s = useDocumentsStore()
+    const e = await ready(s)
+    s.update('n1', para('x'), 'p')
+    await s.flush('n1')
+    expect(e.dirty).toBe(true)
+    expect(e.error?.code).toBe('ERR_VALIDATION_FAILED')
+    expect(useWorkspaceStore().lastError?.code).toBe('ERR_VALIDATION_FAILED')
+  })
+})
+
+describe('useDocumentsStore: document:updated', () => {
+  it('ignores this window\'s own echo', async () => {
+    const s = useDocumentsStore()
+    const e = await ready(s)
+    t.emit('document:updated', { nodeId: 'n1', originWindowId: 'main', revision: 2 }, 'main')
+    t.emit('document:updated', { nodeId: 'n1', originWindowId: 'main', revision: 3 })
+    await settle()
+    expect(t.loads()).toBe(1)
+    expect(e.conflict).toBe(false)
+  })
+
+  it('replaces a clean document with the remote one', async () => {
+    const s = useDocumentsStore()
+    const e = await ready(s)
+    const rev = e.rev
+    t.emit('document:updated', { nodeId: 'n1', originWindowId: 'w2', revision: 2 }, 'w2')
+    await vi.waitFor(() => expect(t.loads()).toBe(2))
+    await vi.waitFor(() => expect(docOf(e.document!)).toEqual(para('remote 2')))
+    expect(e.rev).toBeGreaterThan(rev)
+    expect(e.source).toBe('')
+  })
+
+  it('ignores updates for nodes nobody has open', async () => {
+    useDocumentsStore()
+    t.emit('document:updated', { nodeId: 'other', originWindowId: 'w2', revision: 1 }, 'w2')
+    await settle()
+    expect(t.loads()).toBe(0)
+  })
+
+  it('marks a dirty document as in conflict, stops autosave, and resolves either way', async () => {
+    const s = useDocumentsStore()
+    const e = await ready(s)
+    vi.useFakeTimers()
+    s.update('n1', para('mine'), 'p')
+    t.emit('document:updated', { nodeId: 'n1', originWindowId: 'w2', revision: 2 }, 'w2')
+    expect(e.conflict).toBe(true)
+    s.update('n1', para('mine 2'), 'p')
+    vi.advanceTimersByTime(SAVE_DELAY_MS * 3)
+    await settle()
+    expect(t.saves()).toEqual([])
+    expect(t.loads()).toBe(1)
+
+    await s.keepMine('n1')
+    expect(e.conflict).toBe(false)
+    expect(t.saves()).toHaveLength(1)
+    expect((t.saves()[0]![0] as { doc: DocJSON }).doc).toEqual(para('mine 2'))
+
+    s.update('n1', para('mine 3'), 'p')
+    t.emit('document:updated', { nodeId: 'n1', originWindowId: 'w2', revision: 3 }, 'w2')
+    expect(e.conflict).toBe(true)
+    vi.useRealTimers()
+    await s.loadTheirs('n1')
+    expect(e.conflict).toBe(false)
+    expect(e.dirty).toBe(false)
+    expect(docOf(e.document!)).toEqual(para('remote 2'))
+  })
+})
