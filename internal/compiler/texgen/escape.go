@@ -24,15 +24,40 @@ import (
 //     are AST nodes, not text;
 //   - NUL, every other C0 control and DEL are removed.
 //
+// Author text prints exactly as typed (D-18), so in the same pass EscapeTeX
+// also neutralises TeX input ligatures and babel shorthands:
+//
+//	" -> \textquotedbl{}   ' -> \textquotesingle{}   ` -> \textasciigrave{}
+//
+// and breaks the ligature pairs --, <<, >>, ,, !` and ?` by writing \kern0pt
+// between the two characters ("---" becomes "-\kern0pt-\kern0pt-"). A zero
+// kern separates the glyph nodes, so it also stops the OpenType ligatures of
+// lualatex with fontspec, where an empty group {} does not (D-18, amended). It
+// adds no line-break point: a kern is a breakpoint only when glue follows it.
+// A pair is broken also when a removed control character stood between its
+// two halves, since removing it would otherwise join them. Typographic Unicode
+// quotes and dashes (“ ” ‘ ’ – —) are not ligatures and pass through untouched.
+//
 // All other Unicode text passes through untouched (lualatex and xelatex read
 // UTF-8 natively; pdflatex gets inputenc). Invalid UTF-8 bytes are replaced
 // by U+FFFD so the generated file is always valid UTF-8.
 func EscapeTeX(s string) string {
 	var b strings.Builder
 	b.Grow(len(s) + len(s)/8)
+	// prev is the last input rune written to b (as itself or escaped); a
+	// stripped control character does not change it.
+	var prev rune
 	for i := 0; i < len(s); {
 		r, size := utf8.DecodeRuneInString(s[i:])
 		i += size
+		if r >= 0x20 && r != 0x7f && breaksLigature(prev, r) {
+			b.WriteString(ligatureBreak)
+		}
+		if r == '\r' || r == '\n' || r == '\t' || r == '\v' || r == '\f' {
+			prev = ' '
+		} else if r >= 0x20 && r != 0x7f {
+			prev = r
+		}
 		switch r {
 		case '\\':
 			b.WriteString(`\textbackslash{}`)
@@ -54,6 +79,12 @@ func EscapeTeX(s string) string {
 			b.WriteString(`\%`)
 		case '~':
 			b.WriteString(`\textasciitilde{}`)
+		case '"':
+			b.WriteString(`\textquotedbl{}`)
+		case '\'':
+			b.WriteString(`\textquotesingle{}`)
+		case '`':
+			b.WriteString(`\textasciigrave{}`)
 		case '\r':
 			// CRLF is one line break, not two.
 			if i < len(s) && s[i] == '\n' {
@@ -71,6 +102,23 @@ func EscapeTeX(s string) string {
 		}
 	}
 	return b.String()
+}
+
+// ligatureBreak is written between the two characters of a TeX ligature pair
+// (D-18). The character after it is never a digit, a letter or a space, so it
+// cannot extend the dimension "0pt".
+const ligatureBreak = `\kern0pt`
+
+// breaksLigature reports whether a TeX input ligature forms when rune r
+// follows rune prev, so EscapeTeX must separate them with ligatureBreak.
+func breaksLigature(prev, r rune) bool {
+	switch r {
+	case '-', '<', '>', ',':
+		return prev == r
+	case '`':
+		return prev == '!' || prev == '?'
+	}
+	return false
 }
 
 // EscapeURL prepares a URL for the first argument of hyperref's \href so

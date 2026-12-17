@@ -16,6 +16,10 @@ var texEscapes = []struct{ seq, lit string }{
 	{`\textbackslash{}`, `\`},
 	{`\textasciicircum{}`, `^`},
 	{`\textasciitilde{}`, `~`},
+	{`\textquotedbl{}`, `"`},
+	{`\textquotesingle{}`, `'`},
+	{`\textasciigrave{}`, "`"},
+	{`\kern0pt`, ""}, // D-18 ligature break: no text
 	{`\{`, `{`},
 	{`\}`, `}`},
 	{`\$`, `$`},
@@ -25,9 +29,14 @@ var texEscapes = []struct{ seq, lit string }{
 	{`\%`, `%`},
 }
 
+// ligaturePairs are the TeX input ligatures that must never appear in
+// EscapeTeX output (D-18).
+var ligaturePairs = []string{"--", "<<", ">>", ",,", "!`", "?`"}
+
 // decodeTeX walks EscapeTeX output. It fails if a backslash starts anything
-// other than a known escape sequence, or if any reserved character, brace or
-// control character appears unescaped. On success it returns the literal text
+// other than a known escape sequence (\kern0pt, the ligature break, stands
+// for no text), or if any reserved character, ASCII quote, brace or control
+// character appears unescaped. On success it returns the literal text
 // the output stands for.
 func decodeTeX(out string) (string, error) {
 	var lit strings.Builder
@@ -49,7 +58,7 @@ func decodeTeX(out string) (string, error) {
 			continue
 		}
 		switch {
-		case strings.IndexByte(`{}$&#^_%~`, c) >= 0:
+		case strings.IndexByte("{}$&#^_%~\"'`", c) >= 0:
 			return "", fmt.Errorf("unescaped reserved character %q at byte %d", c, i)
 		case c < 0x20 || c == 0x7f:
 			return "", fmt.Errorf("control byte %#x at byte %d", c, i)
@@ -64,8 +73,15 @@ func checkTeXSafe(out string) error {
 	if !utf8.ValidString(out) {
 		return errors.New("output is not valid UTF-8")
 	}
-	_, err := decodeTeX(out)
-	return err
+	if _, err := decodeTeX(out); err != nil {
+		return err
+	}
+	for _, p := range ligaturePairs {
+		if strings.Contains(out, p) {
+			return fmt.Errorf("ligature %q survives in output", p)
+		}
+	}
+	return nil
 }
 
 // normaliseText is an independent reference for the text EscapeTeX must
@@ -87,14 +103,16 @@ func normaliseText(s string) string {
 }
 
 // FuzzEscapeTeX asserts that no input can produce an unescaped command start,
-// comment character, raw brace (so braces can never be unbalanced) or other
-// reserved character, and that escaping happens exactly once: decoding the
-// escape sequences gives back the normalised input.
+// comment character, raw brace (so braces can never be unbalanced), other
+// reserved character, ASCII quote or TeX ligature pair, and that escaping
+// happens exactly once: decoding the escape sequences gives back the
+// normalised input.
 func FuzzEscapeTeX(f *testing.F) {
 	for _, s := range []string{
 		"", "plain text", `\{}$&#^_%~`, `\input{/etc/passwd}`, `\immediate\write18{rm -rf /}`,
 		`}\end{document}`, `^^5c^^7b`, `\textbackslash{}`, `\\\\`, "a\r\nb\rc\nd", "a\x00\x01\x7f",
 		"ação 日本語 🙂", "\xff\xfe\xc3", "%\n%", `$$\def\x{}$$`, strings.Repeat("{", 64),
+		`1--2---3`, `<<a>>`, `,,`, "!`?`", `"-"="~`, "``q''", "-\x00-", "{}", "-{}-", "– — “ ”",
 	} {
 		f.Add(s)
 	}
@@ -106,6 +124,11 @@ func FuzzEscapeTeX(f *testing.F) {
 		lit, err := decodeTeX(out)
 		if err != nil {
 			t.Fatalf("EscapeTeX(%q) = %q: %v", in, out, err)
+		}
+		for _, p := range ligaturePairs {
+			if strings.Contains(out, p) {
+				t.Fatalf("EscapeTeX(%q) = %q: ligature %q survives", in, out, p)
+			}
 		}
 		if want := normaliseText(in); lit != want {
 			t.Fatalf("EscapeTeX(%q) = %q decodes to %q, want %q (escaped more or less than once)", in, out, lit, want)
