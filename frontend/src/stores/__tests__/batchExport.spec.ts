@@ -180,13 +180,35 @@ describe('state machine driven by export:* events', () => {
     const s = useBatchExportStore()
     const p = s.run()
     t.emit('export:failed', { buildId: BUILD, profileId: A, error: { code: 'ERR_INTERNAL', message: 'x' } })
-    expect(s.buildId).toBe(BUILD)
-    expect(run(A).status).toBe('failed')
+    // Held until RunBatchExport says which build this is, then applied.
+    expect(s.buildId).toBeNull()
+    expect(run(A).status).toBe('queued')
     resolve(BUILD)
     await p
+    expect(s.buildId).toBe(BUILD)
+    expect(run(A).status).toBe('failed')
     t.emit('export:completed', { buildId: 'OTHER', profileId: B, outputPath: '/b.pdf', pageCount: 1, durationMs: 1 })
     expect(run(B).status).toBe('queued')
     expect(s.status).toBe('running')
+  })
+
+  it('an unknown build sending events first never claims the batch (LW-213)', async () => {
+    let resolve!: (id: string) => void
+    t.runResult = new Promise((r) => { resolve = r })
+    const s = useBatchExportStore()
+    const p = s.run()
+    // e.g. a batch started before a webview reload: this store never saw its id.
+    t.emit('export:failed', { buildId: '01JF0RE1GN0000000000000000', profileId: A, error: { code: 'ERR_INTERNAL', message: 'foreign' } })
+    t.emit('export:started', { buildId: BUILD, profileId: A })
+    resolve(BUILD)
+    await p
+    expect(s.buildId).toBe(BUILD)
+    expect(run(A).status).toBe('running')
+    expect(run(A).error).toBeNull()
+    t.emit('export:completed', { buildId: BUILD, profileId: A, outputPath: '/a.pdf', pageCount: 1, durationMs: 1 })
+    t.emit('export:completed', { buildId: BUILD, profileId: B, outputPath: '/b.pdf', pageCount: 1, durationMs: 1 })
+    vi.advanceTimersByTime(SETTLE_QUIET_MS)
+    expect(s.status).toBe('completed')
   })
 
   it('Cancel calls CancelActiveBatchExport and ends cancelled', async () => {
@@ -244,6 +266,28 @@ describe('state machine driven by export:* events', () => {
     await s.run()
     expect(s.status).toBe('failed')
     expect(s.startError?.code).toBe('ERR_PROJECT_NOT_OPEN')
+  })
+})
+
+describe('project switch (LW-213)', () => {
+  it('a running batch refuses the switch; after a switch the store is back to idle', async () => {
+    const s = useBatchExportStore()
+    const ws = useWorkspaceStore()
+    await s.check()
+    await s.run()
+    await ws.closeProject()
+    expect(t.calls.map(([m]) => m)).not.toContain('ProjectBridge.CloseProject')
+    expect(ws.lastError?.message).toContain('An export is running')
+
+    t.emit('export:completed', { buildId: BUILD, profileId: A, outputPath: '/a.pdf', pageCount: 1, durationMs: 1 })
+    t.emit('export:completed', { buildId: BUILD, profileId: B, outputPath: '/b.pdf', pageCount: 1, durationMs: 1 })
+    await new Promise((r) => setTimeout(r, SETTLE_QUIET_MS + 20))
+    expect(s.status).toBe('completed')
+    await ws.closeProject()
+    expect(t.calls.map(([m]) => m)).toContain('ProjectBridge.CloseProject')
+    expect(s.status).toBe('idle')
+    expect(s.runs).toEqual([])
+    expect(s.diagnostics).toEqual({})
   })
 })
 

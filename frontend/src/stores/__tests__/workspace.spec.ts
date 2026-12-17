@@ -121,7 +121,7 @@ describe('useWorkspaceStore: project lifecycle', () => {
     expect(s2.lastError).toBeNull()
   })
 
-    it('createProject sends the trimmed name (no path) and opens the result', async () => {
+  it('createProject sends the trimmed name (no path) and opens the result', async () => {
     t.handlers['ProjectBridge.CreateProjectInteractive'] = ([title]) => manifest('p1', String(title))
     const s = useWorkspaceStore()
     await s.createProject('  Meu Livro ')

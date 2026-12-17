@@ -6,6 +6,10 @@
 //   error (the app shows it as a toast) and the action resolves to its "failed" value.
 // - Tree actions do not patch the manifest themselves: Go publishes the new manifest on
 //   project:manifest-updated, which every window, this one included, applies.
+// - Project switch (LW-213): stores holding per-project state register hooks. Before
+//   create/open/close, `onBeforeProjectSwitch` hooks run while the old project is still open in
+//   Go (they save pending edits, or veto the switch by returning a reason). After the active
+//   project changes by any path (actions or events), `onProjectChange` hooks drop that state.
 import { defineStore } from 'pinia'
 import { computed, ref, shallowRef } from 'vue'
 import { ProjectBridge, isBridgeError, toBridgeError, useLuzEvent, type BridgeError } from '../bridge'
@@ -27,6 +31,33 @@ export const useWorkspaceStore = defineStore('workspace', () => {
   const lastError = ref<BridgeError | null>(null)
 
   const layout = useLayoutStore()
+  /** Returns a reason to refuse the switch, or null; may save pending work first. */
+  type SwitchGuard = () => Promise<string | null> | string | null
+  const switchGuards = new Set<SwitchGuard>()
+  const changeHooks = new Set<() => void>()
+
+  function onBeforeProjectSwitch(guard: SwitchGuard): () => void {
+    switchGuards.add(guard)
+    return () => switchGuards.delete(guard)
+  }
+
+  function onProjectChange(hook: () => void): () => void {
+    changeHooks.add(hook)
+    return () => changeHooks.delete(hook)
+  }
+
+  /** Runs the guards; false (with lastError set) when one refuses the switch. */
+  async function mayLeaveProject(): Promise<boolean> {
+    if (manifest.value === null) return true
+    for (const guard of [...switchGuards]) {
+      const reason = await guard()
+      if (reason !== null) {
+        lastError.value = { code: 'ERR_VALIDATION_FAILED', message: reason }
+        return false
+      }
+    }
+    return true
+  }
   /** Bumped by every setManifest, so init() can tell that a newer manifest arrived (LW-201). */
   let manifestVersion = 0
 
@@ -40,6 +71,7 @@ export const useWorkspaceStore = defineStore('workspace', () => {
     manifestVersion += 1
     manifest.value = next
     if ((next?.projectId ?? null) !== previousId) {
+      for (const hook of [...changeHooks]) hook()
       layout.setRoot({ type: 'tabGroup', id: DEFAULT_GROUP_ID, tabs: [], activeTabId: null, syncGroupId: null })
     }
   }
@@ -85,6 +117,7 @@ export const useWorkspaceStore = defineStore('workspace', () => {
   /** Asks Go for a folder and creates the project there. Cancelling the dialog changes nothing. */
   function createProject(name: string, defaultLang = ''): Promise<void> {
     return exclusive(async () => {
+      if (!(await mayLeaveProject())) return
       const m = await ProjectBridge.CreateProjectInteractive(name.trim(), defaultLang)
       if (m) setManifest(m)
     })
@@ -93,6 +126,7 @@ export const useWorkspaceStore = defineStore('workspace', () => {
   /** Asks Go for a project folder and opens it. Cancelling the dialog changes nothing. */
   function openProject(): Promise<void> {
     return exclusive(async () => {
+      if (!(await mayLeaveProject())) return
       const m = await ProjectBridge.OpenProjectInteractive()
       if (m) setManifest(m)
     })
@@ -100,6 +134,7 @@ export const useWorkspaceStore = defineStore('workspace', () => {
 
   function closeProject(): Promise<void> {
     return exclusive(async () => {
+      if (!(await mayLeaveProject())) return
       await ProjectBridge.CloseProject()
       setManifest(null)
     })
@@ -161,5 +196,7 @@ export const useWorkspaceStore = defineStore('workspace', () => {
     deleteNode,
     updateNodeMetadata,
     dismissError,
+    onBeforeProjectSwitch,
+    onProjectChange,
   }
 })

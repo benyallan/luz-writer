@@ -3,6 +3,8 @@
 // ExportBridge.SaveExportProfiles. Go validates (ExportProfile rules, slug uniqueness D-12,
 // outputPattern tokens); a failure keeps the draft and surfaces the error. The draft follows
 // project:manifest-updated (through the workspace store) while it has no unsaved edits.
+// Unsaved edits veto a project switch (they would be saved into the other project); after a
+// switch the draft is the new project's list (LW-213).
 import { defineStore } from 'pinia'
 import { computed, ref, watch } from 'vue'
 import { ExportBridge, toBridgeError, type BridgeError, type workspace as models } from '../bridge'
@@ -165,6 +167,10 @@ export const useExportProfilesStore = defineStore('exportProfiles', () => {
   watch(saved, () => {
     if (!dirty.value) revert()
   }, { immediate: true })
+
+  workspace.onBeforeProjectSwitch(() =>
+    dirty.value ? 'Unsaved export profile changes: save or revert them before switching project.' : null)
+  workspace.onProjectChange(revert)
 
   const problems = computed(() => new Map(draft.value.map((p) => [p.id, profileProblems(p, draft.value, compositionModes.value)])))
   const invalidCount = computed(() => [...problems.value.values()].filter((p) => Object.keys(p).length > 0).length)

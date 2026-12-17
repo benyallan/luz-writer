@@ -14,11 +14,17 @@
 //   "Keep mine" saves again over the remote write; edits typed while a reload runs raise a
 //   conflict instead of being replaced; closing the last pane of an entry in conflict keeps
 //   the entry (and its local edits), so reopening the node shows the conflict again.
+// - No autosave while a reload runs (LW-213): an edit typed then is either a conflict (the reload
+//   saw it) or saved once the reload fails.
+// - Project switch (LW-213): before it, pending edits are saved while the old project is still
+//   open, and unresolved conflicts with local edits veto the switch; after it, every entry is
+//   dropped without saving.
 // - Every content change bumps `rev` and records its `source`, so each editor applies changes
 //   that came from elsewhere (another pane, a reload) and ignores its own.
 import { defineStore } from 'pinia'
 import { reactive } from 'vue'
 import { DocumentBridge, toBridgeError, useLuzEvent, windowId, type ast, type BridgeError } from '../bridge'
+import type { NodeItem } from '../types/manifest'
 import { useWorkspaceStore } from './workspace'
 
 /** Debounce between the last edit of a burst and its save. */
@@ -59,6 +65,8 @@ interface Internal {
   inflight: Promise<void> | null
   /** Bumped by every load, so a late load result never overwrites a newer one. */
   loadSeq: number
+  /** A load of a ready entry (remote reload) is running: autosave waits for it. */
+  reloading: boolean
 }
 
 interface DocumentUpdatedPayload {
@@ -97,7 +105,7 @@ export const useDocumentsStore = defineStore('documents', () => {
   function internal(nodeId: string): Internal {
     let i = internals.get(nodeId)
     if (!i) {
-      i = { refs: 0, timer: null, edits: 0, inflight: null, loadSeq: 0 }
+      i = { refs: 0, timer: null, edits: 0, inflight: null, loadSeq: 0, reloading: false }
       internals.set(nodeId, i)
     }
     return i
@@ -123,9 +131,11 @@ export const useDocumentsStore = defineStore('documents', () => {
     const i = internal(nodeId)
     const seq = ++i.loadSeq
     const edits = i.edits
+    i.reloading = entry.status === 'ready'
     try {
       const document = await DocumentBridge.LoadNodeDocument(nodeId)
       if (i.loadSeq !== seq || entries.get(nodeId) !== entry) return
+      i.reloading = false
       if (i.edits !== edits) {
         // Edits were typed while this reload ran: replacing would lose them.
         entry.conflict = true
@@ -141,8 +151,11 @@ export const useDocumentsStore = defineStore('documents', () => {
       entry.source = ''
     } catch (e) {
       if (i.loadSeq !== seq || entries.get(nodeId) !== entry) return
+      i.reloading = false
       if (entry.status === 'loading') entry.status = 'error'
       report(entry, e)
+      // The reload failed: edits typed meanwhile were held back, save them now.
+      if (i.edits !== edits && entry.dirty && !entry.conflict) schedule(nodeId, i)
     }
   }
 
@@ -199,7 +212,11 @@ export const useDocumentsStore = defineStore('documents', () => {
     entry.rev += 1
     entry.source = sourceId
     i.edits += 1
-    if (entry.conflict) return
+    if (entry.conflict || i.reloading) return
+    schedule(nodeId, i)
+  }
+
+  function schedule(nodeId: string, i: Internal): void {
     cancelTimer(nodeId)
     i.timer = setTimeout(() => {
       i.timer = null
@@ -275,6 +292,40 @@ export const useDocumentsStore = defineStore('documents', () => {
 
   function get(nodeId: string): DocumentEntry | undefined {
     return entries.get(nodeId)
+  }
+
+  const workspace = useWorkspaceStore()
+
+  // Before a project switch: save what can be saved while the old project is still open; local
+  // edits in conflict cannot be saved nor dropped silently, so they veto the switch.
+  workspace.onBeforeProjectSwitch(async () => {
+    await flushAll()
+    const blocked = [...entries.values()].filter((e) => e.conflict && e.dirty)
+    if (blocked.length === 0) return null
+    const titles = blocked.map((e) => `“${nodeTitle(e.nodeId)}”`).join(', ')
+    return `Unresolved conflicting edits in ${titles}: open it and choose Keep mine or Load theirs before switching project.`
+  })
+
+  // After the project changed: nothing here belongs to the new project. Drop without saving.
+  workspace.onProjectChange(() => {
+    for (const i of internals.values()) {
+      if (i.timer) clearTimeout(i.timer)
+      i.loadSeq += 1
+    }
+    internals.clear()
+    entries.clear()
+  })
+
+  function nodeTitle(nodeId: string): string {
+    const find = (nodes: NodeItem[]): NodeItem | undefined => {
+      for (const n of nodes) {
+        if (n.id === nodeId) return n
+        const hit = find(n.children)
+        if (hit) return hit
+      }
+      return undefined
+    }
+    return find(workspace.manifest?.tree ?? [])?.title ?? nodeId
   }
 
   return { entries, acquire, release, update, flush, flushAll, keepMine, loadTheirs, get }
