@@ -1,0 +1,277 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { createPinia, setActivePinia } from 'pinia'
+import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
+import { setTransport, type Transport } from '../../bridge'
+import type { ProjectManifest } from '../../types/manifest'
+import {
+  baseName,
+  diagnosticNodeId,
+  groupBySeverity,
+  runProgress,
+  useBatchExportStore,
+  type Diagnostic,
+  type ProfileRun,
+} from '../batchExport'
+import { useWorkspaceStore } from '../workspace'
+import { useLayoutStore } from '../layout'
+import BatchExportPanel from '../../components/export/BatchExportPanel.vue'
+import DiagnosticsList from '../../components/export/DiagnosticsList.vue'
+
+const NODE = '01JN0DE0000000000000000000'
+const A = '01JPROFA000000000000000000'
+const B = '01JPROFB000000000000000000'
+const C = '01JPROFC000000000000000000'
+const BUILD = '01JBUILD000000000000000000'
+
+function prof(id: string, name: string, enabledInBatch = true) {
+  return { id, name, slug: name.toLowerCase(), enabledInBatch, compositionId: 'c', targetFormat: 'pdf', outputPattern: 'exports/x.pdf', engineId: 'lualatex', preambleSource: 'solver', pageGeometry: {} }
+}
+
+function manifest(): ProjectManifest {
+  return {
+    schemaVersion: '1.0.0', projectId: 'p', title: 'Book', authors: [],
+    tree: [{ id: '01JPART0000000000000000000', title: 'Part', slug: 'part', hasContent: false, excludeFromDefaultBuild: false,
+      children: [{ id: NODE, title: 'Chapter One', slug: 'one', hasContent: true, excludeFromDefaultBuild: false, children: [] }] }],
+    compositions: [],
+    exportProfiles: [prof(A, 'Print'), prof(B, 'Ebook'), prof(C, 'Off', false)],
+  } as unknown as ProjectManifest
+}
+
+const ERR = (filePath = `nodes/${NODE}.ast.json`): Diagnostic => ({ ruleCode: 'PF-AST-004', severity: 'error', filePath, message: 'missing image', suggestion: 'add it' })
+const WARN: Diagnostic = { ruleCode: 'PF-RUN-000', severity: 'warning', filePath: 'project.luz.json', message: 'empty unit' }
+
+class FakeTransport implements Transport {
+  calls: [string, unknown[]][] = []
+  handlers = new Map<string, ((p: unknown) => void)[]>()
+  preflight: Record<string, Diagnostic[]> = {}
+  runResult: Promise<string> | null = null
+  seq = 0
+  call<T>(method: string, args: unknown[]): Promise<T> {
+    this.calls.push([method, args])
+    if (method === 'ExportBridge.RunPreFlightAllEnabled') return Promise.resolve(this.preflight as T)
+    if (method === 'ExportBridge.RunBatchExport') return (this.runResult ?? Promise.resolve(BUILD)) as Promise<T>
+    return Promise.resolve(undefined as T)
+  }
+  on(topic: string, cb: (p: unknown) => void): () => void {
+    this.handlers.set(topic, [...(this.handlers.get(topic) ?? []), cb])
+    return () => this.handlers.set(topic, (this.handlers.get(topic) ?? []).filter((h) => h !== cb))
+  }
+  emit(topic: string, payload: object): void {
+    this.seq += 1
+    for (const h of this.handlers.get(topic) ?? []) h({ topic, seq: this.seq, payload })
+  }
+  method(name: string): unknown[][] {
+    return this.calls.filter(([m]) => m === `ExportBridge.${name}`).map(([, a]) => a)
+  }
+}
+
+let t: FakeTransport
+const mounted: VueWrapper[] = []
+
+beforeEach(() => {
+  t = new FakeTransport()
+  setTransport(t)
+  setActivePinia(createPinia())
+  useWorkspaceStore().manifest = manifest()
+})
+
+afterEach(() => {
+  for (const w of mounted.splice(0)) w.unmount()
+  setTransport(null)
+})
+
+const run = (id: string) => useBatchExportStore().runOf(id)!
+
+describe('helpers', () => {
+  it('diagnosticNodeId reads nodes/<ulid>.ast.json only', () => {
+    expect(diagnosticNodeId(ERR())).toBe(NODE)
+    expect(diagnosticNodeId(WARN)).toBeNull()
+    expect(diagnosticNodeId(ERR('nodes/../x.ast.json'))).toBeNull()
+  })
+  it('groupBySeverity orders errors, warnings, hints and drops empty groups', () => {
+    const hint: Diagnostic = { ...WARN, severity: 'hint' }
+    expect(groupBySeverity([hint, WARN, ERR()]).map((g) => [g.severity, g.items.length])).toEqual([['error', 1], ['warning', 1], ['hint', 1]])
+    expect(groupBySeverity([WARN]).map((g) => g.severity)).toEqual(['warning'])
+  })
+  it('baseName keeps only the file name (I-01)', () => {
+    expect(baseName('/home/x/book/exports/a.pdf')).toBe('a.pdf')
+    expect(baseName('C:\\Users\\x\\a.pdf')).toBe('a.pdf')
+  })
+  it('runProgress follows the stage', () => {
+    const r: ProfileRun = { profileId: A, name: 'A', status: 'running', stage: 'tex', outputs: [], error: null }
+    expect(runProgress(r)).toBeCloseTo(4 / 6)
+    expect(runProgress({ ...r, stage: null })).toBe(0)
+    expect(runProgress({ ...r, status: 'completed' })).toBe(1)
+  })
+})
+
+describe('preflight check', () => {
+  it('blocks profiles with error diagnostics and runs only the others', async () => {
+    t.preflight = { [A]: [ERR()], [B]: [WARN] }
+    const s = useBatchExportStore()
+    await s.check()
+    expect([...s.blockedIds]).toEqual([A])
+    expect(s.runnableIds).toEqual([B])
+    await s.run()
+    expect(t.method('RunBatchExport')).toEqual([[[B]]])
+    expect(s.runs.map((r) => r.profileId)).toEqual([B])
+  })
+  it('cannot run when every enabled profile is blocked', async () => {
+    t.preflight = { [A]: [ERR()], [B]: [ERR()] }
+    const s = useBatchExportStore()
+    await s.check()
+    expect(s.canRun).toBe(false)
+    await s.run()
+    expect(t.method('RunBatchExport')).toEqual([])
+  })
+})
+
+describe('state machine driven by export:* events', () => {
+  it('idle ⇒ running ⇒ completed, with per-profile progress', async () => {
+    const s = useBatchExportStore()
+    expect(s.status).toBe('idle')
+    await s.run()
+    expect(t.method('RunBatchExport')).toEqual([[[A, B]]])
+    expect(s.status).toBe('running')
+    expect(s.buildId).toBe(BUILD)
+    expect(run(A).status).toBe('queued')
+
+    t.emit('export:started', { buildId: BUILD, profileId: A })
+    expect(run(A).status).toBe('running')
+    t.emit('export:progress', { buildId: BUILD, profileId: A, stage: 'tex' })
+    expect(run(A).stage).toBe('tex')
+    t.emit('export:preflight', { buildId: BUILD, profileId: A, blocked: false, diagnostics: [WARN] })
+    expect(s.diagnostics[A]).toEqual([WARN])
+    t.emit('export:completed', { buildId: BUILD, profileId: A, outputPath: '/abs/book/exports/a.pdf', pageCount: 3, durationMs: 1200 })
+    expect(run(A).status).toBe('completed')
+    expect(run(A).outputs).toEqual([{ fileName: 'a.pdf', pageCount: 3, durationMs: 1200 }])
+    expect(s.status).toBe('running')
+
+    t.emit('export:started', { buildId: BUILD, profileId: B })
+    t.emit('export:completed', { buildId: BUILD, profileId: B, outputPath: '/abs/b.pdf', pageCount: 1, durationMs: 5 })
+    expect(s.status).toBe('completed')
+  })
+
+  it('ends failed when a profile fails; a failure after completed wins', async () => {
+    const s = useBatchExportStore()
+    await s.run()
+    t.emit('export:completed', { buildId: BUILD, profileId: A, outputPath: '/abs/a.pdf', pageCount: 1, durationMs: 1 })
+    t.emit('export:failed', { buildId: BUILD, profileId: B, error: { code: 'ERR_VALIDATION_FAILED', message: 'nothing to export' } })
+    expect(run(B).status).toBe('failed')
+    expect(run(B).error?.message).toBe('nothing to export')
+    expect(s.status).toBe('failed')
+
+    t.emit('export:failed', { buildId: BUILD, profileId: A, error: { code: 'ERR_INTERNAL', message: 'cleanup' } })
+    expect(run(A).status).toBe('failed')
+    expect(run(A).outputs).toHaveLength(1)
+  })
+
+  it('accepts events that arrive before RunBatchExport resolves, and ignores other builds', async () => {
+    let resolve!: (id: string) => void
+    t.runResult = new Promise((r) => { resolve = r })
+    const s = useBatchExportStore()
+    const p = s.run()
+    t.emit('export:failed', { buildId: BUILD, profileId: A, error: { code: 'ERR_INTERNAL', message: 'x' } })
+    expect(s.buildId).toBe(BUILD)
+    expect(run(A).status).toBe('failed')
+    resolve(BUILD)
+    await p
+    t.emit('export:completed', { buildId: 'OTHER', profileId: B, outputPath: '/b.pdf', pageCount: 1, durationMs: 1 })
+    expect(run(B).status).toBe('queued')
+    expect(s.status).toBe('running')
+  })
+
+  it('Cancel calls CancelActiveBatchExport and ends cancelled', async () => {
+    const s = useBatchExportStore()
+    await s.run()
+    await s.cancel()
+    expect(t.method('CancelActiveBatchExport')).toEqual([[]])
+    const cancelled = { code: 'ERR_INTERNAL', message: 'the export was cancelled', details: { cancelled: true } }
+    t.emit('export:failed', { buildId: BUILD, profileId: A, error: cancelled })
+    t.emit('export:failed', { buildId: BUILD, profileId: B, error: cancelled })
+    expect(run(A).status).toBe('cancelled')
+    expect(s.status).toBe('cancelled')
+  })
+
+  it('a RunBatchExport rejection fails the batch', async () => {
+    t.runResult = Promise.reject({ code: 'ERR_PROJECT_NOT_OPEN', message: 'no project is open' })
+    const s = useBatchExportStore()
+    await s.run()
+    expect(s.status).toBe('failed')
+    expect(s.startError?.code).toBe('ERR_PROJECT_NOT_OPEN')
+  })
+})
+
+describe('BatchExportPanel and DiagnosticsList', () => {
+  async function mountPanel(dirty = false): Promise<VueWrapper> {
+    const w = mount(BatchExportPanel, { props: { dirty } })
+    mounted.push(w)
+    await flushPromises()
+    return w
+  }
+
+  it('checks on mount, shows the blocked profile and opens the node of a diagnostic', async () => {
+    t.preflight = { [A]: [ERR(), WARN] }
+    const layout = useLayoutStore()
+    const open = vi.spyOn(layout, 'open')
+    const w = await mountPanel()
+    expect(t.method('RunPreFlightAllEnabled')).toHaveLength(1)
+    expect(w.find('[data-testid="luz-batch-profile-blocked"]').text()).toContain('1 preflight error')
+    expect(w.find('[data-testid="luz-diagnostics-error"]').text()).toContain('Chapter One')
+
+    const links = w.findAll('button[data-testid="luz-diagnostic"]')
+    expect(links).toHaveLength(1)
+    await links[0]!.trigger('click')
+    expect(open).toHaveBeenCalledWith(expect.objectContaining({ kind: 'node-editor', targetId: NODE, title: 'Chapter One' }))
+
+    await w.find('[data-testid="luz-batch-run"]').trigger('click')
+    await flushPromises()
+    expect(t.method('RunBatchExport')).toEqual([[[B]]])
+  })
+
+  it('shows progress, the output file name only, and a Cancel button while running', async () => {
+    const w = await mountPanel()
+    await w.find('[data-testid="luz-batch-run"]').trigger('click')
+    await flushPromises()
+    t.emit('export:progress', { buildId: BUILD, profileId: A, stage: 'body' })
+    await flushPromises()
+    expect(w.find('[data-testid="luz-batch-progress"]').exists()).toBe(true)
+    await w.find('[data-testid="luz-batch-cancel"]').trigger('click')
+    await flushPromises()
+    expect(t.method('CancelActiveBatchExport')).toHaveLength(1)
+
+    t.emit('export:completed', { buildId: BUILD, profileId: A, outputPath: '/home/someone/book/exports/livro.pdf', pageCount: 2, durationMs: 900 })
+    await flushPromises()
+    const out = w.find('[data-testid="luz-batch-output"]').text()
+    expect(out).toContain('livro.pdf')
+    expect(out).not.toContain('/home')
+  })
+
+  it('shows Blocked after a new check even when the profile has an earlier result', async () => {
+    const w = await mountPanel()
+    await w.find('[data-testid="luz-batch-run"]').trigger('click')
+    await flushPromises()
+    t.emit('export:completed', { buildId: BUILD, profileId: A, outputPath: '/a.pdf', pageCount: 1, durationMs: 1 })
+    t.emit('export:completed', { buildId: BUILD, profileId: B, outputPath: '/b.pdf', pageCount: 1, durationMs: 1 })
+    t.preflight = { [A]: [ERR()] }
+    await flushPromises()
+    await w.find('[data-testid="luz-batch-check"]').trigger('click')
+    await flushPromises()
+    const rowA = w.find(`[data-profile-id="${A}"]`)
+    expect(rowA.find('[data-testid="luz-batch-profile-status"]').text()).toBe('Done')
+    expect(rowA.find('[data-testid="luz-batch-profile-blocked"]').exists()).toBe(true)
+  })
+
+  it('does not run with unsaved profile changes', async () => {
+    const w = await mountPanel(true)
+    expect(w.find('[data-testid="luz-batch-dirty"]').exists()).toBe(true)
+    expect(w.find('[data-testid="luz-batch-run"]').attributes('disabled')).toBeDefined()
+  })
+
+  it('DiagnosticsList groups by severity and says when there is nothing', () => {
+    const w = mount(DiagnosticsList, { props: { diagnostics: [WARN, ERR()] } })
+    expect(w.findAll('section h4').map((h) => h.text())).toEqual(['⛔ Errors (1)', '⚠ Warnings (1)'])
+    const empty = mount(DiagnosticsList, { props: { diagnostics: [] } })
+    expect(empty.find('[data-testid="luz-diagnostics-none"]').exists()).toBe(true)
+  })
+})

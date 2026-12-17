@@ -1,9 +1,10 @@
 <script setup lang="ts">
 // `export-profiles` tab (LW-100): the project's export profiles (list, create, duplicate,
 // delete, edit, save) and, in a second section, its compositions (LW-098 CompositionsEditor),
-// since every profile builds one composition.
+// since every profile builds one composition; a third section runs the batch export (LW-101).
 import { computed, ref, watch } from 'vue'
 import CompositionsEditor from '../compositions/CompositionsEditor.vue'
+import BatchExportPanel from './BatchExportPanel.vue'
 import ProfileEditor from './ProfileEditor.vue'
 import PresetGallery from './PresetGallery.vue'
 import { useExportProfilesStore, TARGET_FORMATS, type ExportProfile } from '../../stores/exportProfiles'
@@ -14,7 +15,7 @@ defineProps<Partial<TabComponentProps>>()
 
 const store = useExportProfilesStore()
 const layout = useLayoutStore()
-const section = ref<'profiles' | 'compositions'>('profiles')
+const section = ref<'profiles' | 'compositions' | 'export'>('profiles')
 const selectedId = ref<string | null>(null)
 const pendingDelete = ref<string | null>(null)
 
@@ -89,6 +90,15 @@ function openPreamble(p: ExportProfile): void {
         >
           Compositions
         </button>
+        <button
+          type="button"
+          role="tab"
+          :aria-selected="section === 'export'"
+          data-testid="luz-export-section-export"
+          @click="section = 'export'"
+        >
+          Export
+        </button>
       </nav>
       <template v-if="section === 'profiles'">
         <span
@@ -124,6 +134,12 @@ function openPreamble(p: ExportProfile): void {
     <CompositionsEditor
       v-if="section === 'compositions'"
       class="luz-export__fill"
+    />
+
+    <BatchExportPanel
+      v-else-if="section === 'export'"
+      class="luz-export__fill"
+      :dirty="store.dirty"
     />
 
     <div

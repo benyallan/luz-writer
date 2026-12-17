@@ -1,0 +1,290 @@
+// Batch export store (LW-101): "Export all enabled" with per-profile progress, cancellation,
+// results and preflight diagnostics.
+//
+// - Preflight check: RunPreFlightAllEnabled fills `diagnostics` per profile. A profile with an
+//   error-severity diagnostic is blocked: it is left out of the run, and the panel says why.
+// - Run: RunBatchExport(runnable ids) returns the batch (build) id and works in the
+//   background. The state machine idle ⇒ running ⇒ completed | failed | cancelled is driven
+//   only by export:* events (references/06 §EVENTHUB):
+//     export:started    profile queued ⇒ running
+//     export:progress   current stage
+//     export:preflight  that profile's diagnostics (replace the checked ones)
+//     export:completed  one per produced file (BuildCompletedEvent)
+//     export:failed     the profile failed (a pre-start failure has no export:started)
+//   Every started profile ends with export:failed or export:completed (LW-207). A profile can
+//   get export:completed and then export:failed (files written, then a cleanup failure): the
+//   failure wins. The batch ends when every requested profile has a terminal event.
+// - Events may reach the window in any order across topics, and before RunBatchExport
+//   resolves: while the batch id is unknown, events of the requested profiles are accepted
+//   and the first one fixes the id; later, events of another build are ignored.
+// - Cancel ⇒ CancelActiveBatchExport. The profiles still running or queued then fail with a
+//   cancelled error (details.cancelled), shown as "cancelled".
+// - I-01: export:completed carries the output's absolute path. Only its file name is kept.
+import { defineStore } from 'pinia'
+import { computed, ref, shallowRef } from 'vue'
+import { ExportBridge, toBridgeError, useLuzEvent, type BridgeError } from '../bridge'
+import { useWorkspaceStore } from './workspace'
+import type { ExportProfile, NodeItem } from '../types/manifest'
+
+export type Severity = 'error' | 'warning' | 'hint'
+
+/** preflight.PreFlightDiagnostic (references/04 §PREFLIGHT). filePath is project-relative. */
+export interface Diagnostic {
+  ruleCode: string
+  severity: Severity
+  filePath: string
+  line?: number
+  column?: number
+  message: string
+  suggestion?: string
+}
+
+export type BatchStatus = 'idle' | 'running' | 'completed' | 'failed' | 'cancelled'
+export type RunStatus = 'queued' | 'running' | 'completed' | 'failed' | 'cancelled'
+
+export interface RunOutput {
+  fileName: string
+  pageCount: number
+  durationMs: number
+}
+
+export interface ProfileRun {
+  profileId: string
+  name: string
+  status: RunStatus
+  stage: string | null
+  outputs: RunOutput[]
+  error: BridgeError | null
+}
+
+interface StartedPayload { buildId: string, profileId: string }
+interface ProgressPayload { buildId: string, profileId: string, stage: string }
+interface PreflightPayload { buildId: string, profileId: string, blocked: boolean, diagnostics: Diagnostic[] | null }
+interface CompletedPayload { buildId: string, profileId: string, outputPath: string, pageCount: number, durationMs: number }
+interface FailedPayload { buildId: string, profileId: string, error: unknown }
+
+/** Pipeline stages in order (internal/exporter/pipeline.go). */
+export const STAGES = ['preflight', 'preamble', 'body', 'tex', 'metrics', 'copy'] as const
+const STAGE_LABELS: Record<string, string> = {
+  preflight: 'Checking',
+  preamble: 'Preamble',
+  body: 'Text',
+  tex: 'Typesetting',
+  metrics: 'Measuring',
+  copy: 'Saving',
+}
+export const stageLabel = (stage: string): string => STAGE_LABELS[stage] ?? stage
+
+/** Progress 0..1 of a run, from its last stage. */
+export function runProgress(run: ProfileRun): number {
+  if (run.status === 'completed') return 1
+  if (run.stage === null) return 0
+  const i = (STAGES as readonly string[]).indexOf(run.stage)
+  return i < 0 ? 0 : (i + 1) / STAGES.length
+}
+
+const SEVERITY_ORDER: readonly Severity[] = ['error', 'warning', 'hint']
+export const SEVERITIES = SEVERITY_ORDER
+
+/** Diagnostics grouped by severity, errors first; empty groups are left out. */
+export function groupBySeverity(diags: readonly Diagnostic[]): { severity: Severity, items: Diagnostic[] }[] {
+  return SEVERITY_ORDER.map((severity) => ({ severity, items: diags.filter((d) => d.severity === severity) }))
+    .filter((g) => g.items.length > 0)
+}
+
+const NODE_FILE = /^nodes\/([0-9A-HJKMNP-TV-Z]{26})\.ast\.json$/
+
+/** The node a diagnostic points at: its filePath is nodes/<nodeId>.ast.json. */
+export function diagnosticNodeId(d: Diagnostic): string | null {
+  return NODE_FILE.exec(d.filePath)?.[1] ?? null
+}
+
+export function isBlocking(diags: readonly Diagnostic[] | undefined): boolean {
+  return (diags ?? []).some((d) => d.severity === 'error')
+}
+
+/** File name of a path, whatever its separator (I-01: the directory is never shown). */
+export function baseName(path: string): string {
+  const parts = path.split(/[\\/]/)
+  return parts[parts.length - 1] ?? ''
+}
+
+function isCancelled(e: BridgeError): boolean {
+  const d = e.details as { cancelled?: unknown } | undefined
+  return d?.cancelled === true
+}
+
+function findNode(nodes: readonly NodeItem[], id: string): NodeItem | null {
+  for (const n of nodes) {
+    if (n.id === id) return n
+    const hit = findNode(n.children ?? [], id)
+    if (hit) return hit
+  }
+  return null
+}
+
+const TERMINAL: ReadonlySet<RunStatus> = new Set(['completed', 'failed', 'cancelled'])
+
+export const useBatchExportStore = defineStore('batchExport', () => {
+  const workspace = useWorkspaceStore()
+
+  const status = ref<BatchStatus>('idle')
+  const buildId = ref<string | null>(null)
+  const runs = ref<ProfileRun[]>([])
+  const diagnostics = shallowRef<Record<string, Diagnostic[]>>({})
+  const checking = ref(false)
+  const checkError = ref<BridgeError | null>(null)
+  const startError = ref<BridgeError | null>(null)
+  const cancelRequested = ref(false)
+  let checkSeq = 0
+
+  /** Saved profiles with enabledInBatch (Go exports the saved manifest, not a draft). */
+  const enabledProfiles = computed<ExportProfile[]>(() =>
+    (workspace.manifest?.exportProfiles ?? []).filter((p) => p.enabledInBatch))
+
+  const blockedIds = computed<Set<string>>(() =>
+    new Set(enabledProfiles.value.filter((p) => isBlocking(diagnostics.value[p.id])).map((p) => p.id)))
+
+  const runnableIds = computed<string[]>(() =>
+    enabledProfiles.value.filter((p) => !blockedIds.value.has(p.id)).map((p) => p.id))
+
+  const running = computed(() => status.value === 'running')
+  const canRun = computed(() => !running.value && !checking.value && runnableIds.value.length > 0)
+
+  function runOf(profileId: string): ProfileRun | undefined {
+    return runs.value.find((r) => r.profileId === profileId)
+  }
+
+  function nodeTitle(nodeId: string): string | null {
+    return findNode(workspace.manifest?.tree ?? [], nodeId)?.title ?? null
+  }
+
+  function setDiagnostics(profileId: string, diags: Diagnostic[] | null | undefined): void {
+    diagnostics.value = { ...diagnostics.value, [profileId]: diags ?? [] }
+  }
+
+  /** Runs preflight for every enabled profile; a newer check wins over an older one. */
+  async function check(): Promise<void> {
+    const seq = ++checkSeq
+    checking.value = true
+    checkError.value = null
+    try {
+      const res = await ExportBridge.RunPreFlightAllEnabled()
+      if (seq !== checkSeq) return
+      const next: Record<string, Diagnostic[]> = {}
+      for (const [id, diags] of Object.entries(res ?? {})) next[id] = (diags ?? []) as unknown as Diagnostic[]
+      diagnostics.value = next
+    } catch (e) {
+      if (seq === checkSeq) checkError.value = toBridgeError(e)
+    } finally {
+      if (seq === checkSeq) checking.value = false
+    }
+  }
+
+  /** Starts a batch with every enabled profile that preflight does not block. */
+  async function run(): Promise<void> {
+    if (!canRun.value) return
+    const ids = runnableIds.value
+    const names = new Map(enabledProfiles.value.map((p) => [p.id, p.name]))
+    runs.value = ids.map((id) => ({ profileId: id, name: names.get(id) ?? id, status: 'queued', stage: null, outputs: [], error: null }))
+    buildId.value = null
+    startError.value = null
+    cancelRequested.value = false
+    status.value = 'running'
+    try {
+      const id = await ExportBridge.RunBatchExport(ids)
+      if (buildId.value === null && status.value === 'running') buildId.value = id
+    } catch (e) {
+      startError.value = toBridgeError(e)
+      status.value = 'failed'
+      for (const r of runs.value) {
+        if (!TERMINAL.has(r.status)) r.status = 'failed'
+      }
+    }
+  }
+
+  async function cancel(): Promise<void> {
+    if (!running.value) return
+    cancelRequested.value = true
+    try {
+      await ExportBridge.CancelActiveBatchExport()
+    } catch (e) {
+      startError.value = toBridgeError(e)
+    }
+  }
+
+  /** The run an event belongs to, or undefined when the event is for another build. */
+  function accept(p: { buildId?: string, profileId?: string }): ProfileRun | undefined {
+    if (!p || typeof p.profileId !== 'string') return undefined
+    if (buildId.value !== null) {
+      if (p.buildId !== buildId.value) return undefined
+    } else {
+      if (status.value !== 'running') return undefined
+      const r = runOf(p.profileId)
+      if (!r) return undefined
+      if (typeof p.buildId === 'string' && p.buildId !== '') buildId.value = p.buildId
+      return r
+    }
+    return runOf(p.profileId)
+  }
+
+  function settle(): void {
+    if (runs.value.some((r) => !TERMINAL.has(r.status))) return
+    if (cancelRequested.value || runs.value.some((r) => r.status === 'cancelled')) status.value = 'cancelled'
+    else if (runs.value.some((r) => r.status === 'failed')) status.value = 'failed'
+    else status.value = 'completed'
+  }
+
+  useLuzEvent<StartedPayload>('export:started', (p) => {
+    const r = accept(p)
+    if (r && r.status === 'queued') r.status = 'running'
+  })
+
+  useLuzEvent<ProgressPayload>('export:progress', (p) => {
+    const r = accept(p)
+    if (!r || TERMINAL.has(r.status)) return
+    r.status = 'running'
+    r.stage = p.stage
+  })
+
+  useLuzEvent<PreflightPayload>('export:preflight', (p) => {
+    if (accept(p)) setDiagnostics(p.profileId, p.diagnostics)
+  })
+
+  useLuzEvent<CompletedPayload>('export:completed', (p) => {
+    const r = accept(p)
+    if (!r) return
+    r.outputs.push({ fileName: baseName(p.outputPath ?? ''), pageCount: p.pageCount ?? 0, durationMs: p.durationMs ?? 0 })
+    if (r.status !== 'failed' && r.status !== 'cancelled') {
+      r.status = 'completed'
+      r.stage = null
+    }
+    settle()
+  })
+
+  useLuzEvent<FailedPayload>('export:failed', (p) => {
+    const r = accept(p)
+    if (!r) return
+    const err = toBridgeError(p.error)
+    r.error = err
+    r.status = isCancelled(err) ? 'cancelled' : 'failed'
+    r.stage = null
+    settle()
+  })
+
+  /** Back to idle (keeps the diagnostics). Not while a batch runs. */
+  function reset(): void {
+    if (running.value) return
+    status.value = 'idle'
+    runs.value = []
+    buildId.value = null
+    startError.value = null
+    cancelRequested.value = false
+  }
+
+  return {
+    status, buildId, runs, diagnostics, checking, checkError, startError, cancelRequested,
+    enabledProfiles, blockedIds, runnableIds, running, canRun,
+    runOf, nodeTitle, check, run, cancel, reset,
+  }
+})
