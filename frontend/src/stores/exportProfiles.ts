@@ -6,7 +6,7 @@
 import { defineStore } from 'pinia'
 import { computed, ref, watch } from 'vue'
 import { ExportBridge, toBridgeError, type BridgeError, type workspace as models } from '../bridge'
-import { newUlid } from '../components/compositions/resolveOrder'
+import { newUlid } from '../utils/ulid'
 import { useWorkspaceStore } from './workspace'
 
 /** Page setup of a profile, in millimetres (04-export.min.md PageGeometry). */

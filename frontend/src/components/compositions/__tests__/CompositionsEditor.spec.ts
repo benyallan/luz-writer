@@ -1,5 +1,6 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { flushPromises, mount, type DOMWrapper, type VueWrapper } from '@vue/test-utils'
+import { defineComponent } from 'vue'
 import { createPinia, setActivePinia } from 'pinia'
 import { setTransport, type Transport } from '../../../bridge'
 import type { BuildComposition, NodeItem, ProjectManifest } from '../../../types/manifest'
@@ -78,7 +79,7 @@ describe('CompositionsEditor', () => {
 
   it('offers only the modes merged and split_per_node', () => {
     mountEditor()
-    const modes = w.findAll('input[name="mode"]').map((e) => (e.element as HTMLInputElement).value)
+    const modes = w.findAll('input[type="radio"][name$="-mode"]').map((e) => (e.element as HTMLInputElement).value)
     expect(modes).toEqual(['merged', 'split_per_node'])
   })
 
@@ -152,6 +153,56 @@ describe('CompositionsEditor', () => {
     expect(useWorkspaceStore().lastError?.code).toBe('ERR_VALIDATION_FAILED')
     expect(w.find('[data-testid="luz-compositions-dirty"]').exists()).toBe(true)
     expect((w.get('[data-testid="luz-composition-name"]').element as HTMLInputElement).value).toBe('Renamed')
+  })
+
+  it('blocks Save while chosen nodes are missing, and removes them on request', async () => {
+    const GONE: BuildComposition = { ...ALL, selection: { strategy: 'explicit', nodeIds: ['b', 'gone'], respectExcludeFlag: true } }
+    mountEditor(manifest([GONE]))
+    await w.get('[data-testid="luz-composition-name"]').setValue('Edited')
+    expect(w.get('[data-testid="luz-composition-problem"]').text()).toContain('no longer exist')
+    expect(save().attributes('disabled')).toBeDefined()
+
+    await w.get('[data-testid="luz-composition-remove-missing"]').trigger('click')
+    expect(w.find('[data-testid="luz-composition-problem"]').exists()).toBe(false)
+    await save().trigger('click')
+    await flushPromises()
+    expect(t.saves()[0]![0]!.selection.nodeIds).toEqual(['b'])
+  })
+
+  it('previews a node listed twice in a split composition without duplicate keys', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const TWICE: BuildComposition = { ...ALL, mode: 'split_per_node', selection: { strategy: 'explicit', nodeIds: ['b', 'b'], respectExcludeFlag: true } }
+    mountEditor(manifest([TWICE]))
+    expect(w.findAll('[data-testid="luz-composition-unit"]')).toHaveLength(2)
+    expect(warn.mock.calls.some((c) => String(c[0]).includes('Duplicate keys'))).toBe(false)
+    warn.mockRestore()
+  })
+
+  it('keeps the saved list on screen until the manifest catches up', async () => {
+    mountEditor()
+    await w.get('[data-testid="luz-composition-name"]').setValue('Saved name')
+    await save().trigger('click')
+    await flushPromises()
+    // Go has not published the new manifest yet: the store still holds the old list.
+    expect(useWorkspaceStore().manifest?.compositions[0]!.name).toBe('Whole book')
+    expect(w.get('[data-testid="luz-composition-item"]').text()).toBe('Saved name')
+    expect(w.find('[data-testid="luz-compositions-dirty"]').exists()).toBe(false)
+
+    useWorkspaceStore().manifest = manifest([{ ...ALL, name: 'Saved name' }])
+    await flushPromises()
+    expect(w.get('[data-testid="luz-composition-item"]').text()).toBe('Saved name')
+  })
+
+  it('gives each editor instance its own radio groups', () => {
+    useWorkspaceStore().manifest = manifest()
+    w = mount(defineComponent({ components: { CompositionsEditor }, template: '<CompositionsEditor /><CompositionsEditor />' }))
+    const [first, second] = w.findAll('[data-testid="luz-compositions"]')
+    const names = (x: DOMWrapper<Element>) => new Set(x.findAll('input[type="radio"]').map((e) => e.attributes('name')))
+    const a = names(first!)
+    const b = names(second!)
+    expect(a.size).toBe(2)
+    expect(b.size).toBe(2)
+    expect([...a].some((n) => b.has(n))).toBe(false)
   })
 
   it('follows manifest updates while clean, keeps the draft while dirty, and reverts', async () => {
