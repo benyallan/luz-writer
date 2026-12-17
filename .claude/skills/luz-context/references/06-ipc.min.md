@@ -15,6 +15,7 @@ ALL bridge errors are *BridgeError(JSON-serialised message);domain sentinel erro
 ProjectBridge:
  CreateProject(dirPath,title,defaultLang)(*workspace.ProjectManifest,error)
  OpenProject(dirPath)(*ProjectManifest,error)|CloseProject()error|GetActiveProject()(*ProjectManifest,error)
+ CreateProjectInteractive(title,defaultLang)(*ProjectManifest|nil,error)|OpenProjectInteractive()(*ProjectManifest|nil,error) // D-40:Go shows the native folder dialog,then as CreateProject/OpenProject;nil=user cancelled(no change,no event);the path never reaches Vue(I-01);UI uses these,dirPath methods stay for Core/tests
  CreateNode(CreateNodeRequest{parentId(""=root),title,role,hasContent})(*NodeItem,error)
  RenameNode(nodeID,newTitle)error|MoveNode(nodeID,newParentID,targetIndex)error
  UpdateNodeMetadata(nodeID,role,excludeFromDefaultBuild,pluginData)error

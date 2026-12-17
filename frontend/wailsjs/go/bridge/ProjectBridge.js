@@ -14,6 +14,10 @@ export function CreateProject(arg1, arg2, arg3) {
   return window['go']['bridge']['ProjectBridge']['CreateProject'](arg1, arg2, arg3);
 }
 
+export function CreateProjectInteractive(arg1, arg2) {
+  return window['go']['bridge']['ProjectBridge']['CreateProjectInteractive'](arg1, arg2);
+}
+
 export function DeleteNode(arg1) {
   return window['go']['bridge']['ProjectBridge']['DeleteNode'](arg1);
 }
@@ -32,6 +36,10 @@ export function MoveNode(arg1, arg2, arg3) {
 
 export function OpenProject(arg1) {
   return window['go']['bridge']['ProjectBridge']['OpenProject'](arg1);
+}
+
+export function OpenProjectInteractive() {
+  return window['go']['bridge']['ProjectBridge']['OpenProjectInteractive']();
 }
 
 export function RenameNode(arg1, arg2) {

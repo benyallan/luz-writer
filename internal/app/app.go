@@ -23,10 +23,17 @@ const MainWindowEmitterID = "main"
 // EmitFunc sends one event to the main window. In the app it is runtime.EventsEmit.
 type EmitFunc func(ctx context.Context, name string, data ...any)
 
+// DirectoryDialogFunc shows the native folder dialog of the main window and returns the chosen
+// directory, or "" when the user cancels. In the app it wraps runtime.OpenDirectoryDialog.
+type DirectoryDialogFunc func(ctx context.Context, title string) (string, error)
+
 // Options configure New.
 type Options struct {
 	// Emit forwards hub events to the main window. Nil means no window (tests, headless).
 	Emit EmitFunc
+	// OpenDirectoryDialog backs ProjectBridge's interactive methods (D-40). Nil means no
+	// dialog: those methods fail with ERR_INTERNAL.
+	OpenDirectoryDialog DirectoryDialogFunc
 	// Runner starts external programs (engine probe, TeX runs). Nil means engines.ExecRunner{}.
 	Runner engines.CommandRunner
 	// EngineDirs are extra directories searched for TeX engines before PATH.
@@ -43,9 +50,10 @@ type Options struct {
 // TypographyBridge, ExportBridge). PluginAndWindowBridge, the companion window server and
 // plugin runtimes arrive with LW-081 and are wired here then.
 type App struct {
-	ws   *workspace.Service
-	hub  *events.Hub
-	emit EmitFunc
+	ws     *workspace.Service
+	hub    *events.Hub
+	emit   EmitFunc
+	dialog DirectoryDialogFunc
 
 	// ctx lives from New to OnShutdown; long calls that take it (engine detection) stop when
 	// it is cancelled.
@@ -59,6 +67,8 @@ type App struct {
 
 	mu      sync.Mutex
 	started bool
+	// uiCtx is the Wails context of OnStartup; the folder dialog needs it.
+	uiCtx context.Context
 }
 
 // New builds every Core service and bridge. It fails only on a wiring error.
@@ -131,17 +141,23 @@ func New(opts Options) (*App, error) {
 	})
 
 	ok = true
-	return &App{
+	a := &App{
 		ctx:        ctx,
 		cancel:     cancel,
 		ws:         ws,
 		hub:        hub,
 		emit:       opts.Emit,
-		Project:    bridge.NewProjectBridge(ws, hub),
+		dialog:     opts.OpenDirectoryDialog,
 		Document:   document,
 		Typography: typography,
 		Export:     export,
-	}, nil
+	}
+	var picker bridge.DirectoryPicker
+	if a.dialog != nil {
+		picker = bridge.DirectoryPickerFunc(a.pickDirectory)
+	}
+	a.Project = bridge.NewProjectBridge(ws, hub, picker)
+	return a, nil
 }
 
 // newSolver returns the preamble solver over the Core catalog.
@@ -171,9 +187,24 @@ func (a *App) OnStartup(ctx context.Context) {
 		return
 	}
 	a.started = true
+	a.uiCtx = ctx
 	if a.emit != nil {
 		a.hub.AddEmitter(MainWindowEmitterID, &windowEmitter{ctx: ctx, emit: a.emit})
 	}
+}
+
+// errNotStarted is returned by the folder dialog before OnStartup.
+var errNotStarted = errors.New("app: window not started")
+
+// pickDirectory shows the folder dialog of the main window (bridge.DirectoryPicker).
+func (a *App) pickDirectory(title string) (string, error) {
+	a.mu.Lock()
+	ctx := a.uiCtx
+	a.mu.Unlock()
+	if ctx == nil {
+		return "", errNotStarted
+	}
+	return a.dialog(ctx, title)
 }
 
 // OnShutdown is the wails.Run OnShutdown hook: it cancels the app context and a running batch

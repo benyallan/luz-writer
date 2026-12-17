@@ -19,6 +19,7 @@ type projFixture struct {
 	ws   *wsvc.Service
 	base string
 	rec  *recorder
+	pick *fakePicker
 }
 
 // newProjFixture returns a ProjectBridge over a real workspace service with no project open,
@@ -34,7 +35,8 @@ func newProjFixture(t *testing.T) *projFixture {
 		defer rec.mu.Unlock()
 		rec.envs = append(rec.envs, e)
 	})
-	return &projFixture{b: NewProjectBridge(ws, hub), ws: ws, base: t.TempDir(), rec: rec}
+	pick := &fakePicker{}
+	return &projFixture{b: NewProjectBridge(ws, hub, pick), ws: ws, base: t.TempDir(), rec: rec, pick: pick}
 }
 
 // create makes a project in a new directory under the fixture base.
@@ -74,43 +76,48 @@ func TestProjectBridge_BoundMethodsMatchContract(t *testing.T) {
 		got = append(got, m.Name)
 	}
 	want := []string{
-		"CloseProject", "CreateNode", "CreateProject", "DeleteNode", "GetActiveProject",
-		"LoadWorkspaceSession", "MoveNode", "OpenProject", "RenameNode", "SaveCompositions",
-		"SaveWorkspaceSession", "UpdateNodeMetadata",
+		"CloseProject", "CreateNode", "CreateProject", "CreateProjectInteractive", "DeleteNode",
+		"GetActiveProject", "LoadWorkspaceSession", "MoveNode", "OpenProject",
+		"OpenProjectInteractive", "RenameNode", "SaveCompositions", "SaveWorkspaceSession",
+		"UpdateNodeMetadata",
 	}
 	if !slices.Equal(got, want) {
 		t.Fatalf("exported methods = %v, want exactly %v (06-ipc §ProjectBridge; no Startup: I-01)", got, want)
 	}
 
 	sigs := map[string]any{
-		"CreateProject":        (*ProjectBridge).CreateProject,
-		"OpenProject":          (*ProjectBridge).OpenProject,
-		"CloseProject":         (*ProjectBridge).CloseProject,
-		"GetActiveProject":     (*ProjectBridge).GetActiveProject,
-		"CreateNode":           (*ProjectBridge).CreateNode,
-		"RenameNode":           (*ProjectBridge).RenameNode,
-		"MoveNode":             (*ProjectBridge).MoveNode,
-		"UpdateNodeMetadata":   (*ProjectBridge).UpdateNodeMetadata,
-		"DeleteNode":           (*ProjectBridge).DeleteNode,
-		"SaveCompositions":     (*ProjectBridge).SaveCompositions,
-		"LoadWorkspaceSession": (*ProjectBridge).LoadWorkspaceSession,
-		"SaveWorkspaceSession": (*ProjectBridge).SaveWorkspaceSession,
+		"CreateProject":            (*ProjectBridge).CreateProject,
+		"OpenProject":              (*ProjectBridge).OpenProject,
+		"CreateProjectInteractive": (*ProjectBridge).CreateProjectInteractive,
+		"OpenProjectInteractive":   (*ProjectBridge).OpenProjectInteractive,
+		"CloseProject":             (*ProjectBridge).CloseProject,
+		"GetActiveProject":         (*ProjectBridge).GetActiveProject,
+		"CreateNode":               (*ProjectBridge).CreateNode,
+		"RenameNode":               (*ProjectBridge).RenameNode,
+		"MoveNode":                 (*ProjectBridge).MoveNode,
+		"UpdateNodeMetadata":       (*ProjectBridge).UpdateNodeMetadata,
+		"DeleteNode":               (*ProjectBridge).DeleteNode,
+		"SaveCompositions":         (*ProjectBridge).SaveCompositions,
+		"LoadWorkspaceSession":     (*ProjectBridge).LoadWorkspaceSession,
+		"SaveWorkspaceSession":     (*ProjectBridge).SaveWorkspaceSession,
 	}
 	type pb = *ProjectBridge
 	type man = *workspace.ProjectManifest
 	wantSigs := map[string]reflect.Type{
-		"CreateProject":        reflect.TypeOf(func(pb, string, string, string) (man, error) { return nil, nil }),
-		"OpenProject":          reflect.TypeOf(func(pb, string) (man, error) { return nil, nil }),
-		"CloseProject":         reflect.TypeOf(func(pb) error { return nil }),
-		"GetActiveProject":     reflect.TypeOf(func(pb) (man, error) { return nil, nil }),
-		"CreateNode":           reflect.TypeOf(func(pb, wsvc.CreateNodeRequest) (*workspace.NodeItem, error) { return nil, nil }),
-		"RenameNode":           reflect.TypeOf(func(pb, string, string) error { return nil }),
-		"MoveNode":             reflect.TypeOf(func(pb, string, string, int) error { return nil }),
-		"UpdateNodeMetadata":   reflect.TypeOf(func(pb, string, string, bool, workspace.PluginDataMap) error { return nil }),
-		"DeleteNode":           reflect.TypeOf(func(pb, string) error { return nil }),
-		"SaveCompositions":     reflect.TypeOf(func(pb, []workspace.BuildComposition) error { return nil }),
-		"LoadWorkspaceSession": reflect.TypeOf(func(pb) (*workspace.WorkspaceSessionState, error) { return nil, nil }),
-		"SaveWorkspaceSession": reflect.TypeOf(func(pb, workspace.WorkspaceSessionState) error { return nil }),
+		"CreateProject":            reflect.TypeOf(func(pb, string, string, string) (man, error) { return nil, nil }),
+		"OpenProject":              reflect.TypeOf(func(pb, string) (man, error) { return nil, nil }),
+		"CreateProjectInteractive": reflect.TypeOf(func(pb, string, string) (man, error) { return nil, nil }),
+		"OpenProjectInteractive":   reflect.TypeOf(func(pb) (man, error) { return nil, nil }),
+		"CloseProject":             reflect.TypeOf(func(pb) error { return nil }),
+		"GetActiveProject":         reflect.TypeOf(func(pb) (man, error) { return nil, nil }),
+		"CreateNode":               reflect.TypeOf(func(pb, wsvc.CreateNodeRequest) (*workspace.NodeItem, error) { return nil, nil }),
+		"RenameNode":               reflect.TypeOf(func(pb, string, string) error { return nil }),
+		"MoveNode":                 reflect.TypeOf(func(pb, string, string, int) error { return nil }),
+		"UpdateNodeMetadata":       reflect.TypeOf(func(pb, string, string, bool, workspace.PluginDataMap) error { return nil }),
+		"DeleteNode":               reflect.TypeOf(func(pb, string) error { return nil }),
+		"SaveCompositions":         reflect.TypeOf(func(pb, []workspace.BuildComposition) error { return nil }),
+		"LoadWorkspaceSession":     reflect.TypeOf(func(pb) (*workspace.WorkspaceSessionState, error) { return nil, nil }),
+		"SaveWorkspaceSession":     reflect.TypeOf(func(pb, workspace.WorkspaceSessionState) error { return nil }),
 	}
 	for name, fn := range sigs {
 		if got := reflect.TypeOf(fn); got != wantSigs[name] {
