@@ -32,9 +32,8 @@ import (
 // and breaks the ligature pairs --, <<, >>, ,, !` and ?` by writing \kern0pt
 // between the two characters ("---" becomes "-\kern0pt-\kern0pt-"). A zero
 // kern separates the glyph nodes, so it also stops the OpenType ligatures of
-// lualatex/xelatex with fontspec, where an empty group {} does not (D-18,
-// amended); it adds no line-break point, since a kern is a breakpoint only when
-// glue follows it. A pair is broken also when a removed control character
+// lualatex with fontspec, where an empty group {} does not (D-18, amended). It
+// adds no line-break point: a kern is a breakpoint only when glue follows it. A pair is broken also when a removed control character
 // stood between its two halves, since removing it would otherwise join them. Typographic Unicode quotes and
 // dashes (“ ” ‘ ’ – —) are not ligatures and pass through untouched.
 //
