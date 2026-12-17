@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log/slog"
 	"sync"
+	"time"
 
 	"github.com/benyallan/luz-writer/internal/bridge"
 	"github.com/benyallan/luz-writer/internal/compiler/engines"
@@ -27,10 +28,24 @@ type EmitFunc func(ctx context.Context, name string, data ...any)
 // directory, or "" when the user cancels. In the app it wraps runtime.OpenDirectoryDialog.
 type DirectoryDialogFunc func(ctx context.Context, title string) (string, error)
 
+// QuitFunc quits the application. In the app it is runtime.Quit.
+type QuitFunc func(ctx context.Context)
+
+// BeforeCloseEvent is the Wails runtime event (not an EventHub topic) that asks the main window
+// to save its pending edits and then quit (LW-204, frontend/src/lifecycle/closeGuard.ts).
+const BeforeCloseEvent = "app:before-close"
+
+// closeGrace is how long OnBeforeClose waits for the window to quit by itself before quitting
+// anyway. It is longer than the window's own flush timeout.
+const closeGrace = 5 * time.Second
+
 // Options configure New.
 type Options struct {
 	// Emit forwards hub events to the main window. Nil means no window (tests, headless).
 	Emit EmitFunc
+	// Quit quits the app; OnBeforeClose uses it when the window does not answer. Nil means
+	// OnBeforeClose never holds a close.
+	Quit QuitFunc
 	// OpenDirectoryDialog backs ProjectBridge's interactive methods (D-40). Nil means no
 	// dialog: those methods fail with ERR_INTERNAL.
 	OpenDirectoryDialog DirectoryDialogFunc
@@ -54,6 +69,9 @@ type App struct {
 	hub    *events.Hub
 	emit   EmitFunc
 	dialog DirectoryDialogFunc
+	quit   QuitFunc
+	// afterFunc schedules OnBeforeClose's fallback quit; time.AfterFunc outside tests.
+	afterFunc func(d time.Duration, f func())
 
 	// ctx lives from New to OnShutdown; long calls that take it (engine detection) stop when
 	// it is cancelled.
@@ -69,6 +87,8 @@ type App struct {
 	started bool
 	// uiCtx is the Wails context of OnStartup; the folder dialog needs it.
 	uiCtx context.Context
+	// closing is set by the first OnBeforeClose: the next close goes through.
+	closing bool
 }
 
 // New builds every Core service and bridge. It fails only on a wiring error.
@@ -148,6 +168,8 @@ func New(opts Options) (*App, error) {
 		hub:        hub,
 		emit:       opts.Emit,
 		dialog:     opts.OpenDirectoryDialog,
+		quit:       opts.Quit,
+		afterFunc:  func(d time.Duration, f func()) { time.AfterFunc(d, f) },
 		Document:   document,
 		Typography: typography,
 		Export:     export,
@@ -205,6 +227,24 @@ func (a *App) pickDirectory(title string) (string, error) {
 		return "", errNotStarted
 	}
 	return a.dialog(ctx, title)
+}
+
+// OnBeforeClose is the wails.Run OnBeforeClose hook (LW-204). The first close request is held:
+// the main window receives BeforeCloseEvent, saves its pending edits and calls the runtime
+// Quit, whose close this hook then lets through. If the window does not quit within
+// closeGrace (no frontend, a hung save), the app quits anyway. Without Emit or Quit nothing is
+// held.
+func (a *App) OnBeforeClose(ctx context.Context) (prevent bool) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.closing || a.emit == nil || a.quit == nil {
+		return false
+	}
+	a.closing = true
+	a.emit(ctx, BeforeCloseEvent)
+	quit := a.quit
+	a.afterFunc(closeGrace, func() { quit(ctx) })
+	return true
 }
 
 // OnShutdown is the wails.Run OnShutdown hook: it cancels the app context and a running batch

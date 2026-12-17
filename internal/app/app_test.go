@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -258,4 +259,55 @@ func TestApp_NoFolderDialogWithoutOption(t *testing.T) {
 	a.OnStartup(context.Background())
 	_, err := a.Project.OpenProjectInteractive()
 	wantBridgeCode(t, err, bridge.ErrInternal)
+}
+
+// LW-204: the first close is held and the window is asked to save; the close the window then
+// triggers goes through; without an answer the fallback quits after closeGrace.
+func TestOnBeforeClose_HoldsFirstCloseAndAsksTheWindowToSave(t *testing.T) {
+	var mu sync.Mutex
+	var emitted []string
+	emit := func(_ context.Context, name string, _ ...any) {
+		mu.Lock()
+		defer mu.Unlock()
+		emitted = append(emitted, name)
+	}
+	a := newApp(t, emit)
+	quits := 0
+	a.quit = func(context.Context) { quits++ }
+	var scheduled time.Duration
+	var fallback func()
+	a.afterFunc = func(d time.Duration, f func()) { scheduled, fallback = d, f }
+
+	ctx := context.Background()
+	if !a.OnBeforeClose(ctx) {
+		t.Fatal("first close was not held")
+	}
+	mu.Lock()
+	got := slices.Clone(emitted)
+	mu.Unlock()
+	if !slices.Contains(got, BeforeCloseEvent) {
+		t.Fatalf("emitted %v, want %q", got, BeforeCloseEvent)
+	}
+	if scheduled != closeGrace || fallback == nil {
+		t.Fatalf("fallback scheduled after %v", scheduled)
+	}
+	if a.OnBeforeClose(ctx) {
+		t.Fatal("second close (the window's Quit) was held")
+	}
+	fallback()
+	if quits != 1 {
+		t.Fatalf("fallback quit %d times", quits)
+	}
+}
+
+func TestOnBeforeClose_WithoutWindowNeverHolds(t *testing.T) {
+	a := newApp(t, nil)
+	a.quit = func(context.Context) { t.Fatal("quit called") }
+	if a.OnBeforeClose(context.Background()) {
+		t.Fatal("close held without a window to answer")
+	}
+	b := newApp(t, func(context.Context, string, ...any) {})
+	if b.OnBeforeClose(context.Background()) {
+		t.Fatal("close held without a Quit function")
+	}
 }
