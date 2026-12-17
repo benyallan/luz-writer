@@ -1,0 +1,303 @@
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { flushPromises, mount } from '@vue/test-utils'
+import { createPinia, setActivePinia } from 'pinia'
+import { setTransport, type BridgeError, type Transport } from '../../bridge'
+import type { ProjectManifest } from '../../types/manifest'
+import { useWorkspaceStore } from '../workspace'
+import { useLayoutStore } from '../layout'
+import WelcomeScreen from '../../components/welcome/WelcomeScreen.vue'
+import App from '../../App.vue'
+
+function manifest(id: string, title = `Book ${id}`): ProjectManifest {
+  return {
+    schemaVersion: '1.0.0',
+    projectId: id,
+    title,
+    authors: [],
+    defaultLanguage: 'pt-BR',
+    engineConfig: { defaultEngine: 'lualatex', preambleOptions: {}, customPreambleFile: null },
+    tree: [{ id: 'n1', title: 'Chapter', slug: 'chapter', hasContent: true, excludeFromDefaultBuild: false, children: [] }],
+    compositions: [],
+    exportProfiles: [],
+  }
+}
+
+const notOpen: BridgeError = { code: 'ERR_PROJECT_NOT_OPEN', message: 'no project is open' }
+
+type Handler = (args: unknown[]) => unknown
+
+/** Fake transport: answers calls from `handlers` (a thrown/rejected value rejects) and lets tests emit hub envelopes. */
+class FakeTransport implements Transport {
+  calls: [string, unknown[]][] = []
+  handlers: Record<string, Handler> = {}
+  private subs = new Map<string, Set<(p: unknown) => void>>()
+  private seq = 0
+
+  call<T>(method: string, args: unknown[]): Promise<T> {
+    this.calls.push([method, args])
+    const h = this.handlers[method]
+    if (!h) return Promise.reject({ code: 'ERR_INTERNAL', message: `unexpected call ${method}` })
+    try {
+      return Promise.resolve(h(args) as T)
+    } catch (e) {
+      return Promise.reject(e)
+    }
+  }
+
+  on(topic: string, cb: (p: unknown) => void): () => void {
+    const set = this.subs.get(topic) ?? new Set()
+    this.subs.set(topic, set)
+    set.add(cb)
+    return () => set.delete(cb)
+  }
+
+  emit(topic: string, payload: unknown, originWindowId?: string): void {
+    const env = { topic, seq: ++this.seq, payload, ...(originWindowId ? { originWindowId } : {}) }
+    for (const cb of [...(this.subs.get(topic) ?? [])]) cb(env)
+  }
+
+  methods(): string[] {
+    return this.calls.map(([m]) => m)
+  }
+}
+
+function reject(e: BridgeError): Handler {
+  return () => {
+    throw e
+  }
+}
+
+let t: FakeTransport
+
+beforeEach(() => {
+  t = new FakeTransport()
+  setTransport(t)
+  setActivePinia(createPinia())
+})
+
+afterEach(() => setTransport(null))
+
+describe('useWorkspaceStore: project lifecycle', () => {
+  it('starts closed', () => {
+    const s = useWorkspaceStore()
+    expect(s.manifest).toBeNull()
+    expect(s.isOpen).toBe(false)
+    expect(s.lastError).toBeNull()
+  })
+
+  it('init loads the project Go has open, and treats ERR_PROJECT_NOT_OPEN as none', async () => {
+    t.handlers['ProjectBridge.GetActiveProject'] = () => manifest('p1')
+    const s = useWorkspaceStore()
+    await s.init()
+    expect(s.manifest?.projectId).toBe('p1')
+
+    setActivePinia(createPinia())
+    t.handlers['ProjectBridge.GetActiveProject'] = reject(notOpen)
+    const s2 = useWorkspaceStore()
+    await s2.init()
+    expect(s2.isOpen).toBe(false)
+    expect(s2.lastError).toBeNull()
+  })
+
+  it('createProject sends the trimmed name (no path) and opens the result', async () => {
+    t.handlers['ProjectBridge.CreateProjectInteractive'] = ([title]) => manifest('p1', String(title))
+    const s = useWorkspaceStore()
+    await s.createProject('  Meu Livro ')
+    expect(t.calls).toEqual([['ProjectBridge.CreateProjectInteractive', ['Meu Livro', '']]])
+    expect(s.isOpen).toBe(true)
+    expect(s.manifest?.title).toBe('Meu Livro')
+  })
+
+  it('openProject opens what Go returns; closeProject closes', async () => {
+    t.handlers['ProjectBridge.OpenProjectInteractive'] = () => manifest('p2')
+    t.handlers['ProjectBridge.CloseProject'] = () => undefined
+    const s = useWorkspaceStore()
+    await s.openProject()
+    expect(t.calls[0]).toEqual(['ProjectBridge.OpenProjectInteractive', []])
+    expect(s.manifest?.projectId).toBe('p2')
+    await s.closeProject()
+    expect(s.isOpen).toBe(false)
+    expect(s.manifest).toBeNull()
+  })
+
+  it('a cancelled dialog (null) changes nothing', async () => {
+    t.handlers['ProjectBridge.OpenProjectInteractive'] = () => manifest('p1')
+    const s = useWorkspaceStore()
+    await s.openProject()
+    t.handlers['ProjectBridge.OpenProjectInteractive'] = () => null
+    t.handlers['ProjectBridge.CreateProjectInteractive'] = () => null
+    await s.openProject()
+    await s.createProject('X')
+    expect(s.manifest?.projectId).toBe('p1')
+    expect(s.lastError).toBeNull()
+  })
+
+  it.each([
+    ['createProject', 'ProjectBridge.CreateProjectInteractive', (s: ReturnType<typeof useWorkspaceStore>) => s.createProject('X')],
+    ['openProject', 'ProjectBridge.OpenProjectInteractive', (s: ReturnType<typeof useWorkspaceStore>) => s.openProject()],
+    ['closeProject', 'ProjectBridge.CloseProject', (s: ReturnType<typeof useWorkspaceStore>) => s.closeProject()],
+  ])('a rejected %s leaves the state unchanged and surfaces the code', async (_, method, run) => {
+    t.handlers['ProjectBridge.OpenProjectInteractive'] = () => manifest('p1')
+    const s = useWorkspaceStore()
+    await s.openProject()
+    const before = s.manifest
+    const err: BridgeError = { code: 'ERR_VALIDATION_FAILED', message: 'target directory is not empty' }
+    t.handlers[method] = reject(err)
+
+    await expect(run(s)).resolves.toBeUndefined()
+
+    expect(s.manifest).toBe(before)
+    expect(s.isOpen).toBe(true)
+    expect(s.lastError).toEqual(err)
+    expect(s.busy).toBe(false)
+    s.dismissError()
+    expect(s.lastError).toBeNull()
+  })
+
+  it('runs one create/open at a time (one folder dialog)', async () => {
+    let release: (m: ProjectManifest) => void = () => {}
+    t.handlers['ProjectBridge.OpenProjectInteractive'] = () => new Promise<ProjectManifest>((r) => (release = r))
+    const s = useWorkspaceStore()
+    const first = s.openProject()
+    expect(s.busy).toBe(true)
+    await s.openProject()
+    await s.createProject('X')
+    expect(t.methods()).toEqual(['ProjectBridge.OpenProjectInteractive'])
+    release(manifest('p1'))
+    await first
+    expect(s.busy).toBe(false)
+    expect(s.manifest?.projectId).toBe('p1')
+  })
+
+  it('opening a different project resets the layout; the same project keeps it', async () => {
+    t.handlers['ProjectBridge.OpenProjectInteractive'] = () => manifest('p1')
+    const s = useWorkspaceStore()
+    const layout = useLayoutStore()
+    await s.openProject()
+    layout.open({ id: 't1', kind: 'node-editor', targetId: 'n1', title: 'Chapter', pinned: false })
+
+    t.emit('project:manifest-updated', manifest('p1', 'Renamed'))
+    expect(layout.root.type === 'tabGroup' && layout.root.tabs.length).toBe(1)
+
+    t.emit('project:manifest-updated', manifest('p2'))
+    expect(layout.root.type === 'tabGroup' && layout.root.tabs.length).toBe(0)
+  })
+})
+
+describe('useWorkspaceStore: project:manifest-updated', () => {
+  it('replaces the manifest, including the echo of this window\'s own mutation (origin "")', () => {
+    const s = useWorkspaceStore()
+    t.emit('project:manifest-updated', manifest('p1'))
+    expect(s.manifest?.projectId).toBe('p1')
+    const next = manifest('p1', 'Renamed')
+    t.emit('project:manifest-updated', next)
+    expect(s.manifest).toEqual(next)
+  })
+
+  it('ignores payloads that are not a manifest', () => {
+    const s = useWorkspaceStore()
+    t.emit('project:manifest-updated', manifest('p1'))
+    t.emit('project:manifest-updated', { nope: true })
+    t.emit('project:manifest-updated', null)
+    expect(s.manifest?.projectId).toBe('p1')
+  })
+})
+
+describe('useWorkspaceStore: tree actions', () => {
+  it('call the bridge with the given arguments', async () => {
+    const created = { id: 'n2', title: 'New', slug: 'new', hasContent: true, excludeFromDefaultBuild: false, children: [] }
+    t.handlers['ProjectBridge.CreateNode'] = () => created
+    for (const m of ['RenameNode', 'MoveNode', 'DeleteNode', 'UpdateNodeMetadata']) {
+      t.handlers[`ProjectBridge.${m}`] = () => undefined
+    }
+    const s = useWorkspaceStore()
+    const req = { parentId: '', title: 'New', role: 'chapter', hasContent: true }
+
+    await expect(s.createNode(req)).resolves.toEqual(created)
+    await expect(s.renameNode('n1', 'T')).resolves.toBe(true)
+    await expect(s.moveNode('n1', 'p', 0)).resolves.toBe(true)
+    await expect(s.deleteNode('n1')).resolves.toBe(true)
+    await expect(s.updateNodeMetadata('n1', 'chapter', true, { 'com.x': { a: 1 } })).resolves.toBe(true)
+
+    expect(t.calls).toEqual([
+      ['ProjectBridge.CreateNode', [req]],
+      ['ProjectBridge.RenameNode', ['n1', 'T']],
+      ['ProjectBridge.MoveNode', ['n1', 'p', 0]],
+      ['ProjectBridge.DeleteNode', ['n1']],
+      ['ProjectBridge.UpdateNodeMetadata', ['n1', 'chapter', true, { 'com.x': { a: 1 } }]],
+    ])
+  })
+
+  it('a rejected tree action keeps the manifest and surfaces the code', async () => {
+    const s = useWorkspaceStore()
+    t.emit('project:manifest-updated', manifest('p1'))
+    const before = s.manifest
+    t.handlers['ProjectBridge.DeleteNode'] = reject({ code: 'ERR_LAST_NODE_PROTECTED', message: 'last content node' })
+    t.handlers['ProjectBridge.CreateNode'] = reject({ code: 'ERR_VALIDATION_FAILED', message: 'bad title' })
+
+    await expect(s.deleteNode('n1')).resolves.toBe(false)
+    expect(s.lastError?.code).toBe('ERR_LAST_NODE_PROTECTED')
+    await expect(s.createNode({ parentId: '', title: '', role: '', hasContent: true })).resolves.toBeNull()
+    expect(s.lastError?.code).toBe('ERR_VALIDATION_FAILED')
+    expect(s.manifest).toBe(before)
+  })
+})
+
+describe('WelcomeScreen', () => {
+  it('creates with the typed name and opens; buttons disable while busy', async () => {
+    let release: (m: ProjectManifest | null) => void = () => {}
+    t.handlers['ProjectBridge.CreateProjectInteractive'] = () => new Promise((r) => (release = r))
+    const w = mount(WelcomeScreen)
+    const createBtn = w.get('[data-testid="luz-welcome-create-button"]')
+    expect(createBtn.attributes('disabled')).toBeDefined()
+
+    await w.get('[data-testid="luz-welcome-name"]').setValue('Livro')
+    expect(createBtn.attributes('disabled')).toBeUndefined()
+    await w.get('[data-testid="luz-welcome-create"]').trigger('submit')
+
+    expect(t.calls).toEqual([['ProjectBridge.CreateProjectInteractive', ['Livro', '']]])
+    expect(w.get('[data-testid="luz-welcome-open-button"]').attributes('disabled')).toBeDefined()
+    release(null)
+    await flushPromises()
+    expect(w.get('[data-testid="luz-welcome-open-button"]').attributes('disabled')).toBeUndefined()
+    w.unmount()
+  })
+
+  it('open button asks Go for a folder', async () => {
+    t.handlers['ProjectBridge.OpenProjectInteractive'] = () => null
+    const w = mount(WelcomeScreen)
+    await w.get('[data-testid="luz-welcome-open-button"]').trigger('click')
+    expect(t.methods()).toEqual(['ProjectBridge.OpenProjectInteractive'])
+    w.unmount()
+  })
+})
+
+describe('App', () => {
+  it('shows the welcome screen with no project, the layout once one is open, and errors as a toast', async () => {
+    t.handlers['ProjectBridge.GetActiveProject'] = reject(notOpen)
+    t.handlers['ProjectBridge.OpenProjectInteractive'] = () => manifest('p1', 'Meu Livro')
+    t.handlers['ProjectBridge.CloseProject'] = reject({ code: 'ERR_INTERNAL', message: 'disk on fire' })
+    const pinia = createPinia()
+    setActivePinia(pinia)
+    const w = mount(App, { global: { plugins: [pinia] } })
+    await flushPromises()
+
+    expect(w.find('[data-testid="luz-welcome"]').exists()).toBe(true)
+    expect(w.find('[data-testid="luz-layout"]').exists()).toBe(false)
+    expect(w.find('[data-testid="luz-toast"]').exists()).toBe(false)
+
+    await w.get('[data-testid="luz-welcome-open-button"]').trigger('click')
+    await flushPromises()
+    expect(w.find('[data-testid="luz-welcome"]').exists()).toBe(false)
+    expect(w.find('[data-testid="luz-layout"]').exists()).toBe(true)
+    expect(w.get('[data-testid="luz-project-title"]').text()).toBe('Meu Livro')
+
+    await useWorkspaceStore().closeProject()
+    await flushPromises()
+    const toast = w.get('[data-testid="luz-toast"]')
+    expect(toast.text()).toContain('ERR_INTERNAL')
+    await w.get('[data-testid="luz-toast-dismiss"]').trigger('click')
+    expect(w.find('[data-testid="luz-toast"]').exists()).toBe(false)
+    w.unmount()
+  })
+})
