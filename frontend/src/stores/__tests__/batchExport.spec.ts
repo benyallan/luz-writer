@@ -8,6 +8,7 @@ import {
   diagnosticNodeId,
   groupBySeverity,
   runProgress,
+  SETTLE_QUIET_MS,
   useBatchExportStore,
   type Diagnostic,
   type ProfileRun,
@@ -127,6 +128,10 @@ describe('preflight check', () => {
 })
 
 describe('state machine driven by export:* events', () => {
+  beforeEach(() => vi.useFakeTimers())
+  afterEach(() => vi.useRealTimers())
+  const quiet = () => vi.advanceTimersByTime(SETTLE_QUIET_MS)
+
   it('idle ⇒ running ⇒ completed, with per-profile progress', async () => {
     const s = useBatchExportStore()
     expect(s.status).toBe('idle')
@@ -149,6 +154,8 @@ describe('state machine driven by export:* events', () => {
 
     t.emit('export:started', { buildId: BUILD, profileId: B })
     t.emit('export:completed', { buildId: BUILD, profileId: B, outputPath: '/abs/b.pdf', pageCount: 1, durationMs: 5 })
+    expect(s.status).toBe('running')
+    quiet()
     expect(s.status).toBe('completed')
   })
 
@@ -159,6 +166,7 @@ describe('state machine driven by export:* events', () => {
     t.emit('export:failed', { buildId: BUILD, profileId: B, error: { code: 'ERR_VALIDATION_FAILED', message: 'nothing to export' } })
     expect(run(B).status).toBe('failed')
     expect(run(B).error?.message).toBe('nothing to export')
+    quiet()
     expect(s.status).toBe('failed')
 
     t.emit('export:failed', { buildId: BUILD, profileId: A, error: { code: 'ERR_INTERNAL', message: 'cleanup' } })
@@ -190,7 +198,44 @@ describe('state machine driven by export:* events', () => {
     t.emit('export:failed', { buildId: BUILD, profileId: A, error: cancelled })
     t.emit('export:failed', { buildId: BUILD, profileId: B, error: cancelled })
     expect(run(A).status).toBe('cancelled')
+    quiet()
     expect(s.status).toBe('cancelled')
+  })
+
+  it('a split profile with several files is not reported finished before the quiet window', async () => {
+    const s = useBatchExportStore()
+    await s.run()
+    t.emit('export:failed', { buildId: BUILD, profileId: B, error: { code: 'ERR_INTERNAL', message: 'x' } })
+    t.emit('export:completed', { buildId: BUILD, profileId: A, outputPath: '/a-ch1.pdf', pageCount: 1, durationMs: 1 })
+    vi.advanceTimersByTime(SETTLE_QUIET_MS - 1)
+    expect(s.status).toBe('running')
+    t.emit('export:completed', { buildId: BUILD, profileId: A, outputPath: '/a-ch2.pdf', pageCount: 2, durationMs: 1 })
+    vi.advanceTimersByTime(SETTLE_QUIET_MS - 1)
+    expect(s.status).toBe('running')
+    vi.advanceTimersByTime(1)
+    expect(s.status).toBe('failed')
+    expect(run(A).outputs.map((o) => o.fileName)).toEqual(['a-ch1.pdf', 'a-ch2.pdf'])
+  })
+
+  it('a late event of the previous batch never claims the next one', async () => {
+    const s = useBatchExportStore()
+    await s.run()
+    t.emit('export:completed', { buildId: BUILD, profileId: A, outputPath: '/a.pdf', pageCount: 1, durationMs: 1 })
+    t.emit('export:completed', { buildId: BUILD, profileId: B, outputPath: '/b.pdf', pageCount: 1, durationMs: 1 })
+    quiet()
+    expect(s.status).toBe('completed')
+
+    let resolve!: (id: string) => void
+    t.runResult = new Promise((r) => { resolve = r })
+    const next = s.run()
+    t.emit('export:failed', { buildId: BUILD, profileId: A, error: { code: 'ERR_INTERNAL', message: 'late' } })
+    expect(s.buildId).toBeNull()
+    expect(run(A).status).toBe('queued')
+    resolve('01JBUILD200000000000000000')
+    await next
+    expect(s.buildId).toBe('01JBUILD200000000000000000')
+    t.emit('export:completed', { buildId: '01JBUILD200000000000000000', profileId: A, outputPath: '/a.pdf', pageCount: 1, durationMs: 1 })
+    expect(run(A).status).toBe('completed')
   })
 
   it('a RunBatchExport rejection fails the batch', async () => {
@@ -254,12 +299,23 @@ describe('BatchExportPanel and DiagnosticsList', () => {
     t.emit('export:completed', { buildId: BUILD, profileId: A, outputPath: '/a.pdf', pageCount: 1, durationMs: 1 })
     t.emit('export:completed', { buildId: BUILD, profileId: B, outputPath: '/b.pdf', pageCount: 1, durationMs: 1 })
     t.preflight = { [A]: [ERR()] }
+    await new Promise((r) => setTimeout(r, SETTLE_QUIET_MS + 20))
     await flushPromises()
     await w.find('[data-testid="luz-batch-check"]').trigger('click')
     await flushPromises()
     const rowA = w.find(`[data-profile-id="${A}"]`)
     expect(rowA.find('[data-testid="luz-batch-profile-status"]').text()).toBe('Done')
     expect(rowA.find('[data-testid="luz-batch-profile-blocked"]').exists()).toBe(true)
+  })
+
+  it('lists every output, even two with the same file name', async () => {
+    const w = await mountPanel()
+    await w.find('[data-testid="luz-batch-run"]').trigger('click')
+    await flushPromises()
+    t.emit('export:completed', { buildId: BUILD, profileId: A, outputPath: '/x/book.pdf', pageCount: 1, durationMs: 1 })
+    t.emit('export:completed', { buildId: BUILD, profileId: A, outputPath: '/y/book.pdf', pageCount: 2, durationMs: 1 })
+    await flushPromises()
+    expect(w.findAll('[data-testid="luz-batch-output"]')).toHaveLength(2)
   })
 
   it('does not run with unsaved profile changes', async () => {

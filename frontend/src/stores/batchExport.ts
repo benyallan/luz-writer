@@ -13,10 +13,13 @@
 //     export:failed     the profile failed (a pre-start failure has no export:started)
 //   Every started profile ends with export:failed or export:completed (LW-207). A profile can
 //   get export:completed and then export:failed (files written, then a cleanup failure): the
-//   failure wins. The batch ends when every requested profile has a terminal event.
+//   failure wins. A split_per_node profile gets one export:completed per file, with no event
+//   saying the last one came: the batch ends when every requested profile has a terminal event
+//   AND no event of the build arrived for SETTLE_QUIET_MS (LW-211).
 // - Events may reach the window in any order across topics, and before RunBatchExport
 //   resolves: while the batch id is unknown, events of the requested profiles are accepted
-//   and the first one fixes the id; later, events of another build are ignored.
+//   and the first one fixes the id (never the id of an earlier batch); later, events of another
+//   build are ignored.
 // - Cancel ⇒ CancelActiveBatchExport. The profiles still running or queued then fail with a
 //   cancelled error (details.cancelled), shown as "cancelled".
 // - I-01: export:completed carries the output's absolute path. Only its file name is kept.
@@ -62,6 +65,9 @@ interface ProgressPayload { buildId: string, profileId: string, stage: string }
 interface PreflightPayload { buildId: string, profileId: string, blocked: boolean, diagnostics: Diagnostic[] | null }
 interface CompletedPayload { buildId: string, profileId: string, outputPath: string, pageCount: number, durationMs: number }
 interface FailedPayload { buildId: string, profileId: string, error: unknown }
+
+/** Quiet time after the last event of a batch before it is reported finished (LW-211). */
+export const SETTLE_QUIET_MS = 400
 
 /** Pipeline stages in order (internal/exporter/pipeline.go). */
 export const STAGES = ['preflight', 'preamble', 'body', 'tex', 'metrics', 'copy'] as const
@@ -137,6 +143,16 @@ export const useBatchExportStore = defineStore('batchExport', () => {
   const startError = ref<BridgeError | null>(null)
   const cancelRequested = ref(false)
   let checkSeq = 0
+  /** Build ids of earlier batches: their late events never belong to the current one. */
+  const pastBuildIds = new Set<string>()
+  let settleTimer: ReturnType<typeof setTimeout> | null = null
+
+  function clearSettle(): void {
+    if (settleTimer !== null) {
+      clearTimeout(settleTimer)
+      settleTimer = null
+    }
+  }
 
   /** Saved profiles with enabledInBatch (Go exports the saved manifest, not a draft). */
   const enabledProfiles = computed<ExportProfile[]>(() =>
@@ -187,6 +203,8 @@ export const useBatchExportStore = defineStore('batchExport', () => {
     const ids = runnableIds.value
     const names = new Map(enabledProfiles.value.map((p) => [p.id, p.name]))
     runs.value = ids.map((id) => ({ profileId: id, name: names.get(id) ?? id, status: 'queued', stage: null, outputs: [], error: null }))
+    clearSettle()
+    if (buildId.value !== null) pastBuildIds.add(buildId.value)
     buildId.value = null
     startError.value = null
     cancelRequested.value = false
@@ -194,6 +212,7 @@ export const useBatchExportStore = defineStore('batchExport', () => {
     try {
       const id = await ExportBridge.RunBatchExport(ids)
       if (buildId.value === null && status.value === 'running') buildId.value = id
+      else if (buildId.value !== null && buildId.value !== id) pastBuildIds.add(id)
     } catch (e) {
       startError.value = toBridgeError(e)
       status.value = 'failed'
@@ -220,6 +239,7 @@ export const useBatchExportStore = defineStore('batchExport', () => {
       if (p.buildId !== buildId.value) return undefined
     } else {
       if (status.value !== 'running') return undefined
+      if (typeof p.buildId === 'string' && pastBuildIds.has(p.buildId)) return undefined
       const r = runOf(p.profileId)
       if (!r) return undefined
       if (typeof p.buildId === 'string' && p.buildId !== '') buildId.value = p.buildId
@@ -228,7 +248,23 @@ export const useBatchExportStore = defineStore('batchExport', () => {
     return runOf(p.profileId)
   }
 
+  /** Called after every accepted event: (re)starts the quiet window once every run is
+   *  terminal, and reports the batch when it elapses. A late failure after the batch was
+   *  reported updates it again. */
   function settle(): void {
+    clearSettle()
+    if (runs.value.some((r) => !TERMINAL.has(r.status))) return
+    if (status.value !== 'running') {
+      finish()
+      return
+    }
+    settleTimer = setTimeout(() => {
+      settleTimer = null
+      finish()
+    }, SETTLE_QUIET_MS)
+  }
+
+  function finish(): void {
     if (runs.value.some((r) => !TERMINAL.has(r.status))) return
     if (cancelRequested.value || runs.value.some((r) => r.status === 'cancelled')) status.value = 'cancelled'
     else if (runs.value.some((r) => r.status === 'failed')) status.value = 'failed'
@@ -238,6 +274,7 @@ export const useBatchExportStore = defineStore('batchExport', () => {
   useLuzEvent<StartedPayload>('export:started', (p) => {
     const r = accept(p)
     if (r && r.status === 'queued') r.status = 'running'
+    if (r) settle()
   })
 
   useLuzEvent<ProgressPayload>('export:progress', (p) => {
@@ -245,10 +282,13 @@ export const useBatchExportStore = defineStore('batchExport', () => {
     if (!r || TERMINAL.has(r.status)) return
     r.status = 'running'
     r.stage = p.stage
+    settle()
   })
 
   useLuzEvent<PreflightPayload>('export:preflight', (p) => {
-    if (accept(p)) setDiagnostics(p.profileId, p.diagnostics)
+    if (!accept(p)) return
+    setDiagnostics(p.profileId, p.diagnostics)
+    settle()
   })
 
   useLuzEvent<CompletedPayload>('export:completed', (p) => {
@@ -275,6 +315,8 @@ export const useBatchExportStore = defineStore('batchExport', () => {
   /** Back to idle (keeps the diagnostics). Not while a batch runs. */
   function reset(): void {
     if (running.value) return
+    clearSettle()
+    if (buildId.value !== null) pastBuildIds.add(buildId.value)
     status.value = 'idle'
     runs.value = []
     buildId.value = null
