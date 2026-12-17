@@ -29,10 +29,13 @@ import (
 //
 //	" -> \textquotedbl{}   ' -> \textquotesingle{}   ` -> \textasciigrave{}
 //
-// and breaks the ligature pairs --, <<, >>, ,, !` and ?` by writing an empty
-// group {} between the two characters ("---" becomes "-{}-{}-"). A pair is
-// broken also when a removed control character stood between its two halves,
-// since removing it would otherwise join them. Typographic Unicode quotes and
+// and breaks the ligature pairs --, <<, >>, ,, !` and ?` by writing \kern0pt
+// between the two characters ("---" becomes "-\kern0pt-\kern0pt-"). A zero
+// kern separates the glyph nodes, so it also stops the OpenType ligatures of
+// lualatex/xelatex with fontspec, where an empty group {} does not (D-18,
+// amended); it adds no line-break point, since a kern is a breakpoint only when
+// glue follows it. A pair is broken also when a removed control character
+// stood between its two halves, since removing it would otherwise join them. Typographic Unicode quotes and
 // dashes (“ ” ‘ ’ – —) are not ligatures and pass through untouched.
 //
 // All other Unicode text passes through untouched (lualatex and xelatex read
@@ -48,7 +51,7 @@ func EscapeTeX(s string) string {
 		r, size := utf8.DecodeRuneInString(s[i:])
 		i += size
 		if r >= 0x20 && r != 0x7f && breaksLigature(prev, r) {
-			b.WriteString("{}")
+			b.WriteString(ligatureBreak)
 		}
 		if r == '\r' || r == '\n' || r == '\t' || r == '\v' || r == '\f' {
 			prev = ' '
@@ -101,8 +104,13 @@ func EscapeTeX(s string) string {
 	return b.String()
 }
 
+// ligatureBreak is written between the two characters of a TeX ligature pair
+// (D-18). The character after it is never a digit, a letter or a space, so it
+// cannot extend the dimension "0pt".
+const ligatureBreak = `\kern0pt`
+
 // breaksLigature reports whether a TeX input ligature forms when rune r
-// follows rune prev, so EscapeTeX must separate them with {}.
+// follows rune prev, so EscapeTeX must separate them with ligatureBreak.
 func breaksLigature(prev, r rune) bool {
 	switch r {
 	case '-', '<', '>', ',':

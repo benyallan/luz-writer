@@ -1,8 +1,8 @@
 in:  "Páginas 10--20 e 1990---2000."
-out: Páginas 10-{}-20 e 1990-{}-{}-2000.
+out: Páginas 10-\kern0pt-20 e 1990-\kern0pt-\kern0pt-2000.
 
 in:  "Ele disse: \"sim\" -- e 'não'."
-out: Ele disse: \textquotedbl{}sim\textquotedbl{} -{}- e \textquotesingle{}não\textquotesingle{}.
+out: Ele disse: \textquotedbl{}sim\textquotedbl{} -\kern0pt- e \textquotesingle{}não\textquotesingle{}.
 
 in:  "``citação à moda TeX''"
 out: \textasciigrave{}\textasciigrave{}citação à moda TeX\textquotesingle{}\textquotesingle{}
@@ -11,17 +11,17 @@ in:  "\"-, \"=, \"~, \"| e \"\" (atalhos do babel brazilian)"
 out: \textquotedbl{}-, \textquotedbl{}=, \textquotedbl{}\textasciitilde{}, \textquotedbl{}| e \textquotedbl{}\textquotedbl{} (atalhos do babel brazilian)
 
 in:  "<<guillemets>> e ,,aspas baixas"
-out: <{}<guillemets>{}> e ,{},aspas baixas
+out: <\kern0pt<guillemets>\kern0pt> e ,\kern0pt,aspas baixas
 
 in:  "¡Hola! !`Qué? ?`Por qué?"
-out: ¡Hola! !{}\textasciigrave{}Qué? ?{}\textasciigrave{}Por qué?
+out: ¡Hola! !\kern0pt\textasciigrave{}Qué? ?\kern0pt\textasciigrave{}Por qué?
 
 in:  "Já tipografado: “aspas”, ‘simples’, – e —, «assim»."
 out: Já tipografado: “aspas”, ‘simples’, – e —, «assim».
 
 in:  "-\x00- e -\n-"
-out: -{}- e - -
+out: -\kern0pt- e - -
 
 in:  "\\{}$&#^_%~ com \"aspas\" e --"
-out: \textbackslash{}\{\}\$\&\#\textasciicircum{}\_\%\textasciitilde{} com \textquotedbl{}aspas\textquotedbl{} e -{}-
+out: \textbackslash{}\{\}\$\&\#\textasciicircum{}\_\%\textasciitilde{} com \textquotedbl{}aspas\textquotedbl{} e -\kern0pt-
 

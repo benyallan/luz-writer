@@ -19,6 +19,7 @@ var texEscapes = []struct{ seq, lit string }{
 	{`\textquotedbl{}`, `"`},
 	{`\textquotesingle{}`, `'`},
 	{`\textasciigrave{}`, "`"},
+	{`\kern0pt`, ""}, // D-18 ligature break: no text
 	{`\{`, `{`},
 	{`\}`, `}`},
 	{`\$`, `$`},
@@ -33,9 +34,9 @@ var texEscapes = []struct{ seq, lit string }{
 var ligaturePairs = []string{"--", "<<", ">>", ",,", "!`", "?`"}
 
 // decodeTeX walks EscapeTeX output. It fails if a backslash starts anything
-// other than a known escape sequence, or if any reserved character, ASCII
-// quote, brace (other than the empty group {} that breaks a ligature) or
-// control character appears unescaped. On success it returns the literal text
+// other than a known escape sequence (\kern0pt, the ligature break, stands
+// for no text), or if any reserved character, ASCII quote, brace or control
+// character appears unescaped. On success it returns the literal text
 // the output stands for.
 func decodeTeX(out string) (string, error) {
 	var lit strings.Builder
@@ -54,10 +55,6 @@ func decodeTeX(out string) (string, error) {
 			if !matched {
 				return "", fmt.Errorf("unescaped command start at byte %d: %q", i, out[i:])
 			}
-			continue
-		}
-		if strings.HasPrefix(out[i:], "{}") {
-			i += 2 // empty group: a ligature break, no text
 			continue
 		}
 		switch {
