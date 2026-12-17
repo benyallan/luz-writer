@@ -1,0 +1,81 @@
+// The single entry point for Go calls and hub events. Components and stores
+// import from '@/bridge' (this module) only, never from wailsjs/ or window.go.
+//
+// Each service object has the generated binding's method names and types, but
+// every call goes through the window's Transport, so the same code runs in the
+// Wails window and in a companion window.
+
+import type * as ProjectBindings from '../../wailsjs/go/bridge/ProjectBridge'
+import type * as DocumentBindings from '../../wailsjs/go/bridge/DocumentBridge'
+import type * as TypographyBindings from '../../wailsjs/go/bridge/TypographyBridge'
+import type * as ExportBindings from '../../wailsjs/go/bridge/ExportBridge'
+import type { solver } from '../../wailsjs/go/models'
+import { getTransport } from './transport'
+
+export type { ast, engines, preflight, solver, workspace } from '../../wailsjs/go/models'
+export { ERROR_CODES, isBridgeError, toBridgeError } from './errors'
+export type { BridgeError, ErrorCode } from './errors'
+export { getTransport, setTransport, windowId, readWindowContext, WailsTransport, CompanionWsTransport } from './transport'
+export type { Transport, WindowContext } from './transport'
+export { useLuzEvent, isLuzEnvelope } from './useLuzEvent'
+export type { EventTopic, LuzEnvelope } from './useLuzEvent'
+
+/** Go workspace.PluginDataMap (not emitted by the Wails generator): namespace -> values. */
+export type PluginDataMap = Record<string, Record<string, unknown>>
+
+export type ProjectBridgeApi = Omit<typeof ProjectBindings, 'UpdateNodeMetadata'> & {
+  UpdateNodeMetadata(nodeId: string, role: string, excludeFromDefaultBuild: boolean, pluginData: PluginDataMap): Promise<void>
+}
+export type DocumentBridgeApi = typeof DocumentBindings
+export type TypographyBridgeApi = Omit<typeof TypographyBindings, 'SolvePreamble'> & {
+  SolvePreamble(engineId: string, userValues: Record<string, unknown>): Promise<solver.SolveResult>
+}
+export type ExportBridgeApi = typeof ExportBindings
+
+type MethodName<Api> = Extract<keyof Api, string>
+
+function service<Api>(name: string, methods: readonly MethodName<Api>[]): Api {
+  const api: Record<string, (...args: unknown[]) => Promise<unknown>> = {}
+  for (const m of methods) {
+    api[m] = (...args: unknown[]) => getTransport().call(`${name}.${m}`, args)
+  }
+  return Object.freeze(api) as unknown as Api
+}
+
+export const ProjectBridge = service<ProjectBridgeApi>('ProjectBridge', [
+  'CreateProject',
+  'OpenProject',
+  'CloseProject',
+  'GetActiveProject',
+  'CreateNode',
+  'RenameNode',
+  'MoveNode',
+  'UpdateNodeMetadata',
+  'DeleteNode',
+  'SaveCompositions',
+  'LoadWorkspaceSession',
+  'SaveWorkspaceSession',
+])
+
+export const DocumentBridge = service<DocumentBridgeApi>('DocumentBridge', [
+  'LoadNodeDocument',
+  'SaveNodeDocument',
+  'ListAllAnchors',
+  'ResolveCrossRef',
+  'ResolveAnnotationProposal',
+])
+
+export const TypographyBridge = service<TypographyBridgeApi>('TypographyBridge', [
+  'ListEngines',
+  'GetPreambleCatalog',
+  'SolvePreamble',
+  'SaveEngineConfig',
+])
+
+export const ExportBridge = service<ExportBridgeApi>('ExportBridge', [
+  'SaveExportProfiles',
+  'RunPreFlight',
+  'RunPreFlightAllEnabled',
+  'RunBatchExport',
+  'CancelActiveBatchExport',
+])
