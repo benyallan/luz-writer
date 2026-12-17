@@ -116,7 +116,7 @@ onUnmounted(() => uninstallCloseGuard?.())
   max-width: 420px;
   padding: 10px 12px;
   border: 1px solid var(--luz-border);
-  border-left: 3px solid #d9534f;
+  border-left: 3px solid var(--luz-danger);
   border-radius: 4px;
   background: var(--luz-bg-subtle);
   color: var(--luz-fg);

@@ -24,6 +24,7 @@
   --luz-bg-activity: #eaeef2;
   --luz-fg-muted: #57606a;
   --luz-focus-ring: #c26a00;
+  --luz-danger: #cf222e;
 }
 
 @media (prefers-color-scheme: dark) {
@@ -39,6 +40,7 @@
     --luz-bg-activity: #18191b;
     --luz-fg-muted: #a0a4aa;
     --luz-focus-ring: #f0a640;
+    --luz-danger: #f47067;
   }
 }
 
@@ -54,6 +56,7 @@
   --luz-bg-activity: #18191b;
   --luz-fg-muted: #a0a4aa;
   --luz-focus-ring: #f0a640;
+  --luz-danger: #f47067;
 }
 
 :root {

@@ -99,7 +99,29 @@ describe('useWorkspaceStore: project lifecycle', () => {
     expect(s2.lastError).toBeNull()
   })
 
-  it('createProject sends the trimmed name (no path) and opens the result', async () => {
+  it('init drops its result when a manifest event arrived while GetActiveProject ran (LW-201)', async () => {
+    let resolve!: (m: ProjectManifest) => void
+    t.handlers['ProjectBridge.GetActiveProject'] = () => new Promise<ProjectManifest>((r) => (resolve = r))
+    const s = useWorkspaceStore()
+    const loading = s.init()
+    t.emit('project:manifest-updated', manifest('p1', 'Newer'))
+    resolve(manifest('p1', 'Older'))
+    await loading
+    expect(s.manifest?.title).toBe('Newer')
+
+    setActivePinia(createPinia())
+    let rejectIt!: (e: unknown) => void
+    t.handlers['ProjectBridge.GetActiveProject'] = () => new Promise<ProjectManifest>((_, r) => (rejectIt = r))
+    const s2 = useWorkspaceStore()
+    const loading2 = s2.init()
+    t.emit('project:manifest-updated', manifest('p2'))
+    rejectIt({ code: 'ERR_INTERNAL', message: 'stale failure' })
+    await loading2
+    expect(s2.manifest?.projectId).toBe('p2')
+    expect(s2.lastError).toBeNull()
+  })
+
+    it('createProject sends the trimmed name (no path) and opens the result', async () => {
     t.handlers['ProjectBridge.CreateProjectInteractive'] = ([title]) => manifest('p1', String(title))
     const s = useWorkspaceStore()
     await s.createProject('  Meu Livro ')
