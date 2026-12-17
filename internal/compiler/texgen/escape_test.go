@@ -1,6 +1,10 @@
 package texgen_test
 
 import (
+	"flag"
+	"os"
+	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -30,7 +34,7 @@ func TestEscapeTeX(t *testing.T) {
 
 		// Plain and mixed text.
 		{"empty", ``, ``},
-		{"plain ascii untouched", `Hello, world! (1+1=2) [ok] "quote" 'x' <a>`, `Hello, world! (1+1=2) [ok] "quote" 'x' <a>`},
+		{"plain ascii untouched", `Hello, world! (1+1=2) [ok] <a>`, `Hello, world! (1+1=2) [ok] <a>`},
 		{"mixed sentence", `Save 50% & pay $10 for item #3_a`, `Save 50\% \& pay \$10 for item \#3\_a`},
 		{"math looking text", `x^2 + y_1 = {z}`, `x\textasciicircum{}2 + y\_1 = \{z\}`},
 		{"unicode untouched", `Ação — “citação” 日本語 🙂 ç`, `Ação — “citação” 日本語 🙂 ç`},
@@ -64,6 +68,31 @@ func TestEscapeTeX(t *testing.T) {
 		{"other C0 stripped", "a\x01\x07\x1b\x1fb", "ab"},
 		{"DEL stripped", "a\x7fb", "ab"},
 		{"only controls", "\x00\x01\x02", ""},
+
+		// D-18: ASCII quotes become literal glyph commands (no babel shorthand,
+		// no '' or `` ligature).
+		{"double quote", `"`, `\textquotedbl{}`},
+		{"single quote", `'`, `\textquotesingle{}`},
+		{"backtick", "`", `\textasciigrave{}`},
+		{"quoted word", `"quote" 'x'`, `\textquotedbl{}quote\textquotedbl{} \textquotesingle{}x\textquotesingle{}`},
+		{"TeX style quotes", "``a''", `\textasciigrave{}\textasciigrave{}a\textquotesingle{}\textquotesingle{}`},
+		{"babel brazilian shorthand", `"-x`, `\textquotedbl{}-x`},
+
+		// D-18: ligature pairs are broken with an empty group.
+		{"en dash ligature", `1--2`, `1-{}-2`},
+		{"em dash ligature", `a---b`, `a-{}-{}-b`},
+		{"single hyphen untouched", `well-known`, `well-known`},
+		{"guillemet open", `<<x`, `<{}<x`},
+		{"guillemet close", `x>>`, `x>{}>`},
+		{"triple angle", `<<<`, `<{}<{}<`},
+		{"low quote ligature", `a,,b`, `a,{},b`},
+		{"spanish exclamation", "!`", `!{}\textasciigrave{}`},
+		{"spanish question", "?`", `?{}\textasciigrave{}`},
+		{"mixed pair not a ligature", `-<>,`, `-<>,`},
+		{"pair split by space", `- -`, `- -`},
+		{"pair joined by stripped control", "-\x00-", `-{}-`},
+		{"pair split by line break", "-\n-", `- -`},
+		{"unicode dashes and quotes untouched", `– — “ ” ‘ ’ « »`, `– — “ ” ‘ ’ « »`},
 
 		// Invalid UTF-8 is replaced, never passed through.
 		{"invalid utf8 byte", "a\xffb", "a�b"},
@@ -164,5 +193,52 @@ func TestEscape_Deterministic(t *testing.T) {
 		if got != first {
 			t.Fatalf("escape output is not deterministic")
 		}
+	}
+}
+
+// ligatureGoldenInputs are author strings for the D-18 golden file: TeX input
+// ligatures, babel shorthands and the Unicode punctuation that must survive.
+var ligatureGoldenInputs = []string{
+	`Páginas 10--20 e 1990---2000.`,
+	`Ele disse: "sim" -- e 'não'.`,
+	"``citação à moda TeX''",
+	`"-, "=, "~, "| e "" (atalhos do babel brazilian)`,
+	`<<guillemets>> e ,,aspas baixas`,
+	"¡Hola! !`Qué? ?`Por qué?",
+	`Já tipografado: “aspas”, ‘simples’, – e —, «assim».`,
+	"-\x00- e -\n-",
+	`\{}$&#^_%~ com "aspas" e --`,
+}
+
+// TestEscapeTeX_LigaturesGolden pins EscapeTeX output for D-18 inputs in
+// testdata/escape/ligatures.golden (one "in"/"out" pair per input). Rewrite it
+// with go test -run LigaturesGolden -update and review the diff.
+func TestEscapeTeX_LigaturesGolden(t *testing.T) {
+	t.Parallel()
+	var b strings.Builder
+	for _, in := range ligatureGoldenInputs {
+		out := texgen.EscapeTeX(in)
+		if err := checkTeXSafe(out); err != nil {
+			t.Errorf("EscapeTeX(%q) = %q: %v", in, out, err)
+		}
+		b.WriteString("in:  " + strconv.Quote(in) + "\n")
+		b.WriteString("out: " + out + "\n\n")
+	}
+	got := b.String()
+	path := filepath.Join("testdata", "escape", "ligatures.golden")
+	if f := flag.Lookup("update"); f != nil && f.Value.String() == "true" {
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(got), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	want, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read golden (run with -update to create): %v", err)
+	}
+	if got != string(want) {
+		t.Errorf("output differs from %s\n got: %q\nwant: %q", path, got, want)
 	}
 }
