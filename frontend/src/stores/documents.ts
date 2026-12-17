@@ -10,6 +10,10 @@
 // - document:updated from another window (own echoes are dropped by useLuzEvent) reloads a clean
 //   entry, or marks a dirty one as in conflict: autosave stops until the author keeps their
 //   version (saved over the remote one) or loads the remote one.
+// - Conflict edges (LW-203): a conflict raised while our save runs keeps the entry dirty, so
+//   "Keep mine" saves again over the remote write; edits typed while a reload runs raise a
+//   conflict instead of being replaced; closing the last pane of an entry in conflict keeps
+//   the entry (and its local edits), so reopening the node shows the conflict again.
 // - Every content change bumps `rev` and records its `source`, so each editor applies changes
 //   that came from elsewhere (another pane, a reload) and ignores its own.
 import { defineStore } from 'pinia'
@@ -118,9 +122,16 @@ export const useDocumentsStore = defineStore('documents', () => {
     if (!entry) return
     const i = internal(nodeId)
     const seq = ++i.loadSeq
+    const edits = i.edits
     try {
       const document = await DocumentBridge.LoadNodeDocument(nodeId)
       if (i.loadSeq !== seq || entries.get(nodeId) !== entry) return
+      if (i.edits !== edits) {
+        // Edits were typed while this reload ran: replacing would lose them.
+        entry.conflict = true
+        cancelTimer(nodeId)
+        return
+      }
       entry.document = document
       entry.status = 'ready'
       entry.dirty = false
@@ -157,7 +168,11 @@ export const useDocumentsStore = defineStore('documents', () => {
     return entry
   }
 
-  /** Stops using nodeId's document; the last user saves pending edits and drops the entry. */
+  /**
+   * Stops using nodeId's document; the last user saves pending edits and drops the entry. An
+   * entry in conflict with unsaved edits is kept (its edits are not saved over the remote
+   * version, nor discarded): acquiring the node again shows the conflict.
+   */
   async function release(nodeId: string): Promise<void> {
     const i = internals.get(nodeId)
     if (!i || i.refs === 0) return
@@ -166,6 +181,7 @@ export const useDocumentsStore = defineStore('documents', () => {
     const entry = entries.get(nodeId)
     if (entry && !entry.conflict) await flush(nodeId)
     else await i.inflight
+    if (entry?.conflict && entry.dirty) return
     if (i.refs === 0) {
       cancelTimer(nodeId)
       entries.delete(nodeId)
@@ -215,7 +231,9 @@ export const useDocumentsStore = defineStore('documents', () => {
         try {
           await DocumentBridge.SaveNodeDocument(document, windowId)
           entry.error = null
-          if (i.edits === edits) entry.dirty = false
+          // A conflict raised during this save may be a remote write that landed after ours:
+          // stay dirty, so "Keep mine" saves the local version again.
+          if (i.edits === edits && !entry.conflict) entry.dirty = false
         } catch (e) {
           failed = true
           report(entry, e)

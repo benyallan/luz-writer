@@ -233,3 +233,65 @@ describe('useDocumentsStore: document:updated', () => {
     expect(docOf(e.document!)).toEqual(para('remote 2'))
   })
 })
+
+describe('useDocumentsStore: conflict edges (LW-203)', () => {
+  it('a conflict raised during our save keeps the entry dirty, so Keep mine saves again', async () => {
+    const s = useDocumentsStore()
+    const e = await ready(s)
+    let release: () => void = () => {}
+    t.handlers['DocumentBridge.SaveNodeDocument'] = () => new Promise<void>((r) => (release = r))
+    s.update('n1', para('mine'), 'p')
+    const saving = s.flush('n1')
+    await settle()
+    expect(e.saving).toBe(true)
+    t.emit('document:updated', { nodeId: 'n1', originWindowId: 'w2', revision: 2 }, 'w2')
+    expect(e.conflict).toBe(true)
+    release()
+    await saving
+    expect(e.dirty).toBe(true)
+
+    t.handlers['DocumentBridge.SaveNodeDocument'] = () => undefined
+    await s.keepMine('n1')
+    expect(t.saves()).toHaveLength(2)
+    expect((t.saves()[1]![0] as { doc: DocJSON }).doc).toEqual(para('mine'))
+    expect(e.dirty).toBe(false)
+  })
+
+  it('edits typed while a remote reload runs raise a conflict instead of being replaced', async () => {
+    const s = useDocumentsStore()
+    const e = await ready(s)
+    let resolveLoad: (d: unknown) => void = () => {}
+    t.handlers['DocumentBridge.LoadNodeDocument'] = () => new Promise((r) => (resolveLoad = r))
+    t.emit('document:updated', { nodeId: 'n1', originWindowId: 'w2', revision: 2 }, 'w2')
+    await settle()
+    expect(t.loads()).toBe(2)
+    s.update('n1', para('typed during reload'), 'p')
+    resolveLoad(nodeDoc('n1', 'remote 2'))
+    await settle()
+    expect(e.conflict).toBe(true)
+    expect(e.dirty).toBe(true)
+    expect(docOf(e.document!)).toEqual(para('typed during reload'))
+  })
+
+  it('closing the last pane of an entry in conflict keeps its edits; reopening shows the conflict', async () => {
+    const s = useDocumentsStore()
+    const e = await ready(s)
+    s.update('n1', para('mine'), 'p')
+    t.emit('document:updated', { nodeId: 'n1', originWindowId: 'w2', revision: 2 }, 'w2')
+    expect(e.conflict).toBe(true)
+    await s.release('n1')
+    expect(s.get('n1')).toBe(e)
+    expect(t.saves()).toEqual([])
+
+    const again = s.acquire('n1')
+    expect(again).toBe(e)
+    expect(again.conflict).toBe(true)
+    expect(docOf(again.document!)).toEqual(para('mine'))
+    expect(t.loads()).toBe(1)
+
+    await s.keepMine('n1')
+    expect(t.saves()).toHaveLength(1)
+    await s.release('n1')
+    expect(s.get('n1')).toBeUndefined()
+  })
+})
