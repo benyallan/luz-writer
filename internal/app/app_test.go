@@ -1,0 +1,215 @@
+package app
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/benyallan/luz-writer/internal/bridge"
+	"github.com/benyallan/luz-writer/internal/compiler/engines"
+	domain "github.com/benyallan/luz-writer/internal/domain/workspace"
+	"github.com/benyallan/luz-writer/internal/events"
+	"github.com/benyallan/luz-writer/internal/exporter"
+	"github.com/benyallan/luz-writer/internal/platform/ids"
+)
+
+// emitRec records what the app sends to the main window.
+type emitRec struct {
+	mu    sync.Mutex
+	calls []emitCall
+}
+
+type emitCall struct {
+	ctx  context.Context
+	name string
+	data []any
+}
+
+func (r *emitRec) emit(ctx context.Context, name string, data ...any) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.calls = append(r.calls, emitCall{ctx, name, data})
+}
+
+func (r *emitRec) got() []emitCall {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return append([]emitCall(nil), r.calls...)
+}
+
+// waitFor polls until cond holds; emitters run on their own goroutine.
+func waitFor(t *testing.T, cond func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(2 * time.Second)
+	for !cond() {
+		if time.Now().After(deadline) {
+			t.Fatal("condition not met in time")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+// newApp builds an App that never touches the user cache dir and runs no real program.
+func newApp(t *testing.T, emit EmitFunc) *App {
+	t.Helper()
+	cache, err := exporter.NewLuaCache(filepath.Join(t.TempDir(), "texmf-var"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, err := New(Options{Emit: emit, Runner: noRunner{}, LuaCache: cache})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	t.Cleanup(func() { a.OnShutdown(context.Background()) })
+	return a
+}
+
+// noRunner finds no program, so every engine is reported unavailable.
+type noRunner struct{ engines.CommandRunner }
+
+func (noRunner) LookPath(string) (string, error) { return "", errors.New("not found") }
+
+func wantBridgeCode(t *testing.T, err error, code bridge.ErrorCode) {
+	t.Helper()
+	var be *bridge.BridgeError
+	if !errors.As(err, &be) || be.Code != code {
+		t.Fatalf("err = %v, want *BridgeError %s", err, code)
+	}
+}
+
+func TestApp_BindsTheFourMVPBridges(t *testing.T) {
+	a := newApp(t, nil)
+	got := a.Bind()
+	want := []any{a.Project, a.Document, a.Typography, a.Export}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("Bind() = %v, want %v", got, want)
+	}
+	for i, b := range got {
+		if reflect.ValueOf(b).IsNil() {
+			t.Fatalf("bound service %d is nil", i)
+		}
+	}
+}
+
+func TestApp_StartsWithNoProjectAndNoPlugins(t *testing.T) {
+	a := newApp(t, (&emitRec{}).emit)
+	a.OnStartup(context.Background())
+	// The empty window's first call: it must reach the bridge and get a mapped error.
+	_, err := a.Project.GetActiveProject()
+	wantBridgeCode(t, err, bridge.ErrProjectNotOpen)
+	if _, err := a.Typography.ListEngines(); err != nil {
+		t.Fatalf("ListEngines: %v", err)
+	}
+	if _, err := a.Typography.GetPreambleCatalog(); err != nil {
+		t.Fatalf("GetPreambleCatalog: %v", err)
+	}
+}
+
+func TestApp_HubEventsReachTheMainWindowAsEnvelopes(t *testing.T) {
+	rec := &emitRec{}
+	a := newApp(t, rec.emit)
+	type key struct{}
+	ctx := context.WithValue(context.Background(), key{}, "wails")
+	a.OnStartup(ctx)
+	a.OnStartup(ctx) // a second call must not add a second emitter
+
+	m, err := a.Project.CreateProject(filepath.Join(t.TempDir(), "book"), "Book", "")
+	if err != nil {
+		t.Fatalf("CreateProject: %v", err)
+	}
+	waitFor(t, func() bool { return len(rec.got()) >= 1 })
+	time.Sleep(20 * time.Millisecond)
+	calls := rec.got()
+	if len(calls) != 1 {
+		t.Fatalf("%d window events, want exactly 1", len(calls))
+	}
+	c := calls[0]
+	if c.ctx != ctx || c.name != events.TopicProjectManifestUpdated || len(c.data) != 1 {
+		t.Fatalf("emit = %+v, want the Wails ctx, topic %s and one envelope", c, events.TopicProjectManifestUpdated)
+	}
+	env, ok := c.data[0].(events.Envelope)
+	if !ok {
+		t.Fatalf("data = %T, want events.Envelope", c.data[0])
+	}
+	pm, ok := env.Payload.(*domain.ProjectManifest)
+	if env.Topic != events.TopicProjectManifestUpdated || !ok || pm.ProjectID != m.ProjectID {
+		t.Fatalf("envelope = %+v", env)
+	}
+}
+
+func TestApp_ExportPreflightIsWired(t *testing.T) {
+	a := newApp(t, nil)
+	a.OnStartup(context.Background())
+	m, err := a.Project.CreateProject(filepath.Join(t.TempDir(), "book"), "Book", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := domain.NewDefaultPDFProfile(ids.New(), "Print", "print", m.Compositions[0].ID)
+	if err := a.Export.SaveExportProfiles([]domain.ExportProfile{p}); err != nil {
+		t.Fatalf("SaveExportProfiles: %v", err)
+	}
+	if _, err := a.Export.RunPreFlight(p.ID); err != nil {
+		t.Fatalf("RunPreFlight: %v", err)
+	}
+}
+
+func TestApp_OnShutdownStopsEverything(t *testing.T) {
+	rec := &emitRec{}
+	a := newApp(t, rec.emit)
+	a.OnStartup(context.Background())
+	if _, err := a.Project.CreateProject(filepath.Join(t.TempDir(), "book"), "Book", ""); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, func() bool { return len(rec.got()) == 1 })
+
+	a.OnShutdown(context.Background())
+	if a.ctx.Err() == nil {
+		t.Fatal("app context not cancelled on shutdown")
+	}
+	_, err := a.Project.GetActiveProject()
+	wantBridgeCode(t, err, bridge.ErrProjectNotOpen)
+
+	// The window is disconnected: later events are not emitted.
+	a.Hub().Publish(events.TopicProjectManifestUpdated, "", nil)
+	time.Sleep(30 * time.Millisecond)
+	if n := len(rec.got()); n != 1 {
+		t.Fatalf("%d window events after shutdown, want 1", n)
+	}
+	a.OnShutdown(context.Background()) // idempotent
+}
+
+func TestApp_HeadlessWithoutEmit(t *testing.T) {
+	a := newApp(t, nil)
+	a.OnStartup(context.Background())
+	if _, err := a.Project.CreateProject(filepath.Join(t.TempDir(), "book"), "Book", ""); err != nil {
+		t.Fatalf("CreateProject: %v", err)
+	}
+}
+
+func TestFormatError_SendsBridgeErrorsAsObjects(t *testing.T) {
+	be := &bridge.BridgeError{Code: bridge.ErrValidationFailed, Message: "bad", Details: map[string]any{"problems": []string{"x"}}}
+	if got := FormatError(be); got != be {
+		t.Fatalf("FormatError(*BridgeError) = %#v, want the same *BridgeError", got)
+	}
+	if got := FormatError(fmt.Errorf("wrapped: %w", be)); got != be {
+		t.Fatalf("FormatError(wrapped) = %#v, want the inner *BridgeError", got)
+	}
+	got, ok := FormatError(errors.New("boom /home/secret")).(*bridge.BridgeError)
+	if !ok || got.Code != bridge.ErrInternal || strings.Contains(got.Message, "/home/secret") {
+		t.Fatalf("FormatError(plain) = %#v, want sanitised ERR_INTERNAL", got)
+	}
+	if FormatError(nil) != nil {
+		t.Fatal("FormatError(nil) != nil")
+	}
+	b, err := json.Marshal(FormatError(be))
+	if err != nil || string(b) != `{"code":"ERR_VALIDATION_FAILED","message":"bad","details":{"problems":["x"]}}` {
+		t.Fatalf("JSON = %s, %v", b, err)
+	}
+}

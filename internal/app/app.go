@@ -1,0 +1,220 @@
+// Package app is the composition root of Luz Writer: it builds the Core services, binds the
+// Wails bridges (specs/06 §1, §3) and connects the EventHub to the main window (§4).
+package app
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"sync"
+
+	"github.com/benyallan/luz-writer/internal/bridge"
+	"github.com/benyallan/luz-writer/internal/compiler/engines"
+	"github.com/benyallan/luz-writer/internal/compiler/solver"
+	"github.com/benyallan/luz-writer/internal/events"
+	"github.com/benyallan/luz-writer/internal/exporter"
+	"github.com/benyallan/luz-writer/internal/workspace"
+)
+
+// MainWindowEmitterID is the EventHub emitter id of the main Wails window.
+const MainWindowEmitterID = "main"
+
+// EmitFunc sends one event to the main window. In the app it is runtime.EventsEmit.
+type EmitFunc func(ctx context.Context, name string, data ...any)
+
+// Options configure New.
+type Options struct {
+	// Emit forwards hub events to the main window. Nil means no window (tests, headless).
+	Emit EmitFunc
+	// Runner starts external programs (engine probe, TeX runs). Nil means engines.ExecRunner{}.
+	Runner engines.CommandRunner
+	// EngineDirs are extra directories searched for TeX engines before PATH.
+	EngineDirs []string
+	// LuaCache is the app luaotfload cache. Nil opens exporter.DefaultLuaCache; when that
+	// fails, lualatex runs with a cold per-run cache and a warning is logged.
+	LuaCache *exporter.LuaCache
+}
+
+// App owns the Core services and the Wails bridges. Bound by main.go through Bind, started by
+// OnStartup and stopped by OnShutdown.
+//
+// MVP scope: the four bridges that exist are bound (ProjectBridge, DocumentBridge,
+// TypographyBridge, ExportBridge). PluginAndWindowBridge, the companion window server and
+// plugin runtimes arrive with LW-081 and are wired here then.
+type App struct {
+	ws   *workspace.Service
+	hub  *events.Hub
+	emit EmitFunc
+
+	// ctx lives from New to OnShutdown; long calls that take it (engine detection) stop when
+	// it is cancelled.
+	ctx    context.Context
+	cancel context.CancelFunc
+
+	Project    *bridge.ProjectBridge
+	Document   *bridge.DocumentBridge
+	Typography *bridge.TypographyBridge
+	Export     *bridge.ExportBridge
+
+	mu      sync.Mutex
+	started bool
+}
+
+// New builds every Core service and bridge. It fails only on a wiring error.
+func New(opts Options) (*App, error) {
+	runner := opts.Runner
+	if runner == nil {
+		runner = engines.ExecRunner{}
+	}
+	luaCache := opts.LuaCache
+	if luaCache == nil {
+		c, err := exporter.DefaultLuaCache()
+		if err != nil {
+			slog.Warn("app: luaotfload cache unavailable, lualatex runs use a cold cache", "error", err)
+		} else {
+			luaCache = c
+		}
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	ok := false
+	defer func() {
+		if !ok {
+			cancel()
+		}
+	}()
+
+	ws := workspace.NewService(nil, nil)
+	hub := events.NewHub()
+	probe := engines.NewEngineProbe(runner, opts.EngineDirs...)
+	reg := engines.DefaultRegistry()
+
+	solv, err := newSolver(reg)
+	if err != nil {
+		return nil, err
+	}
+
+	pipelines := exporter.NewPipelineRegistry()
+	pdf := exporter.PDFDeps{
+		Workspace:    ws,
+		Solver:       solv,
+		Runner:       runner,
+		EngineBinary: exporter.EngineBinaryFromProbe(probe),
+		TexOptions:   exporter.TexRunOptions{LuaCache: luaCache},
+		// TrustConfirmed stays nil until LW-164: at sandbox level none, custom TeX fails
+		// closed (ADR-0002 ruling 1).
+	}
+	if err := exporter.RegisterBuiltinPipelines(pipelines, pdf, exporter.TexBundleDeps{Workspace: ws, Solver: solv}); err != nil {
+		return nil, fmt.Errorf("app: register pipelines: %w", err)
+	}
+
+	document, err := bridge.NewDocumentBridge(bridge.DocumentDeps{Workspace: ws, Hub: hub})
+	if err != nil {
+		return nil, fmt.Errorf("app: %w", err)
+	}
+	typography, err := bridge.NewTypographyBridge(bridge.TypographyDeps{
+		Workspace: ws,
+		Events:    hub,
+		Probe:     probe,
+		Registry:  reg,
+		Context:   ctx,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("app: %w", err)
+	}
+	export := bridge.NewExportBridge(bridge.ExportDeps{
+		Workspace: ws,
+		Preflight: exporter.NewProjectPreflight(ws, nil, solv),
+		Pipelines: pipelines,
+		Hub:       hub,
+	})
+
+	ok = true
+	return &App{
+		ctx:        ctx,
+		cancel:     cancel,
+		ws:         ws,
+		hub:        hub,
+		emit:       opts.Emit,
+		Project:    bridge.NewProjectBridge(ws, hub),
+		Document:   document,
+		Typography: typography,
+		Export:     export,
+	}, nil
+}
+
+// newSolver returns the preamble solver over the Core catalog.
+func newSolver(reg *engines.Registry) (*solver.Solver, error) {
+	cat := solver.NewCatalog()
+	if err := cat.Register(bridge.CoreCatalog()...); err != nil {
+		return nil, fmt.Errorf("app: core preamble catalog: %w", err)
+	}
+	return solver.NewSolver(cat, reg), nil
+}
+
+// Bind returns the Wails services to bind, in a fixed order.
+func (a *App) Bind() []any {
+	return []any{a.Project, a.Document, a.Typography, a.Export}
+}
+
+// Hub returns the EventHub every service publishes on.
+func (a *App) Hub() *events.Hub { return a.hub }
+
+// OnStartup is the wails.Run OnStartup hook: it connects the EventHub to the main window
+// through the Wails context. A second call does nothing. The bridges take no context: long
+// calls use the app context of New, cancelled by OnShutdown.
+func (a *App) OnStartup(ctx context.Context) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.started {
+		return
+	}
+	a.started = true
+	if a.emit != nil {
+		a.hub.AddEmitter(MainWindowEmitterID, &windowEmitter{ctx: ctx, emit: a.emit})
+	}
+}
+
+// OnShutdown is the wails.Run OnShutdown hook: it cancels the app context and a running batch
+// export, disconnects the main window and closes the open project.
+func (a *App) OnShutdown(_ context.Context) {
+	a.cancel()
+	if err := a.Export.CancelActiveBatchExport(); err != nil {
+		slog.Warn("app: cancel batch export on shutdown", "error", err)
+	}
+	a.hub.RemoveEmitter(MainWindowEmitterID)
+	if err := a.ws.Close(); err != nil {
+		slog.Warn("app: close project on shutdown", "error", err)
+	}
+}
+
+// FormatError is the wails.Run ErrorFormatter: a *BridgeError reaches the frontend as the
+// JSON object {code, message, details} of references/06-ipc §BridgeError, not as its Error()
+// string, so the UI can switch on code and read details. Any other error (there should be
+// none: every bridge method maps its errors) is mapped with bridge.MapError first.
+func FormatError(err error) any {
+	if err == nil {
+		return nil
+	}
+	var be *bridge.BridgeError
+	if errors.As(err, &be) && be != nil {
+		return be
+	}
+	if errors.As(bridge.MapError(err), &be) && be != nil {
+		return be
+	}
+	return err.Error()
+}
+
+// windowEmitter forwards hub envelopes to a Wails window. The window receives the whole
+// events.Envelope (topic, originWindowId, seq, payload) under the topic name, so it can drop
+// its own echoes by originWindowId and order events by seq.
+type windowEmitter struct {
+	ctx  context.Context
+	emit EmitFunc
+}
+
+func (e *windowEmitter) Emit(topic string, env events.Envelope) {
+	e.emit(e.ctx, topic, env)
+}

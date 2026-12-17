@@ -567,3 +567,40 @@ func TestSaveEngineConfig_StoreErrors(t *testing.T) {
 		}
 	}
 }
+
+// ctxProbe records the context ListEngines hands to the probe.
+type ctxProbe struct{ got context.Context }
+
+func (p *ctxProbe) ProbeAll(ctx context.Context) []engines.EngineStatus {
+	p.got = ctx
+	return nil
+}
+
+func TestTypographyBridge_ListEnginesUsesAppContext(t *testing.T) {
+	t.Parallel()
+	type key struct{}
+	ctx := context.WithValue(context.Background(), key{}, "app")
+	for name, tc := range map[string]struct {
+		dep  context.Context
+		want context.Context
+	}{
+		"given":   {ctx, ctx},
+		"default": {nil, context.Background()},
+	} {
+		t.Run(name, func(t *testing.T) {
+			probe := &ctxProbe{}
+			b, err := NewTypographyBridge(TypographyDeps{
+				Workspace: wsvc.NewService(nil, nil), Events: events.NewHub(), Probe: probe, Context: tc.dep,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := b.ListEngines(); err != nil {
+				t.Fatal(err)
+			}
+			if probe.got != tc.want {
+				t.Fatalf("probe got context %v, want %v", probe.got, tc.want)
+			}
+		})
+	}
+}

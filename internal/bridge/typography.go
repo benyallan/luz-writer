@@ -58,12 +58,17 @@ type TypographyDeps struct {
 	Registry *engines.Registry
 	// Catalog is the effective catalog; nil means CoreCatalog.
 	Catalog CatalogProvider
+	// Context is the application context: engine detection stops when it is cancelled (app
+	// shutdown). Nil means context.Background(). It is a dependency rather than a Startup
+	// method so that Wails does not bind it as a frontend call.
+	Context context.Context
 }
 
 // TypographyBridge is the Wails service for engine detection, the preamble catalog and the
 // preamble solver (specs/06 §3, references/06-ipc.min.md §TypographyBridge, D-39). Every
 // exported method is bound to the frontend; all errors it returns are *BridgeError.
 type TypographyBridge struct {
+	ctx     context.Context
 	ws      EngineConfigStore
 	events  EventPublisher
 	probe   EngineProber
@@ -90,10 +95,14 @@ func NewTypographyBridge(deps TypographyDeps) (*TypographyBridge, error) {
 	if deps.Catalog == nil {
 		deps.Catalog = CoreCatalog
 	}
+	if deps.Context == nil {
+		deps.Context = context.Background()
+	}
 	Register(wsvc.ErrProjectNotOpen, ErrProjectNotOpen)
 	Register(engines.ErrEngineNotFound, ErrEngineNotFound)
 	Register(fsutil.ErrPathTraversal, ErrPathTraversal)
 	return &TypographyBridge{
+		ctx:     deps.Context,
 		ws:      deps.Workspace,
 		events:  deps.Events,
 		probe:   deps.Probe,
@@ -105,7 +114,7 @@ func NewTypographyBridge(deps TypographyDeps) (*TypographyBridge, error) {
 // ListEngines returns the status of every registered engine, in registry order. The first call
 // probes the engine binaries; later calls return the cached result.
 func (b *TypographyBridge) ListEngines() ([]engines.EngineStatus, error) {
-	st := b.probe.ProbeAll(context.Background())
+	st := b.probe.ProbeAll(b.ctx)
 	if st == nil {
 		st = []engines.EngineStatus{}
 	}

@@ -2,11 +2,14 @@ package main
 
 import (
 	"embed"
+	"log"
 
 	"github.com/wailsapp/wails/v2"
 	"github.com/wailsapp/wails/v2/pkg/options"
 	"github.com/wailsapp/wails/v2/pkg/options/assetserver"
+	"github.com/wailsapp/wails/v2/pkg/runtime"
 
+	"github.com/benyallan/luz-writer/internal/app"
 	"github.com/benyallan/luz-writer/internal/compiler/engines"
 )
 
@@ -22,11 +25,12 @@ func main() {
 	// returns then. It must run before wails.Run.
 	engines.RunTrampolineIfRequested()
 
-	// Create an instance of the app structure
-	app := NewApp()
+	core, err := app.New(app.Options{Emit: runtime.EventsEmit})
+	if err != nil {
+		log.Fatalf("luz-writer: %v", err)
+	}
 
-	// Create application with options
-	err := wails.Run(&options.App{
+	err = wails.Run(&options.App{
 		Title:  "Luz Writer",
 		Width:  1024,
 		Height: 768,
@@ -34,13 +38,12 @@ func main() {
 			Assets: assets,
 		},
 		BackgroundColour: &options.RGBA{R: 27, G: 38, B: 54, A: 1},
-		OnStartup:        app.startup,
-		Bind: []interface{}{
-			app,
-		},
+		OnStartup:        core.OnStartup,
+		OnShutdown:       core.OnShutdown,
+		ErrorFormatter:   app.FormatError,
+		Bind:             core.Bind(),
 	})
-
 	if err != nil {
-		println("Error:", err.Error())
+		log.Fatalf("luz-writer: %v", err)
 	}
 }
