@@ -7,6 +7,7 @@ import AppShell from './components/shell/AppShell.vue'
 import StatusBar from './components/shell/StatusBar.vue'
 import LayoutRenderer from './components/layout/LayoutRenderer.vue'
 import WelcomeScreen from './components/welcome/WelcomeScreen.vue'
+import ProjectTree from './components/tree/ProjectTree.vue'
 import { useWorkspaceStore } from './stores/workspace'
 
 const workspace = useWorkspaceStore()
@@ -19,7 +20,9 @@ onMounted(() => {
 <template>
   <div id="luz-root">
     <AppShell>
-      <template #sidebar />
+      <template #sidebar>
+        <ProjectTree v-if="workspace.isOpen" />
+      </template>
       <template #workspace>
         <LayoutRenderer v-if="workspace.isOpen" />
         <WelcomeScreen v-else />
