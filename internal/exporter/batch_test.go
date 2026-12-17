@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -575,5 +576,55 @@ func TestRunBatch_NilRegistryAndManifest(t *testing.T) {
 	id, rs := b.RunBatch(context.Background(), []string{"A"})
 	if !errors.Is(rs[0].Err, ErrBatchProject) || len(id) != 26 {
 		t.Fatalf("id=%q results=%+v", id, rs)
+	}
+}
+
+// LW-207: a pipeline that succeeds without producing a file (every unit empty, PF-RUN-000)
+// must still end its profile with exactly one terminal event: export:failed, mapped to a
+// validation error, and no export:completed. Other profiles are not affected.
+func TestRunBatch_NoArtifactEndsWithFailed(t *testing.T) {
+	hub := &recordingHub{}
+	ps := []workspace.ExportProfile{profile("EMPTY", "pdf", true), profile("FULL", "pdf", true)}
+	pl := funcPipeline(func(_ context.Context, p workspace.ExportProfile, progress func(string, int)) ProfileResult {
+		if p.ID == "EMPTY" {
+			progress(StageCopy, 100)
+			return ProfileResult{ProfileID: p.ID}
+		}
+		return okResult(p, 1)
+	})
+	b := newTestBatch(t, manifestWith(ps...), hub, 2, map[string]Pipeline{"pdf": pl})
+	_, rs := b.RunBatch(context.Background(), nil)
+
+	if !errors.Is(rs[0].Err, ErrNothingToExport) || len(rs[0].Artifacts) != 0 {
+		t.Fatalf("empty profile result = %+v", rs[0])
+	}
+	if rs[1].Err != nil || len(rs[1].Artifacts) != 1 {
+		t.Fatalf("full profile result = %+v", rs[1])
+	}
+
+	terminal := func(id string) (completed, failed int) {
+		for _, topic := range hub.topicsFor(id) {
+			switch topic {
+			case events.TopicExportCompleted:
+				completed++
+			case events.TopicExportFailed:
+				failed++
+			}
+		}
+		return completed, failed
+	}
+	if c, f := terminal("EMPTY"); c != 0 || f != 1 {
+		t.Fatalf("EMPTY: %d completed, %d failed events; want 0 and 1 (topics %v)", c, f, hub.topicsFor("EMPTY"))
+	}
+	if c, f := terminal("FULL"); c != 1 || f != 0 {
+		t.Fatalf("FULL: %d completed, %d failed events; want 1 and 0 (topics %v)", c, f, hub.topicsFor("FULL"))
+	}
+	topics := hub.topicsFor("EMPTY")
+	if topics[len(topics)-1] != events.TopicExportFailed {
+		t.Fatalf("EMPTY: export:failed is not the last event: %v", topics)
+	}
+	fp := findFailed(t, hub, "EMPTY")
+	if ee, ok := fp.Error.(*ExportError); !ok || ee.Code != "ERR_VALIDATION_FAILED" || !strings.Contains(ee.Message, "nothing to export") {
+		t.Fatalf("failed payload error = %#v", fp.Error)
 	}
 }
