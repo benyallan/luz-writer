@@ -1,7 +1,6 @@
 package bridge
 
 import (
-	"context"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -77,10 +76,10 @@ func TestProjectBridge_BoundMethodsMatchContract(t *testing.T) {
 	want := []string{
 		"CloseProject", "CreateNode", "CreateProject", "DeleteNode", "GetActiveProject",
 		"LoadWorkspaceSession", "MoveNode", "OpenProject", "RenameNode", "SaveCompositions",
-		"SaveWorkspaceSession", "Startup", "UpdateNodeMetadata",
+		"SaveWorkspaceSession", "UpdateNodeMetadata",
 	}
 	if !slices.Equal(got, want) {
-		t.Fatalf("exported methods = %v, want exactly %v (06-ipc §ProjectBridge + Startup)", got, want)
+		t.Fatalf("exported methods = %v, want exactly %v (06-ipc §ProjectBridge; no Startup: I-01)", got, want)
 	}
 
 	sigs := map[string]any{
@@ -96,7 +95,6 @@ func TestProjectBridge_BoundMethodsMatchContract(t *testing.T) {
 		"SaveCompositions":     (*ProjectBridge).SaveCompositions,
 		"LoadWorkspaceSession": (*ProjectBridge).LoadWorkspaceSession,
 		"SaveWorkspaceSession": (*ProjectBridge).SaveWorkspaceSession,
-		"Startup":              (*ProjectBridge).Startup,
 	}
 	type pb = *ProjectBridge
 	type man = *workspace.ProjectManifest
@@ -113,27 +111,11 @@ func TestProjectBridge_BoundMethodsMatchContract(t *testing.T) {
 		"SaveCompositions":     reflect.TypeOf(func(pb, []workspace.BuildComposition) error { return nil }),
 		"LoadWorkspaceSession": reflect.TypeOf(func(pb) (*workspace.WorkspaceSessionState, error) { return nil, nil }),
 		"SaveWorkspaceSession": reflect.TypeOf(func(pb, workspace.WorkspaceSessionState) error { return nil }),
-		"Startup":              reflect.TypeOf(func(pb, context.Context) {}),
 	}
 	for name, fn := range sigs {
 		if got := reflect.TypeOf(fn); got != wantSigs[name] {
 			t.Errorf("%s signature = %v, want %v", name, got, wantSigs[name])
 		}
-	}
-}
-
-func TestProjectBridge_Startup_KeepsContext(t *testing.T) {
-	t.Parallel()
-	f := newProjFixture(t)
-	type key struct{}
-	ctx := context.WithValue(context.Background(), key{}, "wails")
-	f.b.Startup(ctx)
-	if f.b.ctx != ctx {
-		t.Fatal("Startup did not keep the context")
-	}
-	f.b.Startup(nil) //nolint:staticcheck // a nil context must be ignored
-	if f.b.ctx != ctx {
-		t.Fatal("Startup(nil) replaced the context")
 	}
 }
 

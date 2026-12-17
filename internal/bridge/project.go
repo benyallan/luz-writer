@@ -1,7 +1,6 @@
 package bridge
 
 import (
-	"context"
 	"errors"
 	"log/slog"
 	"strings"
@@ -18,7 +17,8 @@ import (
 // compositions and the UI session of the open project (specs/06 §3, references/06-ipc.min.md
 // §ProjectBridge). It is a thin facade over *workspace.Service: validation lives in the
 // workspace package; the bridge only maps arguments, errors and events. Every exported method
-// except Startup is bound to the frontend; all errors they return are *BridgeError.
+// is bound to the frontend and takes and returns JSON DTOs only (I-01), so the bridge has no
+// Startup(ctx) method; all errors are *BridgeError.
 //
 // Every successful manifest mutation (CreateProject, OpenProject, the tree operations and
 // SaveCompositions) publishes project:manifest-updated with the new manifest. The contract
@@ -27,7 +27,6 @@ import (
 // to send. The session methods write .luz-workspace.json only, which is not part of the
 // manifest (I-WS-02), so they publish nothing either.
 type ProjectBridge struct {
-	ctx context.Context
 	ws  *wsvc.Service
 	hub *events.Hub
 }
@@ -66,15 +65,7 @@ func registerProjectErrors() {
 // nil.
 func NewProjectBridge(ws *wsvc.Service, hub *events.Hub) *ProjectBridge {
 	registerProjectErrors()
-	return &ProjectBridge{ctx: context.Background(), ws: ws, hub: hub}
-}
-
-// Startup keeps the Wails application context. It is called from the OnStartup hook of
-// wails.Run, before any bound method runs. A nil ctx is ignored.
-func (b *ProjectBridge) Startup(ctx context.Context) {
-	if ctx != nil {
-		b.ctx = ctx
-	}
+	return &ProjectBridge{ws: ws, hub: hub}
 }
 
 // CreateProject creates a new project in dirPath and makes it the active project, closing the
