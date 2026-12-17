@@ -1,0 +1,526 @@
+package bridge
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"reflect"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/benyallan/luz-writer/internal/domain/workspace"
+	"github.com/benyallan/luz-writer/internal/events"
+	wsvc "github.com/benyallan/luz-writer/internal/workspace"
+)
+
+type projFixture struct {
+	b    *ProjectBridge
+	ws   *wsvc.Service
+	base string
+	rec  *recorder
+}
+
+// newProjFixture returns a ProjectBridge over a real workspace service with no project open,
+// and a recorder of the project:manifest-updated events.
+func newProjFixture(t *testing.T) *projFixture {
+	t.Helper()
+	ws := wsvc.NewService(nil, nil)
+	t.Cleanup(func() { _ = ws.Close() })
+	hub := events.NewHub()
+	rec := &recorder{}
+	hub.Subscribe(events.TopicProjectManifestUpdated, func(e events.Envelope) {
+		rec.mu.Lock()
+		defer rec.mu.Unlock()
+		rec.envs = append(rec.envs, e)
+	})
+	return &projFixture{b: NewProjectBridge(ws, hub), ws: ws, base: t.TempDir(), rec: rec}
+}
+
+// create makes a project in a new directory under the fixture base.
+func (f *projFixture) create(t *testing.T, name string) (*workspace.ProjectManifest, string) {
+	t.Helper()
+	dir := filepath.Join(f.base, name)
+	m, err := f.b.CreateProject(dir, "Book "+name, "")
+	if err != nil {
+		t.Fatalf("CreateProject: %v", err)
+	}
+	return m, dir
+}
+
+// lastManifest returns the payload of the last recorded event.
+func (f *projFixture) lastManifest(t *testing.T) *workspace.ProjectManifest {
+	t.Helper()
+	envs := f.rec.got()
+	if len(envs) == 0 {
+		t.Fatal("no project:manifest-updated event published")
+	}
+	e := envs[len(envs)-1]
+	if e.OriginWindowID != "" {
+		t.Errorf("origin = %q, want \"\"", e.OriginWindowID)
+	}
+	m, ok := e.Payload.(*workspace.ProjectManifest)
+	if !ok {
+		t.Fatalf("payload = %T, want *workspace.ProjectManifest", e.Payload)
+	}
+	return m
+}
+
+func TestProjectBridge_BoundMethodsMatchContract(t *testing.T) {
+	t.Parallel()
+	typ := reflect.TypeFor[*ProjectBridge]()
+	var got []string
+	for m := range typ.Methods() {
+		got = append(got, m.Name)
+	}
+	want := []string{
+		"CloseProject", "CreateNode", "CreateProject", "DeleteNode", "GetActiveProject",
+		"LoadWorkspaceSession", "MoveNode", "OpenProject", "RenameNode", "SaveCompositions",
+		"SaveWorkspaceSession", "Startup", "UpdateNodeMetadata",
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("exported methods = %v, want exactly %v (06-ipc §ProjectBridge + Startup)", got, want)
+	}
+
+	sigs := map[string]any{
+		"CreateProject":        (*ProjectBridge).CreateProject,
+		"OpenProject":          (*ProjectBridge).OpenProject,
+		"CloseProject":         (*ProjectBridge).CloseProject,
+		"GetActiveProject":     (*ProjectBridge).GetActiveProject,
+		"CreateNode":           (*ProjectBridge).CreateNode,
+		"RenameNode":           (*ProjectBridge).RenameNode,
+		"MoveNode":             (*ProjectBridge).MoveNode,
+		"UpdateNodeMetadata":   (*ProjectBridge).UpdateNodeMetadata,
+		"DeleteNode":           (*ProjectBridge).DeleteNode,
+		"SaveCompositions":     (*ProjectBridge).SaveCompositions,
+		"LoadWorkspaceSession": (*ProjectBridge).LoadWorkspaceSession,
+		"SaveWorkspaceSession": (*ProjectBridge).SaveWorkspaceSession,
+		"Startup":              (*ProjectBridge).Startup,
+	}
+	type pb = *ProjectBridge
+	type man = *workspace.ProjectManifest
+	wantSigs := map[string]reflect.Type{
+		"CreateProject":        reflect.TypeOf(func(pb, string, string, string) (man, error) { return nil, nil }),
+		"OpenProject":          reflect.TypeOf(func(pb, string) (man, error) { return nil, nil }),
+		"CloseProject":         reflect.TypeOf(func(pb) error { return nil }),
+		"GetActiveProject":     reflect.TypeOf(func(pb) (man, error) { return nil, nil }),
+		"CreateNode":           reflect.TypeOf(func(pb, wsvc.CreateNodeRequest) (*workspace.NodeItem, error) { return nil, nil }),
+		"RenameNode":           reflect.TypeOf(func(pb, string, string) error { return nil }),
+		"MoveNode":             reflect.TypeOf(func(pb, string, string, int) error { return nil }),
+		"UpdateNodeMetadata":   reflect.TypeOf(func(pb, string, string, bool, workspace.PluginDataMap) error { return nil }),
+		"DeleteNode":           reflect.TypeOf(func(pb, string) error { return nil }),
+		"SaveCompositions":     reflect.TypeOf(func(pb, []workspace.BuildComposition) error { return nil }),
+		"LoadWorkspaceSession": reflect.TypeOf(func(pb) (*workspace.WorkspaceSessionState, error) { return nil, nil }),
+		"SaveWorkspaceSession": reflect.TypeOf(func(pb, workspace.WorkspaceSessionState) error { return nil }),
+		"Startup":              reflect.TypeOf(func(pb, context.Context) {}),
+	}
+	for name, fn := range sigs {
+		if got := reflect.TypeOf(fn); got != wantSigs[name] {
+			t.Errorf("%s signature = %v, want %v", name, got, wantSigs[name])
+		}
+	}
+}
+
+func TestProjectBridge_Startup_KeepsContext(t *testing.T) {
+	t.Parallel()
+	f := newProjFixture(t)
+	type key struct{}
+	ctx := context.WithValue(context.Background(), key{}, "wails")
+	f.b.Startup(ctx)
+	if f.b.ctx != ctx {
+		t.Fatal("Startup did not keep the context")
+	}
+	f.b.Startup(nil) //nolint:staticcheck // a nil context must be ignored
+	if f.b.ctx != ctx {
+		t.Fatal("Startup(nil) replaced the context")
+	}
+}
+
+func TestProjectBridge_NoProjectOpen(t *testing.T) {
+	t.Parallel()
+	f := newProjFixture(t)
+	calls := map[string]func() error{
+		"GetActiveProject": func() error { _, err := f.b.GetActiveProject(); return err },
+		"CreateNode": func() error {
+			_, err := f.b.CreateNode(wsvc.CreateNodeRequest{Title: "x", HasContent: true})
+			return err
+		},
+		"RenameNode":           func() error { return f.b.RenameNode("01J0000000000000000000000A", "x") },
+		"MoveNode":             func() error { return f.b.MoveNode("01J0000000000000000000000A", "", 0) },
+		"UpdateNodeMetadata":   func() error { return f.b.UpdateNodeMetadata("01J0000000000000000000000A", "", false, nil) },
+		"DeleteNode":           func() error { return f.b.DeleteNode("01J0000000000000000000000A") },
+		"SaveCompositions":     func() error { return f.b.SaveCompositions(nil) },
+		"LoadWorkspaceSession": func() error { _, err := f.b.LoadWorkspaceSession(); return err },
+		"SaveWorkspaceSession": func() error { return f.b.SaveWorkspaceSession(wsvc.DefaultSession()) },
+	}
+	for name, call := range calls {
+		t.Run(name, func(t *testing.T) {
+			wantCode(t, call(), ErrProjectNotOpen)
+		})
+	}
+	if err := f.b.CloseProject(); err != nil {
+		t.Fatalf("CloseProject with no project open = %v, want nil", err)
+	}
+	if n := len(f.rec.got()); n != 0 {
+		t.Fatalf("%d events published, want 0", n)
+	}
+}
+
+func TestProjectBridge_CreateProject_PublishesManifest(t *testing.T) {
+	t.Parallel()
+	f := newProjFixture(t)
+	m, dir := f.create(t, "a")
+	if m.Title != "Book a" || m.DefaultLanguage != "pt-BR" || len(m.Tree) != 1 {
+		t.Fatalf("manifest = %+v, want title \"Book a\", pt-BR, one node", m)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "project.luz.json")); err != nil {
+		t.Fatalf("project.luz.json not written: %v", err)
+	}
+	if got := f.lastManifest(t); got.ProjectID != m.ProjectID {
+		t.Fatalf("event projectId = %s, want %s", got.ProjectID, m.ProjectID)
+	}
+	active, err := f.b.GetActiveProject()
+	if err != nil || active.ProjectID != m.ProjectID {
+		t.Fatalf("GetActiveProject = %v, %v; want project %s", active, err, m.ProjectID)
+	}
+	// The returned manifest is a copy: changing it does not change the active project.
+	m.Title = "changed"
+	if active, _ := f.b.GetActiveProject(); active.Title != "Book a" {
+		t.Fatalf("active title = %q after editing the returned manifest", active.Title)
+	}
+}
+
+func TestProjectBridge_CreateProject_NonEmptyDirKeepsPreviousProject(t *testing.T) {
+	t.Parallel()
+	f := newProjFixture(t)
+	first, _ := f.create(t, "a")
+	busy := filepath.Join(f.base, "busy")
+	if err := os.MkdirAll(busy, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(busy, "notes.txt"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	events := len(f.rec.got())
+
+	_, err := f.b.CreateProject(busy, "Other", "")
+	be := wantCode(t, err, ErrValidationFailed)
+	if strings.Contains(be.Message, f.base) {
+		t.Errorf("message leaks an absolute path: %q", be.Message)
+	}
+	if active, err := f.b.GetActiveProject(); err != nil || active.ProjectID != first.ProjectID {
+		t.Fatalf("active project = %v, %v; want the previous one", active, err)
+	}
+	if n := len(f.rec.got()); n != events {
+		t.Fatalf("a failed create published %d events", n-events)
+	}
+}
+
+func TestProjectBridge_OpenProject(t *testing.T) {
+	t.Parallel()
+	f := newProjFixture(t)
+	a, dirA := f.create(t, "a")
+	b, _ := f.create(t, "b")
+
+	got, err := f.b.OpenProject(dirA)
+	if err != nil {
+		t.Fatalf("OpenProject: %v", err)
+	}
+	if got.ProjectID != a.ProjectID || got.ProjectID == b.ProjectID {
+		t.Fatalf("opened project %s, want %s", got.ProjectID, a.ProjectID)
+	}
+	if ev := f.lastManifest(t); ev.ProjectID != a.ProjectID {
+		t.Fatalf("event projectId = %s, want %s", ev.ProjectID, a.ProjectID)
+	}
+}
+
+func TestProjectBridge_OpenProject_InvalidDir(t *testing.T) {
+	t.Parallel()
+	f := newProjFixture(t)
+	a, _ := f.create(t, "a")
+
+	for name, dir := range map[string]string{
+		"missing": filepath.Join(f.base, "missing"),
+		"not a project": func() string {
+			d := filepath.Join(f.base, "plain")
+			_ = os.MkdirAll(d, 0o755)
+			return d
+		}(),
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := f.b.OpenProject(dir)
+			be := wantCode(t, err, ErrValidationFailed)
+			if strings.Contains(be.Message, f.base) {
+				t.Errorf("message leaks an absolute path: %q", be.Message)
+			}
+		})
+	}
+	if active, err := f.b.GetActiveProject(); err != nil || active.ProjectID != a.ProjectID {
+		t.Fatalf("active project = %v, %v; want the previous one", active, err)
+	}
+}
+
+func TestProjectBridge_CloseProject(t *testing.T) {
+	t.Parallel()
+	f := newProjFixture(t)
+	f.create(t, "a")
+	if err := f.b.CloseProject(); err != nil {
+		t.Fatalf("CloseProject: %v", err)
+	}
+	_, err := f.b.GetActiveProject()
+	wantCode(t, err, ErrProjectNotOpen)
+}
+
+func TestProjectBridge_TreeOperations_PublishNewManifest(t *testing.T) {
+	t.Parallel()
+	f := newProjFixture(t)
+	m, dir := f.create(t, "a")
+	first := m.Tree[0].ID
+
+	part, err := f.b.CreateNode(wsvc.CreateNodeRequest{Title: "Part One"})
+	if err != nil {
+		t.Fatalf("CreateNode: %v", err)
+	}
+	if part.Slug != "part-one" || part.HasContent {
+		t.Fatalf("node = %+v, want slug part-one, logical group", part)
+	}
+	if ev := f.lastManifest(t); len(ev.Tree) != 2 || ev.Tree[1].ID != part.ID {
+		t.Fatalf("event tree after CreateNode = %+v", ev.Tree)
+	}
+
+	ch, err := f.b.CreateNode(wsvc.CreateNodeRequest{ParentID: part.ID, Title: "Chapter", Role: "chapter", HasContent: true})
+	if err != nil {
+		t.Fatalf("CreateNode child: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "nodes", ch.ID+".ast.json")); err != nil {
+		t.Fatalf("content node file not written: %v", err)
+	}
+
+	if err := f.b.RenameNode(ch.ID, "Renamed"); err != nil {
+		t.Fatalf("RenameNode: %v", err)
+	}
+	if ev := f.lastManifest(t); ev.Tree[1].Children[0].Title != "Renamed" {
+		t.Fatalf("event after RenameNode = %+v", ev.Tree[1].Children)
+	}
+
+	if err := f.b.MoveNode(first, part.ID, 0); err != nil {
+		t.Fatalf("MoveNode: %v", err)
+	}
+	ev := f.lastManifest(t)
+	if len(ev.Tree) != 1 || ev.Tree[0].Children[0].ID != first {
+		t.Fatalf("event tree after MoveNode = %+v", ev.Tree)
+	}
+
+	pd := workspace.PluginDataMap{"com.example.x": {"k": "v"}}
+	if err := f.b.UpdateNodeMetadata(ch.ID, "section", true, pd); err != nil {
+		t.Fatalf("UpdateNodeMetadata: %v", err)
+	}
+	got := f.lastManifest(t).Tree[0].Children[1]
+	if got.Role != "section" || !got.ExcludeFromDefaultBuild || got.PluginData["com.example.x"]["k"] != "v" {
+		t.Fatalf("node after UpdateNodeMetadata = %+v", got)
+	}
+
+	if err := f.b.DeleteNode(ch.ID); err != nil {
+		t.Fatalf("DeleteNode: %v", err)
+	}
+	if ev := f.lastManifest(t); len(ev.Tree[0].Children) != 1 {
+		t.Fatalf("event tree after DeleteNode = %+v", ev.Tree)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "nodes", ch.ID+".ast.json")); !os.IsNotExist(err) {
+		t.Fatalf("node file of deleted node: %v, want not exist", err)
+	}
+}
+
+func TestProjectBridge_TreeOperations_Errors(t *testing.T) {
+	t.Parallel()
+	f := newProjFixture(t)
+	m, _ := f.create(t, "a")
+	only := m.Tree[0].ID
+	const unknown = "01J0000000000000000000000A"
+	group, err := f.b.CreateNode(wsvc.CreateNodeRequest{Title: "Group"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := len(f.rec.got())
+
+	cases := []struct {
+		name string
+		call func() error
+		code ErrorCode
+	}{
+		{"delete last content node", func() error { return f.b.DeleteNode(only) }, ErrLastNodeProtected},
+		{"delete unknown node", func() error { return f.b.DeleteNode(unknown) }, ErrValidationFailed},
+		{"rename unknown node", func() error { return f.b.RenameNode(unknown, "x") }, ErrValidationFailed},
+		{"move into own subtree", func() error { return f.b.MoveNode(group.ID, group.ID, 0) }, ErrValidationFailed},
+		{"move under unknown parent", func() error { return f.b.MoveNode(only, unknown, 0) }, ErrValidationFailed},
+		{"unknown role", func() error { return f.b.UpdateNodeMetadata(only, "no-such-role", false, nil) }, ErrValidationFailed},
+		{"create under unknown parent", func() error {
+			_, err := f.b.CreateNode(wsvc.CreateNodeRequest{ParentID: unknown, Title: "x"})
+			return err
+		}, ErrValidationFailed},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			wantCode(t, tc.call(), tc.code)
+		})
+	}
+	if n := len(f.rec.got()); n != before {
+		t.Fatalf("failed operations published %d events", n-before)
+	}
+	if active, _ := f.b.GetActiveProject(); len(active.Tree) != 2 {
+		t.Fatalf("tree changed by failed operations: %+v", active.Tree)
+	}
+}
+
+func TestProjectBridge_SaveCompositions(t *testing.T) {
+	t.Parallel()
+	f := newProjFixture(t)
+	m, _ := f.create(t, "a")
+
+	comps := []workspace.BuildComposition{
+		m.Compositions[0],
+		{ID: "01J0000000000000000000000B", Name: "Only first", Mode: workspace.ModeSplitPerNode,
+			Selection: workspace.CompositionSelection{Strategy: workspace.StrategyExplicit, NodeIDs: []string{m.Tree[0].ID}}},
+	}
+	if err := f.b.SaveCompositions(comps); err != nil {
+		t.Fatalf("SaveCompositions: %v", err)
+	}
+	if ev := f.lastManifest(t); len(ev.Compositions) != 2 || ev.Compositions[1].Name != "Only first" {
+		t.Fatalf("event compositions = %+v", ev.Compositions)
+	}
+
+	before := len(f.rec.got())
+	bad := []workspace.BuildComposition{{ID: "01J0000000000000000000000C", Name: "Bad", Mode: "nope",
+		Selection: workspace.CompositionSelection{Strategy: workspace.StrategyAll}}}
+	be := wantCode(t, f.b.SaveCompositions(bad), ErrValidationFailed)
+	details, ok := be.Details.(map[string]any)
+	if !ok {
+		t.Fatalf("details = %T, want map", be.Details)
+	}
+	problems, ok := details["problems"].([]ProjectProblem)
+	if !ok || len(problems) == 0 {
+		t.Fatalf("details.problems = %#v, want []ProjectProblem", details["problems"])
+	}
+	if !slices.ContainsFunc(problems, func(p ProjectProblem) bool { return strings.HasSuffix(p.Path, ".mode") }) {
+		t.Errorf("problems = %+v, want one on .mode", problems)
+	}
+	if n := len(f.rec.got()); n != before {
+		t.Fatalf("a failed save published %d events", n-before)
+	}
+	if active, _ := f.b.GetActiveProject(); len(active.Compositions) != 2 {
+		t.Fatalf("compositions changed by a failed save: %+v", active.Compositions)
+	}
+}
+
+func TestProjectBridge_WorkspaceSession(t *testing.T) {
+	t.Parallel()
+	f := newProjFixture(t)
+	m, dir := f.create(t, "a")
+	manifestBefore, err := os.ReadFile(filepath.Join(dir, "project.luz.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	events := len(f.rec.got())
+
+	st, err := f.b.LoadWorkspaceSession()
+	if err != nil {
+		t.Fatalf("LoadWorkspaceSession: %v", err)
+	}
+	if !reflect.DeepEqual(*st, wsvc.DefaultSession()) {
+		t.Fatalf("session with no file = %+v, want default", st)
+	}
+
+	active := "t1"
+	next := workspace.WorkspaceSessionState{
+		SchemaVersion: workspace.SessionSchemaVersion,
+		Layout: workspace.LayoutNode{Type: workspace.LayoutTabGroup, ID: "g1", ActiveTabID: &active,
+			Tabs: []workspace.WorkspaceTab{{ID: "t1", Kind: workspace.TabKindNodeEditor, TargetID: m.Tree[0].ID, Title: "Untitled"}}},
+		CompanionWindows: []workspace.CompanionWindowState{},
+		ActiveNodeID:     m.Tree[0].ID,
+	}
+	if err := f.b.SaveWorkspaceSession(next); err != nil {
+		t.Fatalf("SaveWorkspaceSession: %v", err)
+	}
+	got, err := f.b.LoadWorkspaceSession()
+	if err != nil {
+		t.Fatalf("LoadWorkspaceSession: %v", err)
+	}
+	if !reflect.DeepEqual(*got, next) {
+		t.Fatalf("round trip = %+v, want %+v", got, next)
+	}
+
+	// An invalid layout is refused and the saved session is kept.
+	bad := next
+	bad.Layout = workspace.LayoutNode{Type: "nope", ID: "x"}
+	be := wantCode(t, f.b.SaveWorkspaceSession(bad), ErrValidationFailed)
+	if _, ok := be.Details.(map[string]any)["problems"]; !ok {
+		t.Errorf("details = %#v, want problems", be.Details)
+	}
+	if got, _ := f.b.LoadWorkspaceSession(); !reflect.DeepEqual(*got, next) {
+		t.Fatalf("session after a refused save = %+v", got)
+	}
+
+	// The session never touches the manifest and publishes nothing (I-WS-02).
+	manifestAfter, _ := os.ReadFile(filepath.Join(dir, "project.luz.json"))
+	if string(manifestAfter) != string(manifestBefore) {
+		t.Fatal("project.luz.json changed by session methods")
+	}
+	if n := len(f.rec.got()); n != events {
+		t.Fatalf("session methods published %d events", n-events)
+	}
+}
+
+func TestProjectBridge_LoadWorkspaceSession_CorruptFileGivesDefault(t *testing.T) {
+	t.Parallel()
+	f := newProjFixture(t)
+	_, dir := f.create(t, "a")
+	if err := os.WriteFile(filepath.Join(dir, ".luz-workspace.json"), []byte("{not json"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	st, err := f.b.LoadWorkspaceSession()
+	if err != nil {
+		t.Fatalf("LoadWorkspaceSession = %v, want nil", err)
+	}
+	if !reflect.DeepEqual(*st, wsvc.DefaultSession()) {
+		t.Fatalf("session = %+v, want default", st)
+	}
+}
+
+func TestProjectBridge_ConcurrentMutations(t *testing.T) {
+	t.Parallel()
+	f := newProjFixture(t)
+	f.create(t, "a")
+	before := len(f.rec.got())
+
+	const n = 20
+	var wg sync.WaitGroup
+	for i := range n {
+		wg.Go(func() {
+			if _, err := f.b.CreateNode(wsvc.CreateNodeRequest{Title: "Node", HasContent: i%2 == 0}); err != nil {
+				t.Errorf("CreateNode: %v", err)
+			}
+		})
+		wg.Go(func() {
+			if _, err := f.b.GetActiveProject(); err != nil {
+				t.Errorf("GetActiveProject: %v", err)
+			}
+		})
+	}
+	wg.Wait()
+
+	m, _ := f.b.GetActiveProject()
+	if len(m.Tree) != n+1 {
+		t.Fatalf("tree has %d nodes, want %d", len(m.Tree), n+1)
+	}
+	slugs := map[string]bool{}
+	for _, node := range m.Tree {
+		if slugs[node.Slug] {
+			t.Fatalf("duplicate slug %q", node.Slug)
+		}
+		slugs[node.Slug] = true
+	}
+	if got := len(f.rec.got()) - before; got != n {
+		t.Fatalf("%d events published, want %d", got, n)
+	}
+}
