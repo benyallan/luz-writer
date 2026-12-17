@@ -1,0 +1,200 @@
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { createPinia, setActivePinia } from 'pinia'
+import { nextTick } from 'vue'
+import { setTransport, type Transport } from '../../bridge'
+import type { ProjectManifest } from '../../types/manifest'
+import {
+  DEFAULT_GEOMETRY,
+  defaultOutputPattern,
+  profileProblems,
+  slugify,
+  uniqueSlug,
+  useExportProfilesStore,
+  type ExportProfile,
+} from '../exportProfiles'
+import { useWorkspaceStore } from '../workspace'
+
+const MERGED = { id: '01JMERGED00000000000000000', name: 'Whole book', mode: 'merged', selection: { strategy: 'all', nodeIds: [], respectExcludeFlag: true } }
+const SPLIT = { id: '01JSPLIT000000000000000000', name: 'Per chapter', mode: 'split_per_node', selection: { strategy: 'all', nodeIds: [], respectExcludeFlag: true } }
+
+function profile(over: Partial<ExportProfile> = {}): ExportProfile {
+  return {
+    id: '01JPROFILE0000000000000000',
+    name: 'Print',
+    slug: 'print',
+    enabledInBatch: true,
+    compositionId: MERGED.id,
+    targetFormat: 'pdf',
+    outputPattern: 'exports/{projectSlug}-{profileSlug}.pdf',
+    engineId: 'lualatex',
+    preambleSource: 'solver',
+    pageGeometry: { ...DEFAULT_GEOMETRY },
+    ...over,
+  }
+}
+
+function manifest(profiles: ExportProfile[] = [profile()]): ProjectManifest {
+  return { schemaVersion: '1.0.0', projectId: 'p', title: 'Book', authors: [], tree: [], compositions: [MERGED, SPLIT], exportProfiles: profiles } as unknown as ProjectManifest
+}
+
+class FakeTransport implements Transport {
+  calls: [string, unknown[]][] = []
+  fail: unknown = null
+  call<T>(method: string, args: unknown[]): Promise<T> {
+    this.calls.push([method, args])
+    if (method === 'ExportBridge.SaveExportProfiles' && this.fail) return Promise.reject(this.fail)
+    return Promise.resolve(undefined as T)
+  }
+  on(): () => void {
+    return () => {}
+  }
+  saves(): ExportProfile[][] {
+    return this.calls.filter(([m]) => m === 'ExportBridge.SaveExportProfiles').map(([, a]) => a[0] as ExportProfile[])
+  }
+}
+
+let t: FakeTransport
+
+function setup(m = manifest()) {
+  useWorkspaceStore().manifest = m
+  return useExportProfilesStore()
+}
+
+beforeEach(() => {
+  t = new FakeTransport()
+  setTransport(t)
+  setActivePinia(createPinia())
+})
+
+afterEach(() => setTransport(null))
+
+describe('slugs (D-12 mirror of Go workspace.Slugify / UniqueSlug)', () => {
+  it.each([
+    ['Impressão Gráfica', 'impressao-grafica'],
+    ['  --Ebook (Kindle)!! ', 'ebook-kindle'],
+    ['Straße & Œuvre', 'strasse-oeuvre'],
+    ['日本語', 'untitled'],
+    ['a'.repeat(70), 'a'.repeat(64)],
+  ])('slugify(%j) = %j', (title, slug) => {
+    expect(slugify(title)).toBe(slug)
+  })
+
+  it('uniqueSlug adds -2, -3 and keeps within 64 chars', () => {
+    expect(uniqueSlug('print', new Set())).toBe('print')
+    expect(uniqueSlug('print', new Set(['print', 'print-2']))).toBe('print-3')
+    expect(uniqueSlug('a'.repeat(64), new Set(['a'.repeat(64)]))).toBe(`${'a'.repeat(62)}-2`)
+  })
+})
+
+describe('profileProblems', () => {
+  const modes = new Map([[MERGED.id, 'merged'], [SPLIT.id, 'split_per_node']])
+
+  it('accepts the Go default profile', () => {
+    const p = profile()
+    expect(profileProblems(p, [p], modes)).toEqual({})
+  })
+
+  it('hints a duplicate slug and bad slugs', () => {
+    const a = profile()
+    const b = profile({ id: 'B', slug: 'print' })
+    expect(profileProblems(b, [a, b], modes).slug).toContain('already used')
+    expect(profileProblems(profile({ slug: 'Print!' }), [], modes).slug).toContain('lowercase')
+  })
+
+  it('checks outputPattern tokens against the composition mode', () => {
+    expect(profileProblems(profile({ compositionId: SPLIT.id }), [], modes).outputPattern).toContain('{nodeSlug}')
+    expect(profileProblems(profile({ outputPattern: 'x-{nodeSlug}.pdf' }), [], modes).outputPattern).toContain('split')
+    expect(profileProblems(profile({ outputPattern: 'x-{title}.pdf' }), [], modes).outputPattern).toContain('{title}')
+    expect(profileProblems(profile({ outputPattern: '../x.pdf' }), [], modes).outputPattern).toContain('inside the project')
+    expect(profileProblems(profile({ outputPattern: 'x}.pdf' }), [], modes).outputPattern).toContain('Unmatched')
+  })
+
+  it('checks geometry like PageGeometry.Validate, except for epub', () => {
+    const bad = profile({ pageGeometry: { ...DEFAULT_GEOMETRY, marginInnerMm: 80, marginOuterMm: 70, bleedMm: -1 } })
+    const p = profileProblems(bad, [], modes)
+    expect(p['pageGeometry.marginInnerMm']).toContain('less than the page width')
+    expect(p['pageGeometry.bleedMm']).toContain('negative')
+    expect(profileProblems({ ...bad, targetFormat: 'epub', outputPattern: 'x.epub' }, [], modes)).toEqual({})
+  })
+
+  it('requires a path for a custom preamble', () => {
+    expect(profileProblems(profile({ preambleSource: 'custom_file' }), [], modes).customPreamblePath).toBeDefined()
+  })
+})
+
+describe('useExportProfilesStore', () => {
+  it('creates a profile with Go defaults, a unique slug and a valid ULID', () => {
+    const s = setup(manifest([profile({ slug: 'new-pdf' })]))
+    const p = s.create()
+    expect(p).toMatchObject({
+      name: 'New PDF',
+      slug: 'new-pdf-2',
+      enabledInBatch: true,
+      compositionId: MERGED.id,
+      targetFormat: 'pdf',
+      outputPattern: 'exports/{projectSlug}-{profileSlug}.pdf',
+      engineId: 'lualatex',
+      preambleSource: 'solver',
+      pageGeometry: DEFAULT_GEOMETRY,
+    })
+    expect(p.id).toMatch(/^[0-7][0-9A-HJKMNP-TV-Z]{25}$/)
+    expect(s.dirty).toBe(true)
+    expect(defaultOutputPattern('epub', true)).toBe('exports/{projectSlug}-{profileSlug}-{nodeSlug}.epub')
+  })
+
+  it('duplicates with a new id and unique slug, and deletes', () => {
+    const s = setup()
+    const copy = s.duplicate('01JPROFILE0000000000000000')!
+    expect(copy.slug).toBe('print-2')
+    expect(copy.name).toBe('Print (copy)')
+    expect(copy.id).not.toBe('01JPROFILE0000000000000000')
+    expect(s.draft.map((p) => p.slug)).toEqual(['print', 'print-2'])
+    s.remove(copy.id)
+    expect(s.draft).toHaveLength(1)
+  })
+
+  it('save sends the whole edited list with SaveExportProfiles', async () => {
+    const s = setup()
+    s.update('01JPROFILE0000000000000000', { ...s.draft[0]!, name: 'Print A5' })
+    s.create('Ebook')
+    expect(await s.save()).toBe(true)
+    expect(t.saves()).toHaveLength(1)
+    expect(t.saves()[0]!.map((p) => [p.name, p.slug])).toEqual([['Print A5', 'print'], ['Ebook', 'ebook']])
+    expect(s.dirty).toBe(false)
+    expect(s.draft.map((p) => p.name)).toEqual(['Print A5', 'Ebook'])
+  })
+
+  it('blocks Save while a profile has problems', async () => {
+    const s = setup()
+    s.duplicate('01JPROFILE0000000000000000')
+    s.update(s.draft[1]!.id, { ...s.draft[1]!, slug: 'print' })
+    expect(s.invalidCount).toBe(2) // both profiles share the slug
+    expect(s.canSave).toBe(false)
+    expect(await s.save()).toBe(false)
+    expect(t.saves()).toHaveLength(0)
+  })
+
+  it('a Go validation error is shown and the list is not lost', async () => {
+    t.fail = { code: 'ERR_VALIDATION_FAILED', message: 'invalid project data: exportProfiles[0].slug' }
+    const s = setup()
+    s.create('Ebook')
+    expect(await s.save()).toBe(false)
+    expect(s.error?.code).toBe('ERR_VALIDATION_FAILED')
+    expect(useWorkspaceStore().lastError?.code).toBe('ERR_VALIDATION_FAILED')
+    expect(s.dirty).toBe(true)
+    expect(s.draft.map((p) => p.name)).toEqual(['Print', 'Ebook'])
+  })
+
+  it('follows the manifest while clean, keeps the draft while dirty, reverts', async () => {
+    const s = setup()
+    useWorkspaceStore().manifest = manifest([profile({ name: 'From Go' })])
+    await nextTick()
+    expect(s.draft[0]!.name).toBe('From Go')
+    s.create()
+    useWorkspaceStore().manifest = manifest([profile({ name: 'Again' })])
+    await nextTick()
+    expect(s.draft).toHaveLength(2)
+    s.revert()
+    expect(s.draft.map((p) => p.name)).toEqual(['Again'])
+  })
+})

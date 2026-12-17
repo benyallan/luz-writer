@@ -9,12 +9,23 @@ import LayoutRenderer from './components/layout/LayoutRenderer.vue'
 import WelcomeScreen from './components/welcome/WelcomeScreen.vue'
 import ProjectTree from './components/tree/ProjectTree.vue'
 import NodeEditorTab from './components/editor/NodeEditorTab.vue'
+import ExportProfilesManager from './components/export/ExportProfilesManager.vue'
+import PreambleFormTab from './components/export/PreambleFormTab.vue'
 import { registerTabKind } from './components/layout/tabRegistry'
 import { useWorkspaceStore } from './stores/workspace'
+import { useLayoutStore } from './stores/layout'
 
 registerTabKind('node-editor', NodeEditorTab)
+registerTabKind('export-profiles', ExportProfilesManager)
+registerTabKind('preamble-form', PreambleFormTab)
 
 const workspace = useWorkspaceStore()
+const layout = useLayoutStore()
+
+/** Opens (or focuses) the project's export profiles tab. */
+function openExportProfiles(): void {
+  layout.open({ id: `export-profiles-${Date.now().toString(36)}`, kind: 'export-profiles', targetId: 'project', title: 'Export profiles', pinned: false })
+}
 
 onMounted(() => {
   void workspace.init()
@@ -37,6 +48,15 @@ onMounted(() => {
             v-if="workspace.manifest"
             data-testid="luz-project-title"
           >{{ workspace.manifest.title }}</span>
+          <button
+            v-if="workspace.isOpen"
+            type="button"
+            class="luz-status-button"
+            data-testid="luz-open-export-profiles"
+            @click="openExportProfiles"
+          >
+            Export profiles
+          </button>
         </StatusBar>
       </template>
     </AppShell>
@@ -63,6 +83,17 @@ onMounted(() => {
 </template>
 
 <style scoped>
+.luz-status-button {
+  margin-left: 12px;
+  padding: 0 8px;
+  border: 1px solid var(--luz-border);
+  border-radius: 3px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+
 .luz-toast {
   position: fixed;
   right: 16px;
