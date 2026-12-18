@@ -367,7 +367,12 @@ function clampIndex(index: number, max: number): number {
   return Math.min(max, Math.max(0, Math.trunc(index)))
 }
 
-function normalizeSizes([a, b]: [number, number]): [number, number] | null {
+/**
+ * Normalises two pane sizes to percentages of their sum, rounded to 0.01, with the first pane
+ * clamped to 10..90 and the second taking the remainder (sum exactly 100). Negative, non-finite or
+ * all-zero sizes give null.
+ */
+export function normalizeSizes([a, b]: [number, number]): [number, number] | null {
   if (!Number.isFinite(a) || !Number.isFinite(b) || a < 0 || b < 0 || a + b <= 0) return null
   const firstBp = Math.min(MAX_SIZE_BP, Math.max(MIN_SIZE_BP, Math.round((a / (a + b)) * TOTAL_BP)))
   // Integer basis points keep the two halves summing to exactly 100.
