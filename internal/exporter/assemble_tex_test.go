@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -741,4 +742,64 @@ func tinyPNG(t *testing.T) []byte {
 		t.Fatal(err)
 	}
 	return b.Bytes()
+}
+
+// LW-248: a node's headings move just below its parent's top heading, not by tree depth alone.
+func TestHeadingLevels_PlaceRelativeToParent(t *testing.T) {
+	t.Parallel()
+	withRole := func(role string) ast.NodeDocument {
+		d := ast.NewEmptyDocument("01J00000000000000000000001")
+		if role != "" {
+			d.Doc.Content = []ast.Node{{Type: ast.NodeParagraph, Attrs: map[string]any{ast.AttrRole: role}}}
+		}
+		return d
+	}
+	type node struct {
+		depth int
+		role  string // "" = no heading
+	}
+	cases := []struct {
+		name  string
+		nodes []node
+		want  []int
+	}{
+		{"chapter under chapter", []node{{0, ast.RoleChapter}, {1, ast.RoleChapter}}, []int{0, 1}},
+		{"section under chapter stays", []node{{0, ast.RoleChapter}, {1, ast.RoleSection}}, []int{0, 0}},
+		{"chapters under a heading-less part", []node{{0, ""}, {1, ast.RoleChapter}, {1, ast.RoleChapter}}, []int{0, 0, 0}},
+		{"three chapter levels", []node{{0, ast.RoleChapter}, {1, ast.RoleChapter}, {2, ast.RoleChapter}}, []int{0, 1, 2}},
+		{"siblings return to the parent", []node{{0, ast.RoleChapter}, {1, ast.RoleChapter}, {2, ast.RoleChapter}, {1, ast.RoleChapter}}, []int{0, 1, 2, 1}},
+		{"heading-less middle node passes its parent's level", []node{{0, ast.RoleChapter}, {1, ""}, {2, ast.RoleChapter}}, []int{0, 0, 1}},
+		{"root section stays", []node{{3, ast.RoleSection}}, []int{0}},
+		{"cap at 5", []node{{0, ast.RoleSubsection}, {1, ast.RoleSubsection}, {2, ast.RoleSubsection}, {3, ast.RoleChapter}, {4, ast.RoleChapter}}, []int{0, 1, 2, 5, 5}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var h headingLevels
+			var got []int
+			for _, n := range tc.nodes {
+				got = append(got, h.place(n.depth, withRole(n.role)))
+			}
+			if !slices.Equal(got, tc.want) {
+				t.Errorf("offsets = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+// LW-248: under a generated preamble the endnotes heading becomes chapter-level, right before
+// \theendnotes; an author preamble (custom_file, classTex set) keeps its own \enoteheading.
+func TestUnitContent_EndnotesHeading(t *testing.T) {
+	t.Parallel()
+	gen := string(unitContent("", "preamble.generated.tex", []string{"x\n"}, true))
+	if !strings.HasSuffix(gen, endnotesAsChapter+"\\theendnotes\n\\end{document}\n") {
+		t.Errorf("generated preamble unit:\n%s", gen)
+	}
+	custom := string(unitContent("\\documentclass{book}\n", "mine.tex", []string{"x\n"}, true))
+	if strings.Contains(custom, `\enoteheading`) || !strings.HasSuffix(custom, "\\theendnotes\n\\end{document}\n") {
+		t.Errorf("custom preamble unit:\n%s", custom)
+	}
+	if none := string(unitContent("", "preamble.generated.tex", []string{"x\n"}, false)); strings.Contains(none, `\enoteheading`) {
+		t.Errorf("unit without endnotes:\n%s", none)
+	}
 }
