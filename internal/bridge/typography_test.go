@@ -626,6 +626,11 @@ func TestSaveEngineConfig_UnresolvableCustomPreambleIsAFieldProblem(t *testing.T
 				t.Skip("symlinks unavailable:", err)
 			}
 		}, "loop/x.tex"},
+		{"the file itself is a symlink loop", func(t *testing.T, dir string) {
+			if err := os.Symlink("self.tex", filepath.Join(dir, "self.tex")); err != nil {
+				t.Skip("symlinks unavailable:", err)
+			}
+		}, "self.tex"},
 		{"upper-case extension", func(*testing.T, string) {}, "preambles/custom.TEX"},
 	}
 	for _, tc := range cases {
@@ -645,5 +650,27 @@ func TestSaveEngineConfig_UnresolvableCustomPreambleIsAFieldProblem(t *testing.T
 				t.Errorf("the project path leaks: %q %v", be.Message, be.Details)
 			}
 		})
+	}
+}
+
+// LW-229: a SafeJoin failure that is not about the path itself (here: a folder of the path that
+// cannot be read) is not the field's fault: it stays an internal error, with no path in it.
+func TestSaveEngineConfig_UnreadablePreambleFolderIsInternal(t *testing.T) {
+	t.Parallel()
+	if os.Geteuid() == 0 {
+		t.Skip("root reads every folder")
+	}
+	f := newFixture(t, true, nil)
+	locked := filepath.Join(f.dir, "locked")
+	if err := os.Mkdir(locked, 0o000); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(locked, 0o755) })
+	cfg := validConfig()
+	p := "locked/inner/x.tex"
+	cfg.CustomPreambleFile = &p
+	be := wantCode(t, f.b.SaveEngineConfig(cfg), ErrInternal)
+	if strings.Contains(be.Message, f.dir) {
+		t.Errorf("the project path leaks: %q", be.Message)
 	}
 }

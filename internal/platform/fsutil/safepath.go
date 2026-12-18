@@ -7,11 +7,17 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 )
 
 // ErrPathTraversal is returned by SafeJoin when a user-controlled path would resolve outside
 // its root. The bridge maps it to ERR_PATH_TRAVERSAL.
 var ErrPathTraversal = errors.New("path traversal")
+
+// ErrTooManySymlinks is wrapped by SafeJoin's error when resolving the path meets a symlink
+// loop (or more than maxSymlinkHops links). Like ENOTDIR (a path part that is a file), it is a
+// problem of the path itself, which callers can report as such (LW-229).
+var ErrTooManySymlinks = errors.New("too many levels of symbolic links")
 
 // maxSymlinkHops bounds how many dangling symlinks SafeJoin follows by hand while resolving
 // a path, so that a link cycle ends in an error instead of looping.
@@ -116,7 +122,7 @@ func hasDriveLetter(s string) bool {
 // filepath.EvalSymlinks fails on it but a later write would follow it.
 func resolve(p string, hops int) (string, error) {
 	if hops > maxSymlinkHops {
-		return "", fmt.Errorf("fsutil: too many symlinks resolving %q", p)
+		return "", fmt.Errorf("fsutil: resolving %q: %w", p, ErrTooManySymlinks)
 	}
 
 	// Find the longest prefix of p that exists (Lstat, so a dangling link counts as existing).
@@ -141,6 +147,10 @@ func resolve(p string, hops int) (string, error) {
 	resolved, err := filepath.EvalSymlinks(existing)
 	if err != nil {
 		if !errors.Is(err, fs.ErrNotExist) {
+			// EvalSymlinks reports a loop with an untyped error; the OS reports it as ELOOP.
+			if _, serr := os.Stat(existing); errors.Is(serr, syscall.ELOOP) {
+				return "", fmt.Errorf("fsutil: resolving %q: %w", existing, ErrTooManySymlinks)
+			}
 			return "", err
 		}
 		// existing is present but EvalSymlinks hit a missing target: existing is a dangling

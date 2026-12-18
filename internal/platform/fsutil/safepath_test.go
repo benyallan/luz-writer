@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"syscall"
 	"testing"
 
 	"github.com/benyallan/luz-writer/internal/platform/fsutil"
@@ -260,5 +261,29 @@ func TestSafeJoin_FileUsedAsDirectoryIsNotTraversal(t *testing.T) {
 	_, err := fsutil.SafeJoin(root, "f/x")
 	if errors.Is(err, fsutil.ErrPathTraversal) {
 		t.Fatalf("file-as-directory reported as traversal: %v", err)
+	}
+}
+
+// LW-229: every symlink loop wraps ErrTooManySymlinks or is ELOOP, so callers can tell a path
+// problem from an I/O failure; neither is a traversal.
+func TestSafeJoin_SymlinkLoopsAreTyped(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	for _, l := range [][2]string{{"self", "self"}, {"a", "b"}, {"b", "a"}} {
+		if err := os.Symlink(l[1], filepath.Join(root, l[0])); err != nil {
+			t.Skip("symlinks unavailable:", err)
+		}
+	}
+	for _, rel := range []string{"self", "self/x.tex", "a", "a/x.tex"} {
+		_, err := fsutil.SafeJoin(root, rel)
+		if err == nil {
+			t.Fatalf("%s: no error", rel)
+		}
+		if !errors.Is(err, fsutil.ErrTooManySymlinks) && !errors.Is(err, syscall.ELOOP) {
+			t.Errorf("%s: %v, want ErrTooManySymlinks or ELOOP", rel, err)
+		}
+		if errors.Is(err, fsutil.ErrPathTraversal) {
+			t.Errorf("%s: a loop is not a traversal: %v", rel, err)
+		}
 	}
 }
