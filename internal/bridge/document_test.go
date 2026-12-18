@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -524,12 +525,13 @@ func TestResolveAnnotationProposal(t *testing.T) {
 
 // LW-212: WaitForDocumentWrites waits for node writes in progress, bounded.
 func TestWaitForDocumentWrites(t *testing.T) {
-	b := &DocumentBridge{}
-	if !WaitForDocumentWrites(b, time.Millisecond) {
+	if !WaitForDocumentWrites(&DocumentBridge{}, time.Millisecond) {
 		t.Fatal("no write in progress, but WaitForDocumentWrites timed out")
 	}
-	end := b.beginWrite()
-	end2 := b.beginWrite()
+
+	b := &DocumentBridge{}
+	end := mustBeginWrite(t, b)
+	end2 := mustBeginWrite(t, b)
 	if WaitForDocumentWrites(b, 20*time.Millisecond) {
 		t.Fatal("WaitForDocumentWrites returned true with writes in progress")
 	}
@@ -541,12 +543,69 @@ func TestWaitForDocumentWrites(t *testing.T) {
 	if !WaitForDocumentWrites(b, time.Second) {
 		t.Fatal("WaitForDocumentWrites timed out after the writes ended")
 	}
-	end3 := b.beginWrite() // a new write after idle gets a fresh idle channel
-	if WaitForDocumentWrites(b, 5*time.Millisecond) {
-		t.Fatal("new write not waited for")
-	}
+
+	// Writes that start and end before shutdown leave the bridge idle again.
+	c := &DocumentBridge{}
+	mustBeginWrite(t, c)()
+	end3 := mustBeginWrite(t, c) // a new write after idle gets a fresh idle channel
+	done := make(chan bool)
+	go func() { done <- WaitForDocumentWrites(c, time.Second) }()
+	time.Sleep(10 * time.Millisecond)
 	end3()
-	if !WaitForDocumentWrites(b, time.Millisecond) {
+	if !<-done {
 		t.Fatal("idle again, but WaitForDocumentWrites timed out")
 	}
+}
+
+// LW-214: once shutdown starts waiting, new node writes are refused, so none can start
+// between the wait and the close; a write already in progress still finishes.
+func TestWaitForDocumentWrites_RefusesNewWrites(t *testing.T) {
+	b := &DocumentBridge{}
+	end := mustBeginWrite(t, b)
+	done := make(chan bool)
+	go func() { done <- WaitForDocumentWrites(b, time.Second) }()
+	for !closingSet(b) {
+		time.Sleep(time.Millisecond)
+	}
+	if _, err := b.beginWrite(); err == nil {
+		t.Fatal("a write started after shutdown began waiting")
+	} else {
+		wantCode(t, err, ErrProjectNotOpen)
+	}
+	end()
+	if !<-done {
+		t.Fatal("the write in progress was not waited for")
+	}
+
+	// Through the bound methods: refused before any project access.
+	f := newDocFixture(t, true)
+	doc, err := f.b.LoadNodeDocument(f.nodeID)
+	if err != nil {
+		t.Fatalf("LoadNodeDocument: %v", err)
+	}
+	WaitForDocumentWrites(f.b, time.Millisecond)
+	err = f.b.SaveNodeDocument(*doc, "")
+	if be := wantCode(t, err, ErrProjectNotOpen); be != nil && !strings.Contains(be.Message, "closing") {
+		t.Errorf("message = %q, want it to say the app is closing", be.Message)
+	}
+	if _, err := f.b.ResolveAnnotationProposal(f.nodeID, "x", true); err == nil {
+		t.Fatal("ResolveAnnotationProposal accepted after shutdown began")
+	} else {
+		wantCode(t, err, ErrProjectNotOpen)
+	}
+}
+
+func mustBeginWrite(t *testing.T, b *DocumentBridge) func() {
+	t.Helper()
+	end, err := b.beginWrite()
+	if err != nil {
+		t.Fatalf("beginWrite: %v", err)
+	}
+	return end
+}
+
+func closingSet(b *DocumentBridge) bool {
+	b.writesMu.Lock()
+	defer b.writesMu.Unlock()
+	return b.closing
 }

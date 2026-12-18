@@ -31,9 +31,18 @@ type DirectoryDialogFunc func(ctx context.Context, title string) (string, error)
 // QuitFunc quits the application. In the app it is runtime.Quit.
 type QuitFunc func(ctx context.Context)
 
+// OnEventFunc subscribes to a Wails runtime event of the main window and returns the
+// unsubscribe function. In the app it is runtime.EventsOn.
+type OnEventFunc func(ctx context.Context, name string, cb func(data ...any)) func()
+
 // BeforeCloseEvent is the Wails runtime event (not an EventHub topic) that asks the main window
 // to save its pending edits and then quit (LW-204, frontend/src/lifecycle/closeGuard.ts).
 const BeforeCloseEvent = "app:before-close"
+
+// CloseGuardReadyEvent is the Wails runtime event (not an EventHub topic) the main window emits
+// once its close guard listens for BeforeCloseEvent (LW-214). Until it arrives no window can
+// answer, so OnBeforeClose lets the close through at once instead of waiting closeGrace.
+const CloseGuardReadyEvent = "app:close-guard-ready"
 
 // shutdownWriteWait bounds how long OnShutdown waits for node writes in progress (LW-212).
 const shutdownWriteWait = 2 * time.Second
@@ -49,6 +58,9 @@ type Options struct {
 	// Quit quits the app; OnBeforeClose uses it when the window does not answer. Nil means
 	// OnBeforeClose never holds a close.
 	Quit QuitFunc
+	// OnEvent subscribes to the main window's runtime events (CloseGuardReadyEvent). Nil means
+	// the window's readiness is never known and OnBeforeClose holds every first close.
+	OnEvent OnEventFunc
 	// OpenDirectoryDialog backs ProjectBridge's interactive methods (D-40). Nil means no
 	// dialog: those methods fail with ERR_INTERNAL.
 	OpenDirectoryDialog DirectoryDialogFunc
@@ -68,13 +80,15 @@ type Options struct {
 // TypographyBridge, ExportBridge). PluginAndWindowBridge, the companion window server and
 // plugin runtimes arrive with LW-081 and are wired here then.
 type App struct {
-	ws     *workspace.Service
-	hub    *events.Hub
-	emit   EmitFunc
-	dialog DirectoryDialogFunc
-	quit   QuitFunc
-	// afterFunc schedules OnBeforeClose's fallback quit; time.AfterFunc outside tests.
-	afterFunc func(d time.Duration, f func())
+	ws      *workspace.Service
+	hub     *events.Hub
+	emit    EmitFunc
+	dialog  DirectoryDialogFunc
+	quit    QuitFunc
+	onEvent OnEventFunc
+	// afterFunc schedules OnBeforeClose's fallback quit and returns its stop function;
+	// time.AfterFunc outside tests.
+	afterFunc func(d time.Duration, f func()) (stop func() bool)
 
 	// ctx lives from New to OnShutdown; long calls that take it (engine detection) stop when
 	// it is cancelled.
@@ -92,6 +106,10 @@ type App struct {
 	uiCtx context.Context
 	// closing is set by the first OnBeforeClose: the next close goes through.
 	closing bool
+	// guardReady is set when the window reports its close guard (CloseGuardReadyEvent).
+	guardReady bool
+	// stopFallback stops the fallback quit of OnBeforeClose; nil when none is pending.
+	stopFallback func() bool
 }
 
 // New builds every Core service and bridge. It fails only on a wiring error.
@@ -173,7 +191,8 @@ func New(opts Options) (*App, error) {
 		emit:       opts.Emit,
 		dialog:     opts.OpenDirectoryDialog,
 		quit:       opts.Quit,
-		afterFunc:  func(d time.Duration, f func()) { time.AfterFunc(d, f) },
+		onEvent:    opts.OnEvent,
+		afterFunc:  func(d time.Duration, f func()) func() bool { return time.AfterFunc(d, f).Stop },
 		Document:   document,
 		Typography: typography,
 		Export:     export,
@@ -217,6 +236,13 @@ func (a *App) OnStartup(ctx context.Context) {
 	if a.emit != nil {
 		a.hub.AddEmitter(MainWindowEmitterID, &windowEmitter{ctx: ctx, emit: a.emit})
 	}
+	if a.onEvent != nil {
+		a.onEvent(ctx, CloseGuardReadyEvent, func(...any) {
+			a.mu.Lock()
+			a.guardReady = true
+			a.mu.Unlock()
+		})
+	}
 }
 
 // errNotStarted is returned by the folder dialog before OnStartup.
@@ -241,20 +267,38 @@ func (a *App) pickDirectory(title string) (string, error) {
 func (a *App) OnBeforeClose(ctx context.Context) (prevent bool) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if a.closing || a.emit == nil || a.quit == nil {
+	if a.closing {
+		// The window's own Quit after saving: the fallback quit is no longer needed.
+		a.stopFallbackLocked()
+		return false
+	}
+	if a.emit == nil || a.quit == nil || (a.onEvent != nil && !a.guardReady) {
+		// No window can answer (none, or its close guard is not installed yet): close now.
 		return false
 	}
 	a.closing = true
 	a.emit(ctx, BeforeCloseEvent)
 	quit := a.quit
-	a.afterFunc(closeGrace, func() { quit(ctx) })
+	a.stopFallback = a.afterFunc(closeGrace, func() { quit(ctx) })
 	return true
+}
+
+// stopFallbackLocked stops the pending fallback quit of OnBeforeClose, if any. The caller
+// holds a.mu.
+func (a *App) stopFallbackLocked() {
+	if a.stopFallback != nil {
+		a.stopFallback()
+		a.stopFallback = nil
+	}
 }
 
 // OnShutdown is the wails.Run OnShutdown hook: it cancels the app context and a running batch
 // export, disconnects the main window, waits (at most shutdownWriteWait) for node saves in
 // progress and closes the open project.
 func (a *App) OnShutdown(_ context.Context) {
+	a.mu.Lock()
+	a.stopFallbackLocked()
+	a.mu.Unlock()
 	a.cancel()
 	if err := a.Export.CancelActiveBatchExport(); err != nil {
 		slog.Warn("app: cancel batch export on shutdown", "error", err)

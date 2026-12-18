@@ -29,6 +29,9 @@ func main() {
 	core, err := app.New(app.Options{
 		Emit: runtime.EventsEmit,
 		Quit: runtime.Quit,
+		OnEvent: func(ctx context.Context, name string, cb func(data ...any)) func() {
+			return runtime.EventsOn(ctx, name, cb)
+		},
 		OpenDirectoryDialog: func(ctx context.Context, title string) (string, error) {
 			return runtime.OpenDirectoryDialog(ctx, runtime.OpenDialogOptions{Title: title, CanCreateDirectories: true})
 		},
