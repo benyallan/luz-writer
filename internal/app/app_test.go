@@ -278,7 +278,10 @@ func TestOnBeforeClose_HoldsFirstCloseAndAsksTheWindowToSave(t *testing.T) {
 	a.quit = func(context.Context) { quits++ }
 	var scheduled time.Duration
 	var fallback func()
-	a.afterFunc = func(d time.Duration, f func()) { scheduled, fallback = d, f }
+	a.afterFunc = func(d time.Duration, f func()) func() bool {
+		scheduled, fallback = d, f
+		return func() bool { return true }
+	}
 
 	ctx := context.Background()
 	if !a.OnBeforeClose(ctx) {
@@ -368,5 +371,71 @@ func TestApp_OnShutdownWaitsForSaveInProgress(t *testing.T) {
 	}
 	if !strings.Contains(string(raw), "kept at shutdown") {
 		t.Fatalf("node file does not hold the saved text: %s", raw)
+	}
+}
+
+// LW-214: the fallback quit stops once the window's own Quit arrives, and on shutdown.
+func TestOnBeforeClose_StopsFallbackOnNormalQuit(t *testing.T) {
+	a := newApp(t, func(context.Context, string, ...any) {})
+	a.quit = func(context.Context) {}
+	stops := 0
+	a.afterFunc = func(time.Duration, func()) func() bool { return func() bool { stops++; return true } }
+	ctx := context.Background()
+	if !a.OnBeforeClose(ctx) {
+		t.Fatal("first close was not held")
+	}
+	if a.OnBeforeClose(ctx) {
+		t.Fatal("the window's Quit was held")
+	}
+	if stops != 1 {
+		t.Fatalf("fallback stopped %d times after the window quit, want 1", stops)
+	}
+	a.OnShutdown(ctx)
+	if stops != 1 {
+		t.Fatalf("fallback stopped again on shutdown: %d", stops)
+	}
+
+	// Shutdown with the fallback still pending stops it.
+	b := newApp(t, func(context.Context, string, ...any) {})
+	b.quit = func(context.Context) {}
+	bStops := 0
+	b.afterFunc = func(time.Duration, func()) func() bool { return func() bool { bStops++; return true } }
+	b.OnBeforeClose(ctx)
+	b.OnShutdown(ctx)
+	if bStops != 1 {
+		t.Fatalf("shutdown stopped the pending fallback %d times, want 1", bStops)
+	}
+}
+
+// LW-214: before the window reports its close guard, a close goes through at once.
+func TestOnBeforeClose_WaitsForTheCloseGuardOnlyOnceItIsReady(t *testing.T) {
+	var emitted []string
+	a := newApp(t, func(_ context.Context, name string, _ ...any) { emitted = append(emitted, name) })
+	a.quit = func(context.Context) {}
+	a.afterFunc = func(time.Duration, func()) func() bool { return func() bool { return true } }
+	var ready func(...any)
+	a.onEvent = func(_ context.Context, name string, cb func(...any)) func() {
+		if name == CloseGuardReadyEvent {
+			ready = cb
+		}
+		return func() {}
+	}
+	ctx := context.Background()
+	a.OnStartup(ctx)
+	if ready == nil {
+		t.Fatalf("OnStartup did not subscribe to %q", CloseGuardReadyEvent)
+	}
+	if a.OnBeforeClose(ctx) {
+		t.Fatal("close held before the window's close guard was ready")
+	}
+	if slices.Contains(emitted, BeforeCloseEvent) {
+		t.Fatal("asked a window with no close guard to save")
+	}
+	ready()
+	if !a.OnBeforeClose(ctx) {
+		t.Fatal("close not held once the close guard was ready")
+	}
+	if !slices.Contains(emitted, BeforeCloseEvent) {
+		t.Fatalf("emitted %v, want %q", emitted, BeforeCloseEvent)
 	}
 }

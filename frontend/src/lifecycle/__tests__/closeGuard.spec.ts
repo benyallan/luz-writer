@@ -1,20 +1,24 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { BEFORE_CLOSE_EVENT, installCloseGuard } from '../closeGuard'
+import { BEFORE_CLOSE_EVENT, CLOSE_GUARD_READY_EVENT, installCloseGuard } from '../closeGuard'
 
 function harness(flush: () => Promise<void>) {
   const handlers = new Map<string, () => void>()
   const quit = vi.fn()
   const off = vi.fn()
+  const order: string[] = []
+  const emit = vi.fn((name: string) => order.push(`emit:${name}`))
   const uninstall = installCloseGuard({
     on: (name, cb) => {
+      order.push(`on:${name}`)
       handlers.set(name, cb)
       return off
     },
     flush,
     quit,
+    emit,
     timeoutMs: 1000,
   })
-  return { fire: () => handlers.get(BEFORE_CLOSE_EVENT)?.(), quit, off, uninstall }
+  return { fire: () => handlers.get(BEFORE_CLOSE_EVENT)?.(), quit, off, uninstall, emit, order }
 }
 
 beforeEach(() => vi.useFakeTimers())
@@ -51,6 +55,12 @@ describe('installCloseGuard', () => {
     await vi.advanceTimersByTimeAsync(0)
     expect(flush).toHaveBeenCalledTimes(1)
     expect(h.quit).toHaveBeenCalledTimes(1)
+  })
+
+  it('tells Go it is ready once it listens for the close event (LW-214)', () => {
+    const h = harness(() => Promise.resolve())
+    expect(h.order).toEqual([`on:${BEFORE_CLOSE_EVENT}`, `emit:${CLOSE_GUARD_READY_EVENT}`])
+    expect(h.emit).toHaveBeenCalledTimes(1)
   })
 
   it('returns the unsubscribe function', () => {

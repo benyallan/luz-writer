@@ -47,11 +47,22 @@ type DocumentBridge struct {
 	writesMu sync.Mutex
 	writes   int
 	idle     chan struct{} // closed when writes drops back to 0
+	// closing is set when shutdown starts waiting (WaitForDocumentWrites): from then on new
+	// writes are refused, so none can start after the wait reported "idle" (LW-214).
+	closing bool
 }
 
-// beginWrite records a node write in progress; the returned function ends it.
-func (b *DocumentBridge) beginWrite() func() {
+// errAppClosing refuses a node write that arrives once shutdown has started.
+var errAppClosing = &BridgeError{Code: ErrProjectNotOpen, Message: "the app is closing; the change was not saved"}
+
+// beginWrite records a node write in progress; the returned function ends it. Once shutdown
+// has started it records nothing and returns errAppClosing.
+func (b *DocumentBridge) beginWrite() (func(), error) {
 	b.writesMu.Lock()
+	if b.closing {
+		b.writesMu.Unlock()
+		return nil, errAppClosing
+	}
 	if b.writes == 0 {
 		b.idle = make(chan struct{})
 	}
@@ -64,15 +75,18 @@ func (b *DocumentBridge) beginWrite() func() {
 			close(b.idle)
 		}
 		b.writesMu.Unlock()
-	}
+	}, nil
 }
 
 // WaitForDocumentWrites waits until no node write of b is in progress, at most timeout. It
 // reports whether every write finished. Called at shutdown before the project is closed
-// (LW-212), so a save that reached Go just before the app quits is not cut off. It is a
-// function, not a method, so Wails does not bind it for the frontend (06-ipc §DocumentBridge).
+// (LW-212), so a save that reached Go just before the app quits is not cut off. From the call
+// on, b refuses new writes with ERR_PROJECT_NOT_OPEN ("the app is closing"), so no write can
+// start between the wait and the close (LW-214). It is a function, not a method, so Wails does
+// not bind it for the frontend (06-ipc §DocumentBridge).
 func WaitForDocumentWrites(b *DocumentBridge, timeout time.Duration) bool {
 	b.writesMu.Lock()
+	b.closing = true
 	if b.writes == 0 {
 		b.writesMu.Unlock()
 		return true
@@ -170,7 +184,11 @@ func (b *DocumentBridge) LoadNodeDocument(nodeID string) (*ast.NodeDocument, err
 // project open is ERR_PROJECT_NOT_OPEN; a nodeId that is not a ULID is ERR_PATH_TRAVERSAL; a
 // node with no file is ERR_VALIDATION_FAILED.
 func (b *DocumentBridge) SaveNodeDocument(doc ast.NodeDocument, originWindowID string) error {
-	defer b.beginWrite()()
+	end, err := b.beginWrite()
+	if err != nil {
+		return err
+	}
+	defer end()
 	docs, err := b.docs()
 	if err != nil {
 		return MapError(err)
@@ -269,7 +287,11 @@ func (b *DocumentBridge) anchorIndex() (*workspace.AnchorIndex, error) {
 // Errors: an unknown, already resolved or stale proposal is ERR_VALIDATION_FAILED and the file
 // is left untouched; no project open is ERR_PROJECT_NOT_OPEN.
 func (b *DocumentBridge) ResolveAnnotationProposal(nodeID, proposalID string, accept bool) (*ast.NodeDocument, error) {
-	defer b.beginWrite()()
+	end, err := b.beginWrite()
+	if err != nil {
+		return nil, err
+	}
+	defer end()
 	docs, err := b.docs()
 	if err != nil {
 		return nil, MapError(err)
