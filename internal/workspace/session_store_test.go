@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -503,4 +504,84 @@ func TestSessionStore_ConcurrentSaveAndLoad(t *testing.T) {
 	for err := range errs {
 		t.Error(err)
 	}
+}
+
+// LW-192: there is no session migration yet, so an empty or unknown schemaVersion resets the
+// session (the file is left as it is), like any other unusable file.
+func TestLoadSession_UnknownSchemaVersionResets(t *testing.T) {
+	t.Parallel()
+	for _, v := range []string{"", "0.9.0", "2.0.0", "1.0.1"} {
+		t.Run("version "+v, func(t *testing.T) {
+			t.Parallel()
+			dir := t.TempDir()
+			st := nestedSession()
+			st.SchemaVersion = v
+			data, err := json.Marshal(st)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(dir, sessionFile), data, 0o644); err != nil {
+				t.Fatal(err)
+			}
+			got, err := LoadSession(dir)
+			if !errors.Is(err, ErrSessionReset) || !errors.Is(err, workspace.ErrInvalidSession) {
+				t.Fatalf("err = %v, want ErrSessionReset wrapping ErrInvalidSession", err)
+			}
+			assertDefault(t, got)
+		})
+	}
+}
+
+// LW-192: every problem of the session comes back in one ValidationErrors, with full paths, so
+// a companion problem is not hidden behind a main-layout one.
+func TestSaveSession_ReportsEveryProblemWithSessionPaths(t *testing.T) {
+	t.Parallel()
+	st := nestedSession()
+	st.Layout.Sizes = &[2]float64{10, 10}
+	st.CompanionWindows[0].Layout.First.Tabs[0].Kind = "bogus"
+	st.CompanionWindows[0].Geometry.Width = 0
+	dir := t.TempDir()
+	err := SaveSession(dir, st)
+	var verrs workspace.ValidationErrors
+	if !errors.As(err, &verrs) {
+		t.Fatalf("err = %v, want ValidationErrors", err)
+	}
+	paths := map[string]bool{}
+	for _, ve := range verrs {
+		paths[ve.Path] = true
+	}
+	for _, want := range []string{"layout.sizes", "companionWindows[0].layout.first.tabs[0].kind", "companionWindows[0].geometry.width"} {
+		if !paths[want] {
+			t.Errorf("no problem at %q in %v", want, err)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(dir, sessionFile)); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("session file written despite problems: %v", err)
+	}
+}
+
+// LW-192 (coordinator nit): a session file that exists but cannot be read (no read permission)
+// resets the session.
+func TestLoadSession_PermissionDeniedResets(t *testing.T) {
+	t.Parallel()
+	if runtime.GOOS == "windows" {
+		t.Skip("file modes do not deny reads on Windows")
+	}
+	if os.Geteuid() == 0 {
+		t.Skip("root reads every file")
+	}
+	dir := t.TempDir()
+	path := filepath.Join(dir, sessionFile)
+	data, err := json.Marshal(nestedSession())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, data, 0o000); err != nil {
+		t.Fatal(err)
+	}
+	st, err := LoadSession(dir)
+	if !errors.Is(err, ErrSessionReset) || !errors.Is(err, fs.ErrPermission) {
+		t.Fatalf("err = %v, want ErrSessionReset wrapping fs.ErrPermission", err)
+	}
+	assertDefault(t, st)
 }
