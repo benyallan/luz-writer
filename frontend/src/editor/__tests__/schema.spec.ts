@@ -291,3 +291,27 @@ describe('closed TipTap schema', () => {
     expect(footnote?.contentMatch.matchType(footnote)).toBeNull()
   })
 })
+
+// LW-194 item 5: images are inserted with a path (the Go validator rejects an empty one).
+describe('bookImage needs an asset path', () => {
+  it('insertBookImage refuses an empty or blank path and inserts a real one', () => {
+    const editor = makeEditor('<p>x</p>')
+    expect(editor.commands.insertBookImage({ assetPath: '' })).toBe(false)
+    expect(editor.commands.insertBookImage({ assetPath: '   ' })).toBe(false)
+    expect((editor.getJSON().content ?? []).some((n) => n.type === 'bookImage')).toBe(false)
+
+    expect(editor.commands.insertBookImage({ assetPath: ' assets/a.png ', caption: 'A' })).toBe(true)
+    const images = (editor.getJSON().content ?? []).filter((n) => n.type === 'bookImage')
+    expect(images.map((n) => [n.attrs?.assetPath, n.attrs?.caption])).toEqual([['assets/a.png', 'A']])
+  })
+
+  it('skips pasted figures without a data-asset-path and keeps those with one', () => {
+    const editor = makeEditor(
+      '<figure data-type="book-image"></figure>' +
+        '<figure data-type="book-image" data-asset-path=""></figure>' +
+        '<figure data-type="book-image" data-asset-path="assets/b.png"></figure>',
+    )
+    const images = (editor.getJSON().content ?? []).filter((n) => n.type === 'bookImage')
+    expect(images.map((n) => n.attrs?.assetPath)).toEqual(['assets/b.png'])
+  })
+})
