@@ -12,6 +12,8 @@ import (
 	"testing"
 
 	"github.com/benyallan/luz-writer/internal/bridge"
+	"github.com/benyallan/luz-writer/internal/exporter"
+	"github.com/benyallan/luz-writer/internal/platform/fsutil"
 )
 
 // asBridgeError asserts that err is a *BridgeError and returns it.
@@ -395,5 +397,35 @@ func TestRegisterAndMapError_Concurrent(t *testing.T) {
 		if want := codes[i%len(codes)]; be.Code != want {
 			t.Errorf("sentinel %d: code = %q, want %q", i, be.Code, want)
 		}
+	}
+}
+
+// LW-133: the export profile validation sentinels map to ERR_VALIDATION_FAILED through MapError
+// (bare or wrapped), and a path traversal keeps ERR_PATH_TRAVERSAL even inside an outputPattern
+// error. The export bridge registers them when it is constructed.
+func TestMapError_ExportValidationSentinels(t *testing.T) {
+	t.Parallel()
+	bridge.NewExportBridge(bridge.ExportDeps{})
+	for _, sentinel := range []error{
+		exporter.ErrInvalidProfile, exporter.ErrUnknownToken,
+		exporter.ErrMissingNodeSlugToken, exporter.ErrInvalidOutputPattern,
+	} {
+		for name, err := range map[string]error{
+			"bare":    sentinel,
+			"wrapped": fmt.Errorf("export profile p1: outputPattern: %w", sentinel),
+			"twice":   fmt.Errorf("batch: %w", fmt.Errorf("%w: detail", sentinel)),
+		} {
+			be := asBridgeError(t, bridge.MapError(err))
+			if be.Code != bridge.ErrValidationFailed {
+				t.Errorf("%v (%s): code = %q, want ERR_VALIDATION_FAILED", sentinel, name, be.Code)
+			}
+			if !strings.Contains(be.Message, sentinel.Error()) {
+				t.Errorf("%v (%s): message %q lost the domain text", sentinel, name, be.Message)
+			}
+		}
+	}
+	traversal := fmt.Errorf(`exporter: outputPattern "../x.pdf": %w`, fsutil.ErrPathTraversal)
+	if be := asBridgeError(t, bridge.MapError(traversal)); be.Code != bridge.ErrPathTraversal {
+		t.Errorf("outputPattern traversal: code = %q, want ERR_PATH_TRAVERSAL", be.Code)
 	}
 }
