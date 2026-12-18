@@ -48,6 +48,7 @@ Body\endnote{An endnote.} and \uline{underlined} text.
 \bottomrule
 \end{tabularx}
 
+\ifdefined\chapter\ifdefined\enoteheading\renewcommand{\enoteheading}{\chapter*{\notesname}}\fi\fi
 \theendnotes
 \end{document}
 === main-pictures.tex (nodeSlug "pictures")

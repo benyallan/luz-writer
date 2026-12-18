@@ -19,7 +19,7 @@ A map of the town follows.
 \caption{The town}
 \end{figure}
 
-\subsection{The Market}\label{market}
+\section{The Market}\label{market}
 
 \begin{tabularx}{\linewidth}{XX}
 \toprule
@@ -34,6 +34,7 @@ A map of the town follows.
 
 The storm passed and the harbour was quiet again.
 
+\ifdefined\chapter\ifdefined\enoteheading\renewcommand{\enoteheading}{\chapter*{\notesname}}\fi\fi
 \theendnotes
 \end{document}
 === preamble.generated.tex

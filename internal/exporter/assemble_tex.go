@@ -95,8 +95,12 @@ type TexAssembly struct {
 // \input{<PreambleFile>}, \begin{document}, the EmitDocument
 // body of each node in order (annotation layers from p.AnnotationLayers), \theendnotes
 // when any of its nodes records the endnotes feature, and \end{document}. Each node's
-// headings move down by its depth below the shallowest node of the unit (capped at 5),
-// so a child node's chapter becomes a section.
+// headings move down so its top heading (texgen.TopHeadingLevel) sits one level below its
+// parent's: the parent is the closest earlier node of the unit with a smaller depth, and its
+// level is its own top heading after its shift, or, for a node without headings, its
+// parent's (0 above the unit's roots). A child chapter under a chapter becomes a section, a
+// section under a chapter stays a section, and the chapters under a heading-less part node
+// stay chapters. Shifts are capped at 5 (LW-248).
 //
 // Preamble:
 //   - solver and plugin_preset: s.SolveWithPageGeometry in Batch mode, with
@@ -132,10 +136,7 @@ func AssembleTex(ctx context.Context, p workspace.ExportProfile, projectRoot *os
 	endnotes := make([]bool, len(units))
 
 	for ui, u := range units {
-		minDepth := 0
-		if len(u.Depths) > 0 {
-			minDepth = slices.Min(u.Depths)
-		}
+		var levels headingLevels
 		for ni, n := range u.Nodes {
 			if err := ctx.Err(); err != nil {
 				return out, err
@@ -149,10 +150,11 @@ func AssembleTex(ctx context.Context, p workspace.ExportProfile, projectRoot *os
 				all = append(all, doc)
 				collectAssets(&doc.Doc, assets)
 			}
-			offset := 0
+			depth := 0
 			if ni < len(u.Depths) {
-				offset = min(u.Depths[ni]-minDepth, maxBaseHeadingOffset)
+				depth = u.Depths[ni]
 			}
+			offset := levels.place(depth, doc)
 			body, fs, err := texgen.EmitDocument(doc, texgen.EmitOptions{
 				AnnotationModes:   p.AnnotationLayers,
 				BaseHeadingOffset: offset,
@@ -233,6 +235,12 @@ func unitFileNames(units []wsvc.ResolvedUnit) ([]string, error) {
 	return files, nil
 }
 
+// endnotesAsChapter gives the endnotes package's "Notes" heading the chapter level in classes
+// that have chapters, so the notes are not a section of the last chapter (LW-248). It is a
+// no-op without \chapter or without the endnotes package, and is written only under a
+// generated preamble: an author preamble keeps its own \enoteheading.
+const endnotesAsChapter = "\\ifdefined\\chapter\\ifdefined\\enoteheading\\renewcommand{\\enoteheading}{\\chapter*{\\notesname}}\\fi\\fi\n"
+
 // unitContent writes one unit body file. classTex is "" except for custom_file.
 func unitContent(classTex, preambleFile string, bodies []string, endnotes bool) []byte {
 	var b strings.Builder
@@ -249,10 +257,36 @@ func unitContent(classTex, preambleFile string, bodies []string, endnotes bool) 
 		if len(bodies) > 0 {
 			b.WriteString("\n")
 		}
+		if classTex == "" {
+			b.WriteString(endnotesAsChapter)
+		}
 		b.WriteString("\\theendnotes\n")
 	}
 	b.WriteString("\\end{document}\n")
 	return []byte(b.String())
+}
+
+// headingLevels tracks, along the unit's node order, the effective heading level of the
+// nodes that can still be parents of the next one.
+type headingLevels []struct{ depth, level int }
+
+// place returns the BaseHeadingOffset of a node at depth with document doc, and records the
+// node's effective heading level for its descendants.
+func (h *headingLevels) place(depth int, doc ast.NodeDocument) int {
+	for len(*h) > 0 && (*h)[len(*h)-1].depth >= depth {
+		*h = (*h)[:len(*h)-1]
+	}
+	parent := 0
+	if len(*h) > 0 {
+		parent = (*h)[len(*h)-1].level
+	}
+	offset, level := 0, parent
+	if top, ok := texgen.TopHeadingLevel(doc); ok {
+		offset = min(max(parent+1-top, 0), maxBaseHeadingOffset)
+		level = min(top+offset, 6)
+	}
+	*h = append(*h, struct{ depth, level int }{depth, level})
+	return offset
 }
 
 // solvePreamble renders the generated preamble of a solver or plugin_preset profile.

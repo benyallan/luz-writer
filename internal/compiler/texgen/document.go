@@ -82,6 +82,61 @@ func EmitDocument(doc ast.NodeDocument, opts EmitOptions) (body string, features
 	return e.String(), fs, nil
 }
 
+// sectionLevel returns the heading level (1 chapter .. 6 subparagraph) of a sectioning
+// paragraph or heading: role chapter, section or subsection, or a heading with role none and
+// its level (1 when unset). ok is false for any other block and for malformed attrs, which the
+// block emitter reports.
+func sectionLevel(n ast.Node) (level int, ok bool) {
+	if n.Type != ast.NodeParagraph && n.Type != ast.NodeHeading {
+		return 0, false
+	}
+	role := ast.RoleNone
+	if v, has := n.Attrs[ast.AttrRole]; has && v != nil {
+		s, isString := v.(string)
+		if !isString {
+			return 0, false
+		}
+		if s != "" {
+			role = s
+		}
+	}
+	if base, sectioning := sectionLevelByRole[role]; sectioning {
+		return base, true
+	}
+	if role != ast.RoleNone || n.Type != ast.NodeHeading {
+		return 0, false
+	}
+	if v, has := n.Attrs["level"]; has && v != nil {
+		lvl, valid := intValue(v)
+		if !valid || lvl < 1 || lvl > 6 {
+			return 0, false
+		}
+		return lvl, true
+	}
+	return 1, true
+}
+
+// TopHeadingLevel returns the smallest heading level (1 chapter .. 6 subparagraph) among the
+// sectioning blocks of doc, at any depth, as EmitDocument classifies them before any
+// BaseHeadingOffset. ok is false when doc has no sectioning block. The assembler uses it to
+// shift a child node's headings just below its parent's (LW-248).
+func TopHeadingLevel(doc ast.NodeDocument) (level int, ok bool) {
+	var walk func(nodes []ast.Node)
+	walk = func(nodes []ast.Node) {
+		for _, n := range nodes {
+			if l, sec := sectionLevel(n); sec {
+				if !ok || l < level {
+					level, ok = l, true
+				}
+				continue
+			}
+			walk(n.Content)
+		}
+	}
+	walk(doc.Doc.Content)
+	return level, ok
+}
+
 // sectionLevelByRole is the heading level of a sectioning role.
 var sectionLevelByRole = map[string]int{ast.RoleChapter: 1, ast.RoleSection: 2, ast.RoleSubsection: 3}
 
@@ -94,27 +149,7 @@ var sectionLevelByRole = map[string]int{ast.RoleChapter: 1, ast.RoleSection: 2, 
 // for the block emitter to report.
 func shiftHeadings(n ast.Node, offset int) ast.Node {
 	if n.Type == ast.NodeParagraph || n.Type == ast.NodeHeading {
-		role := ast.RoleNone
-		if v, ok := n.Attrs[ast.AttrRole]; ok && v != nil {
-			s, isString := v.(string)
-			if !isString {
-				return n
-			}
-			if s != "" {
-				role = s
-			}
-		}
-		base, sectioning := sectionLevelByRole[role]
-		if !sectioning && role == ast.RoleNone && n.Type == ast.NodeHeading {
-			base, sectioning = 1, true
-			if v, ok := n.Attrs["level"]; ok && v != nil {
-				lvl, valid := intValue(v)
-				if !valid || lvl < 1 || lvl > 6 {
-					return n
-				}
-				base = lvl
-			}
-		}
+		base, sectioning := sectionLevel(n)
 		if !sectioning {
 			return n
 		}
