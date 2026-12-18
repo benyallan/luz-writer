@@ -640,3 +640,25 @@ func TestMutationsReturnTheSavedManifest(t *testing.T) {
 		t.Fatalf("DeleteNode manifest tree = %+v", m.Tree)
 	}
 }
+
+// LW-250: moving a listed node inside another listed node drops the nested id from the explicit
+// selection (the ancestor already includes it) instead of failing validation.
+func TestService_MoveNode_DropsNestedSelectionIDs(t *testing.T) {
+	t.Parallel()
+	s, _, id := moveFixture(t)
+	active, _ := s.Active()
+	comps := append(active.Compositions, workspace.BuildComposition{
+		ID: ids.New(), Name: "Two", Mode: workspace.ModeSplitPerNode,
+		Selection: workspace.CompositionSelection{Strategy: workspace.StrategyExplicit, NodeIDs: []string{id["B"], id["A"], id["U"]}},
+	})
+	if _, err := s.SaveCompositions(comps); err != nil {
+		t.Fatal(err)
+	}
+	m, err := s.MoveNode(id["B"], id["A1"], 0)
+	if err != nil {
+		t.Fatalf("MoveNode: %v", err)
+	}
+	if got := m.Compositions[len(m.Compositions)-1].Selection.NodeIDs; !slices.Equal(got, []string{id["A"], id["U"]}) {
+		t.Errorf("nodeIds = %v, want [A U]", got)
+	}
+}

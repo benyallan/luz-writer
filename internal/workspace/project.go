@@ -292,6 +292,11 @@ func (s *Service) load(dir string) (_ *project, err error) {
 	if err := json.Unmarshal(data, &m); err != nil {
 		return nil, invalidProject(dir, fmt.Errorf("decode %s: %w", manifestFile, err))
 	}
+	// Selections saved before LW-128 may repeat a node or list one inside another; drop those
+	// ids (the content is still selected) so the project opens. The next save persists it.
+	if workspace.NormalizeSelections(&m) {
+		s.logger.Info("workspace: removed redundant node ids from composition selections", "dir", dir)
+	}
 	if err := workspace.ValidateManifest(m); err != nil {
 		return nil, invalidProject(dir, err)
 	}

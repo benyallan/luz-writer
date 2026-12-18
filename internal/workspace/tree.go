@@ -171,6 +171,9 @@ func (s *Service) MoveNode(nodeID, newParentID string, targetIndex int) (*worksp
 	}
 	targetIndex = max(0, min(targetIndex, len(*newSiblings)))
 	*newSiblings = slices.Insert(*newSiblings, targetIndex, node)
+	// A move can put a node listed in an explicit selection inside another listed node, which
+	// ValidateManifest rejects (LW-128). The ancestor already includes it: drop the nested id.
+	workspace.NormalizeSelections(m)
 
 	if err := s.writeManifestLocked(*m); err != nil {
 		return nil, fmt.Errorf("workspace: move node %s: %w", nodeID, err)

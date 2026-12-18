@@ -640,3 +640,34 @@ func TestService_ConcurrentActiveCloseOpen(t *testing.T) {
 		t.Fatalf("final Active = %+v, %v", got, err)
 	}
 }
+
+// LW-250: a project saved before LW-128 with a repeated or nested selection id still opens; the
+// redundant ids are dropped.
+func TestService_OpenNormalizesOldSelections(t *testing.T) {
+	t.Parallel()
+	creator, dir, m := createProject(t)
+	if err := creator.Close(); err != nil {
+		t.Fatal(err)
+	}
+	node := m.Tree[0].ID
+	m.Compositions = append(m.Compositions, workspace.BuildComposition{
+		ID: ids.New(), Name: "Old", Mode: workspace.ModeSplitPerNode,
+		Selection: workspace.CompositionSelection{Strategy: workspace.StrategyExplicit, NodeIDs: []string{node, node}},
+	})
+	data, err := json.Marshal(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, manifestFile), data, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	s := NewService(nil, nil)
+	t.Cleanup(func() { _ = s.Close() })
+	got, err := s.Open(dir)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	if ids := got.Compositions[len(got.Compositions)-1].Selection.NodeIDs; !slices.Equal(ids, []string{node}) {
+		t.Errorf("nodeIds = %v, want [%s]", ids, node)
+	}
+}
