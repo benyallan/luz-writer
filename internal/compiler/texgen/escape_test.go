@@ -79,8 +79,13 @@ func TestEscapeTeX(t *testing.T) {
 		{"babel brazilian shorthand", `"-x`, `\textquotedbl{}-x`},
 
 		// D-18 (amended): ligature pairs are broken with \kern0pt.
-		{"en dash ligature", `1--2`, `1-\kern0pt-2`},
-		{"em dash ligature", `a---b`, `a-\kern0pt-\kern0pt-b`},
+		{"en dash ligature", `1--2`, `1\mbox{-\kern0pt{}-}2`},
+		{"single hyphen stays bare", `a-b -`, `a-b -`},
+		{"run at both ends", `--x--`, `\mbox{-\kern0pt{}-}x\mbox{-\kern0pt{}-}`},
+		{"spaced hyphens are no run", "- -\n-", `- - -`},
+		{"four hyphens one box", `----`, `\mbox{-\kern0pt{}-\kern0pt{}-\kern0pt{}-}`},
+		{"removed control inside a run", "-\x01-\x7f-", `\mbox{-\kern0pt{}-\kern0pt{}-}`},
+		{"em dash ligature", `a---b`, `a\mbox{-\kern0pt{}-\kern0pt{}-}b`},
 		{"single hyphen untouched", `well-known`, `well-known`},
 		{"guillemet open", `<<x`, `<\kern0pt<x`},
 		{"guillemet close", `x>>`, `x>\kern0pt>`},
@@ -90,7 +95,7 @@ func TestEscapeTeX(t *testing.T) {
 		{"spanish question", "?`", `?\kern0pt\textasciigrave{}`},
 		{"mixed pair not a ligature", `-<>,`, `-<>,`},
 		{"pair split by space", `- -`, `- -`},
-		{"pair joined by stripped control", "-\x00-", `-\kern0pt-`},
+		{"pair joined by stripped control", "-\x00-", `\mbox{-\kern0pt{}-}`},
 		{"pair split by line break", "-\n-", `- -`},
 		{"unicode dashes and quotes untouched", `– — “ ” ‘ ’ « »`, `– — “ ” ‘ ’ « »`},
 

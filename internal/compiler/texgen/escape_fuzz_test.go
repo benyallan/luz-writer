@@ -19,7 +19,8 @@ var texEscapes = []struct{ seq, lit string }{
 	{`\textquotedbl{}`, `"`},
 	{`\textquotesingle{}`, `'`},
 	{`\textasciigrave{}`, "`"},
-	{`\kern0pt`, ""}, // D-18 ligature break: no text
+	{`\kern0pt{}`, ""}, // D-18 break between two hyphens of a run: no text
+	{`\kern0pt`, ""},   // D-18 ligature break: no text
 	{`\{`, `{`},
 	{`\}`, `}`},
 	{`\$`, `$`},
@@ -36,12 +37,43 @@ var ligaturePairs = []string{"--", "<<", ">>", ",,", "!`", "?`"}
 // decodeTeX walks EscapeTeX output. It fails if a backslash starts anything
 // other than a known escape sequence (\kern0pt, the ligature break, stands
 // for no text), or if any reserved character, ASCII quote, brace or control
-// character appears unescaped. On success it returns the literal text
-// the output stands for.
+// character appears unescaped. The one group allowed is a hyphen run,
+// \mbox{-\kern0pt{}-…}: two or more hyphens separated by \kern0pt{}, with no
+// hyphen right before or after the box (D-18, LW-199). On success it returns
+// the literal text the output stands for.
 func decodeTeX(out string) (string, error) {
 	var lit strings.Builder
 	for i := 0; i < len(out); {
 		c := out[i]
+		if strings.HasPrefix(out[i:], `\mbox{`) {
+			if i > 0 && out[i-1] == '-' {
+				return "", fmt.Errorf("hyphen right before a hyphen box at byte %d", i)
+			}
+			j := i + len(`\mbox{`)
+			n := 0
+			for {
+				if j >= len(out) || out[j] != '-' {
+					return "", fmt.Errorf("hyphen box at byte %d holds something other than hyphens", i)
+				}
+				n++
+				j++
+				if strings.HasPrefix(out[j:], `\kern0pt{}`) {
+					j += len(`\kern0pt{}`)
+					continue
+				}
+				break
+			}
+			if j >= len(out) || out[j] != '}' || n < 2 {
+				return "", fmt.Errorf("hyphen box at byte %d is not a closed run of two or more hyphens", i)
+			}
+			j++
+			if j < len(out) && out[j] == '-' {
+				return "", fmt.Errorf("hyphen right after a hyphen box at byte %d", j)
+			}
+			lit.WriteString(strings.Repeat("-", n))
+			i = j
+			continue
+		}
 		if c == '\\' {
 			matched := false
 			for _, e := range texEscapes {
