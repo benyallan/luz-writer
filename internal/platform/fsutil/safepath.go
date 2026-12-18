@@ -30,8 +30,14 @@ const maxSymlinkHops = 255
 //     ("/etc/passwd", `\Windows`, `C:\x`, "C:x", `\\server\share`), on every OS;
 //   - contains a ".." segment anywhere, with "/" or `\` as separator, even when it would
 //     lexically stay inside root ("a/../b" is rejected as well);
-//   - contains a NUL byte, or is not local according to filepath.IsLocal (for example a
-//     reserved device name such as "NUL" on Windows);
+//   - contains a NUL byte, a backslash (a separator on Windows but a name character on Unix,
+//     so the same path would name different files), or is not local according to
+//     filepath.IsLocal;
+//   - has a segment that Win32 would map to another file (LW-124), on every OS: one ending
+//     in "." or a space (other than "."), one containing ":" (a drive or an NTFS alternate
+//     data stream), or one whose base name (before the first ".", trailing spaces ignored)
+//     is a reserved device name in any case: CON, PRN, AUX, NUL, COM1-9, LPT1-9 (and the
+//     superscript ¹²³ forms), CONIN$, CONOUT$;
 //   - resolves, through symlinks in the part of the path that already exists (including
 //     dangling links and the final component), to a location outside root.
 //
@@ -100,11 +106,54 @@ func cleanRelative(rel string) (string, error) {
 			return "", traversal(`contains a ".." segment`)
 		}
 	}
+	if strings.IndexByte(rel, '\\') >= 0 {
+		return "", traversal("contains a backslash")
+	}
+	for _, seg := range strings.Split(rel, "/") {
+		if reason := windowsAlias(seg); reason != "" {
+			return "", traversal(reason)
+		}
+	}
 	cleaned := filepath.Clean(filepath.FromSlash(rel))
 	if !filepath.IsLocal(cleaned) {
 		return "", traversal("is not a local path")
 	}
 	return cleaned, nil
+}
+
+// windowsAlias returns why Win32 path normalisation would map the path segment seg to a
+// different file, or "" when it would not. "" and "." segments are cleaned away and pass.
+func windowsAlias(seg string) string {
+	if seg == "" || seg == "." {
+		return ""
+	}
+	if strings.IndexByte(seg, ':') >= 0 {
+		return `has a ":" in a segment`
+	}
+	if last := seg[len(seg)-1]; last == '.' || last == ' ' {
+		return "has a segment ending in a dot or a space"
+	}
+	base, _, _ := strings.Cut(seg, ".")
+	base = strings.TrimRight(base, " ")
+	if isReservedDeviceName(base) {
+		return fmt.Sprintf("uses the reserved device name %q", base)
+	}
+	return ""
+}
+
+// isReservedDeviceName reports whether name is a Windows device name, in any case.
+func isReservedDeviceName(name string) bool {
+	switch strings.ToUpper(name) {
+	case "CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$",
+		// Windows also reserves the superscript digits ¹ ² ³ as port numbers.
+		"COM¹", "COM²", "COM³", "LPT¹", "LPT²", "LPT³":
+		return true
+	}
+	if len(name) == 4 {
+		prefix := strings.ToUpper(name[:3])
+		return (prefix == "COM" || prefix == "LPT") && '1' <= name[3] && name[3] <= '9'
+	}
+	return false
 }
 
 // hasDriveLetter reports whether s starts with a Windows drive specifier such as "C:".

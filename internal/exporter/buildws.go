@@ -270,7 +270,8 @@ func (b *BuildWorkspace) copyAsset(projRoot *os.Root, name string) (err error) {
 }
 
 // WriteFile writes data to name inside the workspace atomically, with mode 0644, creating the
-// parent directories. name is a relative path whose directory is checked with fsutil.SafeJoin
+// parent directories. name is a slash-separated relative path ("a/b.tex", never `a\b.tex`:
+// fsutil rejects backslashes on every OS, LW-124) whose directory is checked with fsutil.SafeJoin
 // against Dir; the file is written with fsutil.AtomicWriteFileInRoot through the workspace root, so it can never land
 // outside Dir; an absolute name, a ".." segment or a symlink leading outside returns an error
 // wrapping fsutil.ErrPathTraversal. A final component that is a symlink is replaced by the new
@@ -283,11 +284,11 @@ func (b *BuildWorkspace) WriteFile(name string, data []byte) error {
 	}
 	// SafeJoin checks the parent directory; the final component is checked by
 	// AtomicWriteFileInRoot, which replaces a symlink instead of following it.
-	dir := filepath.Dir(filepath.FromSlash(name))
-	if _, err := fsutil.SafeJoin(b.Dir, dir); err != nil {
+	// SafeJoin takes slash-separated paths (it rejects `\`), so check the slash form.
+	if _, err := fsutil.SafeJoin(b.Dir, path.Dir(name)); err != nil {
 		return fmt.Errorf("exporter: write build file: %w", err)
 	}
-	if dir := filepath.Clean(dir); dir != "." {
+	if dir := filepath.Dir(filepath.FromSlash(name)); dir != "." {
 		if err := b.root.MkdirAll(dir, buildDirPerm); err != nil {
 			return fmt.Errorf("exporter: write build file %q: %w", name, err)
 		}

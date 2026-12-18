@@ -558,7 +558,7 @@ func copyFontFile(wsRoot *os.Root, ws *BuildWorkspace, name string) error {
 	if err != nil {
 		return err
 	}
-	return ws.WriteFile(filepath.FromSlash(name), data)
+	return ws.WriteFile(name, data) // slash-separated, as WriteFile requires
 }
 
 // publishLuaEntry publishes the warm-up cache src as entry, after checking that src holds only
