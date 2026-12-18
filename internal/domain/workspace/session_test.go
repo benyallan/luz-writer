@@ -9,8 +9,10 @@ import (
 	"path/filepath"
 	"reflect"
 	"sort"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 )
 
 func strPtr(s string) *string { return &s }
@@ -423,5 +425,49 @@ func TestLayoutNode_FrontendShapedTreeRoundTrips(t *testing.T) {
 	}
 	if string(out) != raw {
 		t.Fatalf("round trip changed the JSON:\n got %s\nwant %s", out, raw)
+	}
+}
+
+// LW-192 review: a crafted, very deep layout file decodes in linear time (it is not walked past
+// MaxLayoutDepth) and Validate reports the depth problem.
+func TestLayoutNode_DeepFileDecodesFastAndIsRejected(t *testing.T) {
+	t.Parallel()
+	const levels = 9000 // near encoding/json's own nesting limit
+	const leaf = `{"type":"tabGroup","id":"leaf","tabs":[],"activeTabId":null,"syncGroupId":null}`
+	var b strings.Builder
+	b.WriteString(`{"schemaVersion":"1.0.0","layout":`)
+	for i := range levels {
+		b.WriteString(`{"type":"split","id":"s` + strconv.Itoa(i) + `","direction":"vertical","sizes":[50,50],"second":` + leaf + `,"first":`)
+	}
+	b.WriteString(leaf)
+	b.WriteString(strings.Repeat("}", levels))
+	b.WriteString(`,"companionWindows":[]}`)
+
+	start := time.Now()
+	var s WorkspaceSessionState
+	if err := json.Unmarshal([]byte(b.String()), &s); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if d := time.Since(start); d > 2*time.Second {
+		t.Errorf("decoding %d levels took %v: not linear", levels, d)
+	}
+	err := s.Validate()
+	if err == nil || !errors.Is(err, ErrInvalidLayout) || !strings.Contains(err.Error(), "deeper than") {
+		t.Fatalf("Validate = %v, want a depth problem", err)
+	}
+}
+
+func TestJSONNesting(t *testing.T) {
+	t.Parallel()
+	for raw, want := range map[string]int{
+		`1`:                      0,
+		`{}`:                     1,
+		`{"a":[{"b":[]}]}`:       4,
+		`{"s":"[[[{{{"}`:         1,
+		`{"s":"\\\"[[[","t":[]}`: 2,
+	} {
+		if got := jsonNesting([]byte(raw)); got != want {
+			t.Errorf("jsonNesting(%s) = %d, want %d", raw, got, want)
+		}
 	}
 }

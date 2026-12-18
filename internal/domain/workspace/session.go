@@ -45,9 +45,17 @@ const (
 )
 
 // MaxLayoutDepth is the deepest a layout tree may nest: the root is depth 1, so a tree holds at
-// most MaxLayoutDepth-1 splits on any path (LW-192). It is far beyond any usable layout and
-// keeps a crafted file from recursing deeply.
+// most MaxLayoutDepth-1 splits on any path (LW-192). It is far beyond any usable layout. Both
+// Validate and UnmarshalJSON enforce it, the latter before descending, so a crafted deep file
+// costs one linear scan, not a deep (and quadratic) decode.
 const MaxLayoutDepth = 32
+
+// maxLayoutJSONNesting is the deepest JSON nesting a valid tree's node object can contain: one
+// object per layout level, plus a leaf group's tabs array and tab objects.
+const maxLayoutJSONNesting = MaxLayoutDepth + 2
+
+// tooDeepMessage is the problem reported for a tree past MaxLayoutDepth.
+var tooDeepMessage = fmt.Sprintf("layout nests deeper than %d levels", MaxLayoutDepth)
 
 // ErrInvalidLayout is the cause wrapped by every ValidationError that
 // LayoutNode.Validate reports, so callers can test it with errors.Is.
@@ -249,7 +257,7 @@ func (n LayoutNode) validate(path string, depth int, claim func(id, path string)
 
 	if depth > MaxLayoutDepth {
 		*errs = append(*errs, ValidationError{Path: path,
-			Message: fmt.Sprintf("layout nests deeper than %d levels", MaxLayoutDepth), cause: ErrInvalidLayout})
+			Message: tooDeepMessage, cause: ErrInvalidLayout})
 		return
 	}
 	if n.decodeProblem != "" {
@@ -334,7 +342,12 @@ func (n *LayoutNode) UnmarshalJSON(data []byte) error {
 	if string(bytes.TrimSpace(data)) == "null" {
 		return nil
 	}
-	field, problem := n.decodeStrict(data)
+	field, problem := "", ""
+	if jsonNesting(data) > maxLayoutJSONNesting {
+		problem = tooDeepMessage // not decoded: see MaxLayoutDepth
+	} else {
+		field, problem = n.decodeStrict(data)
+	}
 	if problem == "" {
 		return nil
 	}
@@ -347,6 +360,35 @@ func (n *LayoutNode) UnmarshalJSON(data []byte) error {
 	id, _ := head.ID.(string)
 	*n = LayoutNode{Type: typ, ID: id, decodeField: field, decodeProblem: problem}
 	return nil
+}
+
+// jsonNesting returns the deepest nesting of objects and arrays in data, in one linear pass
+// that skips string contents. It assumes data is syntactically valid JSON (encoding/json checks
+// that before any UnmarshalJSON runs).
+func jsonNesting(data []byte) int {
+	depth, deepest := 0, 0
+	inString, escaped := false, false
+	for _, c := range data {
+		switch {
+		case inString:
+			switch {
+			case escaped:
+				escaped = false
+			case c == '\\':
+				escaped = true
+			case c == '"':
+				inString = false
+			}
+		case c == '"':
+			inString = true
+		case c == '{' || c == '[':
+			depth++
+			deepest = max(deepest, depth)
+		case c == '}' || c == ']':
+			depth--
+		}
+	}
+	return deepest
 }
 
 // decodeStrict decodes data into n. On a problem it returns the field it is about ("" for the
