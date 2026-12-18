@@ -12,7 +12,6 @@ import (
 	"github.com/benyallan/luz-writer/internal/domain/workspace"
 	"github.com/benyallan/luz-writer/internal/events"
 	"github.com/benyallan/luz-writer/internal/platform/fsutil"
-	wsvc "github.com/benyallan/luz-writer/internal/workspace"
 )
 
 // CatalogProvider returns the preamble options of the effective catalog: the Core options plus
@@ -98,9 +97,8 @@ func NewTypographyBridge(deps TypographyDeps) (*TypographyBridge, error) {
 	if deps.Context == nil {
 		deps.Context = context.Background()
 	}
-	Register(wsvc.ErrProjectNotOpen, ErrProjectNotOpen)
+	registerSharedErrors()
 	Register(engines.ErrEngineNotFound, ErrEngineNotFound)
-	Register(fsutil.ErrPathTraversal, ErrPathTraversal)
 	return &TypographyBridge{
 		ctx:     deps.Context,
 		ws:      deps.Workspace,

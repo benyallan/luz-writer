@@ -24,20 +24,22 @@ var ErrUnknownRole = fmt.Errorf("workspace: unknown node role: %w", ast.ErrValid
 // none was given); any other value returns ErrUnknownRole. An unknown nodeID returns
 // ErrNodeNotFound. On any error the manifest on disk and in memory is unchanged. No node file is
 // touched.
-func (s *Service) UpdateNodeMetadata(nodeID, role string, excludeFromDefaultBuild bool, pluginData workspace.PluginDataMap) error {
+//
+// On success it returns a deep copy of the saved manifest, for the project:manifest-updated event.
+func (s *Service) UpdateNodeMetadata(nodeID, role string, excludeFromDefaultBuild bool, pluginData workspace.PluginDataMap) (*workspace.ProjectManifest, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.manifest == nil {
-		return ErrProjectNotOpen
+		return nil, ErrProjectNotOpen
 	}
 	if role != "" && !s.roleCatalog().IsBlockRole(role) {
-		return fmt.Errorf("workspace: update node %s: role %q: %w", nodeID, role, ErrUnknownRole)
+		return nil, fmt.Errorf("workspace: update node %s: role %q: %w", nodeID, role, ErrUnknownRole)
 	}
 
 	m := cloneManifest(s.manifest)
 	path, ok := findNode(m.Tree, nodeID)
 	if !ok {
-		return fmt.Errorf("workspace: update node %s: %w", nodeID, ErrNodeNotFound)
+		return nil, fmt.Errorf("workspace: update node %s: %w", nodeID, ErrNodeNotFound)
 	}
 	n := nodeAt(m.Tree, path)
 	n.Role = role
@@ -52,10 +54,10 @@ func (s *Service) UpdateNodeMetadata(nodeID, role string, excludeFromDefaultBuil
 	}
 
 	if err := s.writeManifestLocked(*m); err != nil {
-		return fmt.Errorf("workspace: update node %s: %w", nodeID, err)
+		return nil, fmt.Errorf("workspace: update node %s: %w", nodeID, err)
 	}
 	s.manifest = m
-	return nil
+	return cloneManifest(m), nil
 }
 
 // DeleteNode removes nodeID with its whole subtree (D-08). The ids of the removed nodes are taken
@@ -68,17 +70,19 @@ func (s *Service) UpdateNodeMetadata(nodeID, role string, excludeFromDefaultBuil
 // When no content node would remain in the tree (I-WS-01), DeleteNode returns
 // ErrLastNodeProtected. An unknown nodeID returns ErrNodeNotFound. On any error the manifest on
 // disk and in memory is unchanged and no node file is touched.
-func (s *Service) DeleteNode(nodeID string) error {
+//
+// On success it returns a deep copy of the saved manifest, for the project:manifest-updated event.
+func (s *Service) DeleteNode(nodeID string) (*workspace.ProjectManifest, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.manifest == nil {
-		return ErrProjectNotOpen
+		return nil, ErrProjectNotOpen
 	}
 
 	m := cloneManifest(s.manifest)
 	path, ok := findNode(m.Tree, nodeID)
 	if !ok {
-		return fmt.Errorf("workspace: delete node %s: %w", nodeID, ErrNodeNotFound)
+		return nil, fmt.Errorf("workspace: delete node %s: %w", nodeID, ErrNodeNotFound)
 	}
 
 	siblings := &m.Tree
@@ -92,7 +96,7 @@ func (s *Service) DeleteNode(nodeID string) error {
 	*siblings = slices.Delete(*siblings, i, i+1)
 
 	if countContent(m.Tree) == 0 {
-		return fmt.Errorf("workspace: delete node %s: %w", nodeID, ErrLastNodeProtected)
+		return nil, fmt.Errorf("workspace: delete node %s: %w", nodeID, ErrLastNodeProtected)
 	}
 	for c := range m.Compositions {
 		sel := &m.Compositions[c].Selection
@@ -102,7 +106,7 @@ func (s *Service) DeleteNode(nodeID string) error {
 	}
 
 	if err := s.writeManifestLocked(*m); err != nil {
-		return fmt.Errorf("workspace: delete node %s: %w", nodeID, err)
+		return nil, fmt.Errorf("workspace: delete node %s: %w", nodeID, err)
 	}
 	s.manifest = m
 
@@ -115,7 +119,7 @@ func (s *Service) DeleteNode(nodeID string) error {
 				"node", id, "err", err)
 		}
 	}
-	return nil
+	return cloneManifest(m), nil
 }
 
 // roleCatalog returns the service's role catalog, or ast.CoreRoles when none was given.

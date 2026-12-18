@@ -1,6 +1,7 @@
 package bridge
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -9,8 +10,10 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/benyallan/luz-writer/internal/compiler/ast"
 	"github.com/benyallan/luz-writer/internal/domain/workspace"
 	"github.com/benyallan/luz-writer/internal/events"
+	"github.com/benyallan/luz-writer/internal/platform/fsutil"
 	wsvc "github.com/benyallan/luz-writer/internal/workspace"
 )
 
@@ -261,6 +264,52 @@ func TestProjectBridge_CloseProject(t *testing.T) {
 	wantCode(t, err, ErrProjectNotOpen)
 }
 
+// Not parallel: the redacted project root is process-wide.
+func TestProjectBridge_CloseProject_FailureKeepsRootRedacted(t *testing.T) {
+	f := newProjFixture(t)
+	_, dir := f.create(t, "a")
+	root, err := f.ws.Root()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if currentProjectRoot() != root {
+		t.Fatalf("root = %q, want %q", currentProjectRoot(), root)
+	}
+
+	f.b.closeWS = func() error { return fmt.Errorf("workspace: close project: %s: boom", filepath.Join(dir, "x")) }
+	err = f.b.CloseProject()
+	wantCode(t, err, ErrInternal)
+	if got := currentProjectRoot(); got != root {
+		t.Fatalf("after a failed close root = %q, want %q (still redacted)", got, root)
+	}
+	if msg := sanitizeMessage("cannot read " + filepath.Join(dir, "nodes")); strings.Contains(msg, dir) {
+		t.Fatalf("project path leaked after a failed close: %q", msg)
+	}
+
+	f.b.closeWS = f.ws.Close
+	if err := f.b.CloseProject(); err != nil {
+		t.Fatalf("CloseProject: %v", err)
+	}
+	if got := currentProjectRoot(); got != "" {
+		t.Fatalf("after a successful close root = %q, want \"\"", got)
+	}
+}
+
+func TestRegisterSharedErrors(t *testing.T) {
+	t.Parallel()
+	registerSharedErrors()
+	for _, tc := range []struct {
+		err  error
+		want ErrorCode
+	}{
+		{wsvc.ErrProjectNotOpen, ErrProjectNotOpen},
+		{fmt.Errorf("x: %w", fsutil.ErrPathTraversal), ErrPathTraversal},
+		{fmt.Errorf("x: %w", ast.ErrValidationFailed), ErrValidationFailed},
+	} {
+		wantCode(t, MapError(tc.err), tc.want)
+	}
+}
+
 func TestProjectBridge_TreeOperations_PublishNewManifest(t *testing.T) {
 	t.Parallel()
 	f := newProjFixture(t)
@@ -509,7 +558,19 @@ func TestProjectBridge_ConcurrentMutations(t *testing.T) {
 		}
 		slugs[node.Slug] = true
 	}
-	if got := len(f.rec.got()) - before; got != n {
-		t.Fatalf("%d events published, want %d", got, n)
+	envs := f.rec.got()[before:]
+	if len(envs) != n {
+		t.Fatalf("%d events published, want %d", len(envs), n)
+	}
+	// Each mutation publishes the manifest it wrote (LW-196): the n events hold n different
+	// trees, of 2..n+1 nodes. Re-reading the active manifest could publish one state twice.
+	sizes := map[int]bool{}
+	for _, e := range envs {
+		sizes[len(e.Payload.(*workspace.ProjectManifest).Tree)] = true
+	}
+	for want := 2; want <= n+1; want++ {
+		if !sizes[want] {
+			t.Fatalf("no event published the tree of %d nodes; sizes = %v", want, sizes)
+		}
 	}
 }

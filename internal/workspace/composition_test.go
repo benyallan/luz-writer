@@ -365,7 +365,7 @@ func TestSaveCompositions_WritesAtomicallyAndUpdatesMemory(t *testing.T) {
 		{ID: idComp2, Name: "Split", Mode: workspace.ModeSplitPerNode,
 			Selection: workspace.CompositionSelection{Strategy: workspace.StrategyExplicit, NodeIDs: []string{idC1, idP3}}},
 	}
-	if err := s.SaveCompositions(newComps); err != nil {
+	if _, err := s.SaveCompositions(newComps); err != nil {
 		t.Fatalf("SaveCompositions: %v", err)
 	}
 
@@ -430,7 +430,7 @@ func TestSaveCompositions_RejectsInvalidWithoutTouchingDisk(t *testing.T) {
 			}
 			memBefore := s.manifest
 
-			err = s.SaveCompositions(tc.comps)
+			_, err = s.SaveCompositions(tc.comps)
 			var ves workspace.ValidationErrors
 			if !errors.As(err, &ves) {
 				t.Fatalf("err = %v, want workspace.ValidationErrors", err)
@@ -469,7 +469,7 @@ func TestSaveCompositions_RejectsInvalidWithoutTouchingDisk(t *testing.T) {
 func TestSaveCompositions_NoProjectOpen(t *testing.T) {
 	t.Parallel()
 	var s Service
-	if err := s.SaveCompositions([]workspace.BuildComposition{comp(workspace.ModeMerged, workspace.StrategyAll, false)}); !errors.Is(err, ErrProjectNotOpen) {
+	if _, err := s.SaveCompositions([]workspace.BuildComposition{comp(workspace.ModeMerged, workspace.StrategyAll, false)}); !errors.Is(err, ErrProjectNotOpen) {
 		t.Fatalf("err = %v, want ErrProjectNotOpen", err)
 	}
 }
@@ -487,7 +487,8 @@ func TestSaveCompositions_Concurrent(t *testing.T) {
 			defer wg.Done()
 			c := comp(workspace.ModeMerged, workspace.StrategyAll, i%2 == 0)
 			c.Name = fmt.Sprintf("writer-%02d", i)
-			errs <- s.SaveCompositions([]workspace.BuildComposition{c})
+			_, err := s.SaveCompositions([]workspace.BuildComposition{c})
+			errs <- err
 		}(i)
 	}
 	for i := 0; i < readers; i++ {

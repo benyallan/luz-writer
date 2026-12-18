@@ -10,7 +10,6 @@ import (
 	"github.com/benyallan/luz-writer/internal/compiler/ast"
 	domain "github.com/benyallan/luz-writer/internal/domain/workspace"
 	"github.com/benyallan/luz-writer/internal/events"
-	"github.com/benyallan/luz-writer/internal/platform/fsutil"
 	"github.com/benyallan/luz-writer/internal/workspace"
 )
 
@@ -104,15 +103,13 @@ var registerDocumentErrorsOnce sync.Once
 // request from the UI, so it is ERR_VALIDATION_FAILED too. A corrupt node file stays
 // ERR_INTERNAL: the UI cannot fix it.
 func registerDocumentErrors() {
+	registerSharedErrors()
 	registerDocumentErrorsOnce.Do(func() {
 		for _, r := range []struct {
 			err  error
 			code ErrorCode
 		}{
-			{workspace.ErrProjectNotOpen, ErrProjectNotOpen},
-			{fsutil.ErrPathTraversal, ErrPathTraversal},
 			{workspace.ErrNodeFileMissing, ErrValidationFailed},
-			{ast.ErrValidationFailed, ErrValidationFailed},
 		} {
 			Register(r.err, r.code)
 		}
