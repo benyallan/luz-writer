@@ -101,3 +101,29 @@ func isCrockford(c byte) bool {
 	}
 	return false
 }
+
+// ErrInvalidID is returned for a string that is not a canonical ULID.
+var ErrInvalidID = errors.New("ids: not a canonical ULID")
+
+// UUID formats the 128 bits of the ULID s as a lowercase RFC 9562 UUID string
+// (8-4-4-4-12 hex digits). The result is stable for s but carries no UUID version or variant
+// bits: it is a UUID-shaped rendering of the same 16 bytes, for formats that require UUID
+// syntax (EPUB's urn:uuid identifier). s must satisfy IsValid.
+func UUID(s string) (string, error) {
+	if !IsValid(s) {
+		return "", ErrInvalidID
+	}
+	id, err := ulid.ParseStrict(s)
+	if err != nil {
+		return "", ErrInvalidID
+	}
+	const hexd = "0123456789abcdef"
+	out := make([]byte, 0, 36)
+	for i, b := range id {
+		if i == 4 || i == 6 || i == 8 || i == 10 {
+			out = append(out, '-')
+		}
+		out = append(out, hexd[b>>4], hexd[b&0xf])
+	}
+	return string(out), nil
+}

@@ -20,6 +20,7 @@ import (
 	"github.com/benyallan/luz-writer/internal/compiler/ast"
 	"github.com/benyallan/luz-writer/internal/domain/workspace"
 	"github.com/benyallan/luz-writer/internal/exporter/epub"
+	"github.com/benyallan/luz-writer/internal/platform/ids"
 	"github.com/benyallan/luz-writer/internal/preflight"
 	wsvc "github.com/benyallan/luz-writer/internal/workspace"
 )
@@ -177,7 +178,7 @@ func TestEPUBPipeline_MergedBook(t *testing.T) {
 	}
 
 	o := b.opf(t)
-	if o.Title != "Pipeline Book" || o.Language != "en" || o.Ident != "urn:uuid:01JD000000000000000000000P" {
+	if o.Title != "Pipeline Book" || o.Language != "en" || o.Ident != "urn:uuid:"+mustUUID(t, "01JD000000000000000000000P") {
 		t.Errorf("metadata = %q %q %q", o.Title, o.Language, o.Ident)
 	}
 	types := map[string]string{}
@@ -441,4 +442,13 @@ func TestSectionEntry_MergesOnlyALeadingSectioningHeading(t *testing.T) {
 			}
 		})
 	}
+}
+
+func mustUUID(t *testing.T, id string) string {
+	t.Helper()
+	u, err := ids.UUID(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return u
 }

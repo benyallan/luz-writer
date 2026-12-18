@@ -110,7 +110,7 @@ META-INF/container.xml
 <?xml version="1.0" encoding="UTF-8"?>
 <package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="pub-id" xml:lang="en">
   <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
-    <dc:identifier id="pub-id">urn:uuid:01JE2E0000000000000000000P</dc:identifier>
+    <dc:identifier id="pub-id">urn:uuid:019384e0-0000-0000-0000-000000000016</dc:identifier>
     <dc:title>The Harbour Town</dc:title>
     <dc:language>en</dc:language>
     <dc:creator id="creator-1">Ana Lima</dc:creator>

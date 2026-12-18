@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -23,7 +24,7 @@ func sampleMeta() Metadata {
 		Title:      `Luz & "Sombra" <1>`,
 		Creators:   []string{"Ana O'Neil", "  ", "Bruno <B> & Co"},
 		Language:   "pt-BR",
-		Identifier: DefaultIdentifier("01HZX4K9B6Q8V7N2M3P5R7T9W1"),
+		Identifier: mustIdentifier("01HZX4K9B6Q8V7N2M3P5R7T9W1"),
 		Modified:   modified,
 	}
 }
@@ -370,5 +371,29 @@ func TestAddFile_FolderClashWithGrowingLowercase(t *testing.T) {
 	}
 	if err := w.AddFile(name+"/x.png", "image/png", nil, ""); !errors.Is(err, ErrInvalidHref) {
 		t.Fatalf("AddFile = %v, want ErrInvalidHref", err)
+	}
+}
+
+func mustIdentifier(projectID string) string {
+	id, err := DefaultIdentifier(projectID)
+	if err != nil {
+		panic(err)
+	}
+	return id
+}
+
+// LW-247: the default identifier is a urn:uuid with UUID syntax holding the ULID's bytes.
+func TestDefaultIdentifier_IsAUUIDOfTheProjectID(t *testing.T) {
+	got, err := DefaultIdentifier("01HZX4K9B6Q8V7N2M3P5R7T9W1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !regexp.MustCompile(`^urn:uuid:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`).MatchString(got) {
+		t.Fatalf("identifier = %q", got)
+	}
+	for _, bad := range []string{"", "my-project", "01hzx4k9b6q8v7n2m3p5r7t9w1"} {
+		if _, err := DefaultIdentifier(bad); !errors.Is(err, ErrInvalidMetadata) {
+			t.Errorf("DefaultIdentifier(%q) err = %v", bad, err)
+		}
 	}
 }
