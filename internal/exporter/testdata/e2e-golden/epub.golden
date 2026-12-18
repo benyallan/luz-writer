@@ -1,0 +1,154 @@
+=== entries
+mimetype
+EPUB/sections/sec-01.xhtml
+EPUB/sections/sec-02.xhtml
+EPUB/sections/sec-03.xhtml
+EPUB/sections/sec-04.xhtml
+EPUB/nav.xhtml
+EPUB/styles/luz.css
+EPUB/assets/map.png
+EPUB/content.opf
+META-INF/container.xml
+=== EPUB/sections/sec-01.xhtml
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE html>
+<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops" lang="en" xml:lang="en">
+<head>
+<meta charset="utf-8"/>
+<title>The Harbour</title>
+<link rel="stylesheet" type="text/css" href="../styles/luz.css"/>
+</head>
+<body>
+<h1 id="ch-one">The Harbour</h1>
+<p>Ships came in at dawn<sup><a epub:type="noteref" id="_fnref-1" href="#_fn-1">1</a></sup>, as they always had.</p>
+<p>The <strong>lighthouse</strong> stood on the rock.</p>
+<p>The ending is told in <a href="sec-04.xhtml#ch-three">the last chapter</a>.</p>
+<aside epub:type="footnote" id="_fn-1"><p><a href="#_fnref-1">1</a> A footnote about the harbour.</p></aside>
+</body>
+</html>
+=== EPUB/sections/sec-02.xhtml
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE html>
+<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops" lang="en" xml:lang="en">
+<head>
+<meta charset="utf-8"/>
+<title>The Town</title>
+<link rel="stylesheet" type="text/css" href="../styles/luz.css"/>
+</head>
+<body>
+<h1 id="ch-two">The Town</h1>
+<p>A map of the town follows.</p>
+<figure><img src="../assets/map.png" alt="The town" style="width:60%"/><figcaption>The town</figcaption></figure>
+</body>
+</html>
+=== EPUB/sections/sec-03.xhtml
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE html>
+<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops" lang="en" xml:lang="en">
+<head>
+<meta charset="utf-8"/>
+<title>The Market</title>
+<link rel="stylesheet" type="text/css" href="../styles/luz.css"/>
+</head>
+<body>
+<h2 id="market">The Market</h2>
+<table>
+<thead>
+<tr><th><p>Stall</p>
+</th><th><p>Goods</p>
+</th></tr>
+</thead>
+<tbody>
+<tr><td><p>North</p>
+</td><td><p>Fish</p>
+</td></tr>
+<tr><td><p>South</p>
+</td><td><p>Bread &amp; salt</p>
+</td></tr>
+</tbody>
+</table>
+</body>
+</html>
+=== EPUB/sections/sec-04.xhtml
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE html>
+<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops" lang="en" xml:lang="en">
+<head>
+<meta charset="utf-8"/>
+<title>The Storm</title>
+<link rel="stylesheet" type="text/css" href="../styles/luz.css"/>
+</head>
+<body>
+<h1 id="ch-three">The Storm</h1>
+<p>The storm passed and the harbour was quiet again.</p>
+</body>
+</html>
+=== EPUB/nav.xhtml
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE html>
+<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops">
+<head>
+<meta charset="utf-8"/>
+<title>Contents</title>
+</head>
+<body>
+<nav epub:type="toc" id="toc">
+<h1>Contents</h1>
+<ol>
+  <li><a href="sections/sec-01.xhtml">The Harbour</a>
+    <ol>
+      <li><a href="sections/sec-01.xhtml#ch-one">The Harbour</a></li>
+    </ol>
+  </li>
+  <li><a href="sections/sec-02.xhtml">The Town</a>
+    <ol>
+      <li><a href="sections/sec-02.xhtml#ch-two">The Town</a></li>
+      <li><a href="sections/sec-03.xhtml">The Market</a>
+        <ol>
+          <li><a href="sections/sec-03.xhtml#market">The Market</a></li>
+        </ol>
+      </li>
+    </ol>
+  </li>
+  <li><a href="sections/sec-04.xhtml">The Storm</a>
+    <ol>
+      <li><a href="sections/sec-04.xhtml#ch-three">The Storm</a></li>
+    </ol>
+  </li>
+</ol>
+</nav>
+</body>
+</html>
+=== EPUB/content.opf
+<?xml version="1.0" encoding="UTF-8"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="pub-id" xml:lang="en">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+    <dc:identifier id="pub-id">urn:uuid:01JE2E0000000000000000000P</dc:identifier>
+    <dc:title>The Harbour Town</dc:title>
+    <dc:language>en</dc:language>
+    <dc:creator id="creator-1">Ana Lima</dc:creator>
+    <meta property="dcterms:modified">2026-12-18T12:00:00Z</meta>
+  </metadata>
+  <manifest>
+    <item id="item-1" href="sections/sec-01.xhtml" media-type="application/xhtml+xml"></item>
+    <item id="item-2" href="sections/sec-02.xhtml" media-type="application/xhtml+xml"></item>
+    <item id="item-3" href="sections/sec-03.xhtml" media-type="application/xhtml+xml"></item>
+    <item id="item-4" href="sections/sec-04.xhtml" media-type="application/xhtml+xml"></item>
+    <item id="item-5" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"></item>
+    <item id="item-6" href="styles/luz.css" media-type="text/css"></item>
+    <item id="item-7" href="assets/map.png" media-type="image/png"></item>
+  </manifest>
+  <spine>
+    <itemref idref="item-1"></itemref>
+    <itemref idref="item-2"></itemref>
+    <itemref idref="item-3"></itemref>
+    <itemref idref="item-4"></itemref>
+  </spine>
+</package>
+=== META-INF/container.xml
+<?xml version="1.0" encoding="UTF-8"?>
+<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
+  <rootfiles>
+    <rootfile full-path="EPUB/content.opf" media-type="application/oebps-package+xml"/>
+  </rootfiles>
+</container>

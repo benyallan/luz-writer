@@ -1,0 +1,42 @@
+{
+  "schemaVersion": "1.0.0",
+  "nodeId": "01JE2E00000000000000000002",
+  "doc": {
+    "type": "doc",
+    "content": [
+      {
+        "type": "paragraph",
+        "attrs": {
+          "anchorId": "ch-two",
+          "includeInToc": true,
+          "role": "chapter"
+        },
+        "content": [
+          {
+            "type": "text",
+            "text": "The Town"
+          }
+        ]
+      },
+      {
+        "type": "paragraph",
+        "content": [
+          {
+            "type": "text",
+            "text": "A map of the town follows."
+          }
+        ]
+      },
+      {
+        "type": "bookImage",
+        "attrs": {
+          "assetPath": "assets/map.png",
+          "caption": "The town",
+          "widthPercent": 60
+        }
+      }
+    ]
+  },
+  "annotations": [],
+  "pluginData": {}
+}
