@@ -409,3 +409,157 @@ func TestRegistry_ConcurrentUse(t *testing.T) {
 		t.Fatal("lost a plugin")
 	}
 }
+
+// LW-244: load removes every directory no record points at.
+func TestRegistry_LoadSweepsOrphans(t *testing.T) {
+	dir := t.TempDir()
+	r := newRegistry(t, dir)
+	install(t, r, pkgVersion(t, "org.example.a", "1.0.0"))
+	plug := filepath.Join(dir, "plugins")
+	leftovers := []string{
+		filepath.Join(plug, "org.example.gone", "1.0.0", "plugin.json"),      // id with no record
+		filepath.Join(plug, "org.example.gone", ".staging-01J0", "x"),        // staging of it
+		filepath.Join(plug, "org.example.a", "0.9.0", "plugin.json"),         // old version
+		filepath.Join(plug, "org.example.a", "2.0.0", "plugin.json"),         // unrecorded new one
+		filepath.Join(plug, "org.example.a", ".staging-01J1", "plugin.json"), // staging
+	}
+	for _, p := range leftovers {
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	tmp := filepath.Join(plug, "plugins.json.tmp.01J00000000000000000000000")
+	if err := os.WriteFile(tmp, []byte("{"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	r2 := newRegistry(t, dir)
+	if got := r2.List(); len(got) != 1 || got[0].Version != "1.0.0" {
+		t.Fatalf("List = %+v", got)
+	}
+	es, _ := os.ReadDir(plug)
+	var names []string
+	for _, e := range es {
+		names = append(names, e.Name())
+	}
+	if strings.Join(names, ",") != "org.example.a,plugins.json" {
+		t.Fatalf("plugins/ = %v", names)
+	}
+	if d := versionDirs(t, dir, "org.example.a"); !slices.Equal(d, []string{"1.0.0"}) {
+		t.Fatalf("version dirs = %v", d)
+	}
+}
+
+// LW-244: approvals stored for a permission the manifest no longer declares are dropped.
+func TestRegistry_LoadKeepsOnlyDeclaredApprovals(t *testing.T) {
+	dir := t.TempDir()
+	r := newRegistry(t, dir)
+	install(t, r, pkgVersion(t, "org.example.a", "1.0.0", readPerm))
+	if err := r.SetEnabled("org.example.a", true); err != nil {
+		t.Fatal(err)
+	}
+	state := filepath.Join(dir, "plugins", "plugins.json")
+	b, err := os.ReadFile(state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b = []byte(strings.Replace(string(b), `"`+readPerm+`"`, `"`+readPerm+`", "network:https"`, 1))
+	if !strings.Contains(string(b), "network:https") {
+		t.Fatalf("could not edit state:\n%s", b)
+	}
+	if err := os.WriteFile(state, b, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	got := newRegistry(t, dir).List()[0]
+	if !slices.Equal(got.ApprovedPermissions, []plugins.PluginPermission{readPerm}) {
+		t.Fatalf("approved = %v", got.ApprovedPermissions)
+	}
+}
+
+// LW-244: a version directory that never reached plugins.json is replaced, not merged into.
+func TestRegistry_InstallReplacesAnOrphanVersionDir(t *testing.T) {
+	dir := t.TempDir()
+	r := newRegistry(t, dir)
+	junk := filepath.Join(dir, "plugins", "org.example.a", "1.0.0", "junk.txt")
+	if err := os.MkdirAll(filepath.Dir(junk), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(junk, []byte("old"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	install(t, r, pkgVersion(t, "org.example.a", "1.0.0"))
+	if _, err := os.Lstat(junk); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("orphan file kept: %v", err)
+	}
+}
+
+// breakState makes the next plugins.json write fail (a non-empty directory cannot be replaced
+// by a rename) and returns a func that restores it.
+func breakState(t *testing.T, dir string) func() {
+	t.Helper()
+	state := filepath.Join(dir, "plugins", "plugins.json")
+	saved, err := os.ReadFile(state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(state); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(state, "block"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return func() {
+		if err := os.RemoveAll(state); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(state, saved, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// LW-244: a failed save rolls back Install, SetEnabled and Uninstall.
+func TestRegistry_SaveFailureRollsBack(t *testing.T) {
+	dir := t.TempDir()
+	r := newRegistry(t, dir)
+	install(t, r, pkgVersion(t, "org.example.a", "1.0.0", readPerm))
+	newPkg := pkgVersion(t, "org.example.b", "1.0.0")
+	upPkg := pkgVersion(t, "org.example.a", "1.1.0", readPerm)
+	before := fmt.Sprint(r.List())
+
+	restore := breakState(t, dir)
+	if _, err := r.Install(context.Background(), plugins.NewLocalFSSource(), newPkg); err == nil {
+		t.Fatal("Install of a new plugin succeeded with a broken state file")
+	}
+	if _, err := os.Lstat(filepath.Join(dir, "plugins", "org.example.b", "1.0.0")); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("new plugin dir kept: %v", err)
+	}
+	if _, err := r.Install(context.Background(), plugins.NewLocalFSSource(), upPkg); err == nil {
+		t.Fatal("upgrade succeeded with a broken state file")
+	}
+	if d := versionDirs(t, dir, "org.example.a"); !slices.Equal(d, []string{"1.0.0"}) {
+		t.Fatalf("version dirs after failed upgrade = %v", d)
+	}
+	if err := r.SetEnabled("org.example.a", true); err == nil {
+		t.Fatal("SetEnabled succeeded with a broken state file")
+	}
+	if err := r.Uninstall("org.example.a"); err == nil {
+		t.Fatal("Uninstall succeeded with a broken state file")
+	}
+	if got := fmt.Sprint(r.List()); got != before {
+		t.Fatalf("List changed:\n%s\n%s", before, got)
+	}
+	if len(r.ActiveManifests()) != 0 {
+		t.Fatal("failed SetEnabled left the plugin active")
+	}
+	if _, err := os.Lstat(filepath.Join(dir, "plugins", "org.example.a", "1.0.0", "plugin.json")); err != nil {
+		t.Fatalf("failed Uninstall removed files: %v", err)
+	}
+	restore()
+	if got := fmt.Sprint(newRegistry(t, dir).List()); got != before {
+		t.Fatalf("after reload:\n%s\n%s", before, got)
+	}
+}

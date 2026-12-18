@@ -95,8 +95,8 @@ type Registry struct {
 // NewRegistry opens the registry in dataDir, creating <dataDir>/plugins when
 // missing, and loads plugins.json. A plugin listed there whose plugin.json
 // is missing or invalid is dropped (and leaves plugins.json at the next
-// change). Leftover staging directories of an interrupted Install are
-// removed. A plugins.json that cannot be decoded wraps ErrRegistryState.
+// change). Directories no record points at are removed (see sweep). A
+// plugins.json that cannot be decoded wraps ErrRegistryState.
 func NewRegistry(dataDir string, trust TrustStore) (*Registry, error) {
 	if trust == nil {
 		return nil, errors.New("plugins: NewRegistry: nil TrustStore")
@@ -123,7 +123,7 @@ func NewRegistry(dataDir string, trust TrustStore) (*Registry, error) {
 		return nil, fmt.Errorf("%w: schemaVersion %q, want %q", ErrRegistryState, doc.SchemaVersion, stateSchema)
 	}
 	for _, rec := range doc.Plugins {
-		if !validPluginID(rec.ID) || r.plugins[rec.ID] != nil || !semverRe.MatchString(rec.Version) {
+		if !validPluginID(rec.ID) || r.plugins[rec.ID] != nil {
 			continue
 		}
 		mb, err := readRootFile(root, path.Join(pluginsDir, rec.ID, rec.Version, ManifestFile))
@@ -137,9 +137,7 @@ func NewRegistry(dataDir string, trust TrustStore) (*Registry, error) {
 		rec.ApprovedPermissions = keepDeclared(rec.ApprovedPermissions, m.Permissions)
 		r.plugins[rec.ID] = &installed{rec: rec, manifest: m}
 	}
-	for id := range r.plugins {
-		removeStaging(root, id)
-	}
+	r.sweep(root)
 	return r, nil
 }
 
@@ -172,6 +170,28 @@ func (r *Registry) Install(ctx context.Context, src PluginSourceProvider, ref st
 		return InstalledPluginInfo{}, err
 	}
 	m := pkg.Manifest
+	if err := ctx.Err(); err != nil {
+		return InstalledPluginInfo{}, err
+	}
+
+	root, err := r.openRoot()
+	if err != nil {
+		return InstalledPluginInfo{}, err
+	}
+	defer root.Close()
+
+	// Extract to a private staging dir before taking the lock, so List and
+	// friends are not blocked while a package of up to MaxUncompressedSize is
+	// written. Whatever is not renamed into place is removed on return.
+	idDir := path.Join(pluginsDir, m.ID)
+	if err := mkdirNoSymlink(root, idDir); err != nil {
+		return InstalledPluginInfo{}, err
+	}
+	staging := path.Join(idDir, stagingPrefix+ulid.Make().String())
+	defer func() { _ = root.RemoveAll(staging) }()
+	if err := pkg.ExtractTo(filepath.Join(r.dataDir, filepath.FromSlash(staging))); err != nil {
+		return InstalledPluginInfo{}, err
+	}
 
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -188,29 +208,12 @@ func (r *Registry) Install(ctx context.Context, src PluginSourceProvider, ref st
 	if err := ctx.Err(); err != nil {
 		return InstalledPluginInfo{}, err
 	}
-
-	root, err := r.openRoot()
-	if err != nil {
-		return InstalledPluginInfo{}, err
-	}
-	defer root.Close()
-
-	idDir := path.Join(pluginsDir, m.ID)
-	if err := mkdirNoSymlink(root, idDir); err != nil {
-		return InstalledPluginInfo{}, err
-	}
 	verDir := path.Join(idDir, m.Version)
 	// A directory left by an install that never reached plugins.json.
 	if err := root.RemoveAll(verDir); err != nil {
 		return InstalledPluginInfo{}, fmt.Errorf("plugins: install %s: %w", m.ID, err)
 	}
-	staging := path.Join(idDir, stagingPrefix+ulid.Make().String())
-	if err := pkg.ExtractTo(filepath.Join(r.dataDir, filepath.FromSlash(staging))); err != nil {
-		_ = root.RemoveAll(staging)
-		return InstalledPluginInfo{}, err
-	}
 	if err := root.Rename(staging, verDir); err != nil {
-		_ = root.RemoveAll(staging)
 		return InstalledPluginInfo{}, fmt.Errorf("plugins: install %s: %w", m.ID, err)
 	}
 
@@ -297,9 +300,9 @@ func (r *Registry) Uninstall(id string) error {
 		r.plugins[id] = p
 		return err
 	}
-	if err := root.RemoveAll(path.Join(pluginsDir, id)); err != nil {
-		return fmt.Errorf("plugins: uninstall %s: %w", id, err)
-	}
+	// The plugin is gone once plugins.json is saved; a directory that cannot
+	// be removed now is swept by the next NewRegistry.
+	_ = root.RemoveAll(path.Join(pluginsDir, id))
 	return nil
 }
 
@@ -409,20 +412,40 @@ func splitSlash(s string) []string {
 	return out
 }
 
-// removeStaging deletes staging directories left in plugins/<id>.
-func removeStaging(root *os.Root, id string) {
-	dir := path.Join(pluginsDir, id)
-	f, err := root.Open(dir)
-	if err != nil {
-		return
-	}
-	names, _ := f.Readdirnames(-1)
-	f.Close()
-	for _, n := range names {
-		if len(n) > len(stagingPrefix) && n[:len(stagingPrefix)] == stagingPrefix {
-			_ = root.RemoveAll(path.Join(dir, n))
+// sweep removes what a crash or a failed removal left below plugins/: the
+// directory of any id with no record, every entry of a recorded id's
+// directory other than its recorded version (old versions, unrecorded new
+// ones, staging dirs), and temp files of the atomic plugins.json write.
+// Errors are ignored: a later load tries again.
+func (r *Registry) sweep(root *os.Root) {
+	_, _ = fsutil.SweepTempFiles(root, pluginsDir)
+	for _, name := range readDirNames(root, pluginsDir) {
+		dir := path.Join(pluginsDir, name)
+		fi, err := root.Lstat(dir)
+		if err != nil || !fi.IsDir() {
+			continue
+		}
+		p := r.plugins[name]
+		if p == nil {
+			_ = root.RemoveAll(dir)
+			continue
+		}
+		for _, v := range readDirNames(root, dir) {
+			if v != p.rec.Version {
+				_ = root.RemoveAll(path.Join(dir, v))
+			}
 		}
 	}
+}
+
+func readDirNames(root *os.Root, dir string) []string {
+	f, err := root.Open(dir)
+	if err != nil {
+		return nil
+	}
+	defer f.Close()
+	names, _ := f.Readdirnames(-1)
+	return names
 }
 
 // readRootFile reads a regular file of at most maxStateFileBytes through
