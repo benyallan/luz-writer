@@ -7,10 +7,8 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/benyallan/luz-writer/internal/compiler/ast"
 	"github.com/benyallan/luz-writer/internal/domain/workspace"
 	"github.com/benyallan/luz-writer/internal/events"
-	"github.com/benyallan/luz-writer/internal/platform/fsutil"
 	wsvc "github.com/benyallan/luz-writer/internal/workspace"
 )
 
@@ -31,6 +29,8 @@ type ProjectBridge struct {
 	ws     *wsvc.Service
 	hub    *events.Hub
 	picker DirectoryPicker
+	// closeWS closes the workspace project: ws.Close, replaced in tests to inject a failure.
+	closeWS func() error
 }
 
 // DirectoryPicker shows the native folder dialog with the given title and returns the chosen
@@ -67,18 +67,16 @@ var registerProjectErrorsOnce sync.Once
 // ERR_VALIDATION_FAILED too. An orphan node file in the way of CreateNode (ErrNodeFileExists)
 // stays ERR_INTERNAL: the UI cannot fix it.
 func registerProjectErrors() {
+	registerSharedErrors()
 	registerProjectErrorsOnce.Do(func() {
 		for _, r := range []struct {
 			err  error
 			code ErrorCode
 		}{
-			{wsvc.ErrProjectNotOpen, ErrProjectNotOpen},
 			{wsvc.ErrLastNodeProtected, ErrLastNodeProtected},
-			{fsutil.ErrPathTraversal, ErrPathTraversal},
 			{wsvc.ErrProjectExists, ErrValidationFailed},
 			{wsvc.ErrInvalidProject, ErrValidationFailed},
 			{workspace.ErrInvalidLayout, ErrValidationFailed},
-			{ast.ErrValidationFailed, ErrValidationFailed},
 		} {
 			Register(r.err, r.code)
 		}
@@ -91,7 +89,7 @@ func registerProjectErrors() {
 // methods fail with ERR_INTERNAL.
 func NewProjectBridge(ws *wsvc.Service, hub *events.Hub, picker DirectoryPicker) *ProjectBridge {
 	registerProjectErrors()
-	return &ProjectBridge{ws: ws, hub: hub, picker: picker}
+	return &ProjectBridge{ws: ws, hub: hub, picker: picker, closeWS: ws.Close}
 }
 
 // CreateProjectInteractive shows the native folder dialog and creates the project in the
@@ -179,10 +177,15 @@ func (b *ProjectBridge) activated(m *workspace.ProjectManifest) {
 }
 
 // CloseProject closes the active project. With no project open it is a no-op and returns nil.
+//
+// The project root stops being redacted from error messages only after a successful close: when
+// the close fails, the root stays redacted, so neither the failure nor a later error leaks it.
 func (b *ProjectBridge) CloseProject() error {
-	err := b.ws.Close()
+	if err := b.closeWS(); err != nil {
+		return MapError(err)
+	}
 	SetProjectRoot("")
-	return MapError(err)
+	return nil
 }
 
 // GetActiveProject returns a copy of the active project's manifest.
@@ -202,11 +205,11 @@ func (b *ProjectBridge) GetActiveProject() (*workspace.ProjectManifest, error) {
 // Errors: an unknown parent is ERR_VALIDATION_FAILED; an invalid title or role is
 // ERR_VALIDATION_FAILED with details.problems.
 func (b *ProjectBridge) CreateNode(req wsvc.CreateNodeRequest) (*workspace.NodeItem, error) {
-	n, err := b.ws.CreateNode(req)
+	n, m, err := b.ws.CreateNode(req)
 	if err != nil {
 		return nil, mapProjectError(err)
 	}
-	b.publishActive()
+	b.publish(m)
 	return n, nil
 }
 
@@ -282,23 +285,15 @@ func (b *ProjectBridge) SaveWorkspaceSession(st workspace.WorkspaceSessionState)
 	return mapProjectError(wsvc.SaveSession(root, st))
 }
 
-// mutated maps the error of a manifest mutation, or publishes the new manifest on success.
-func (b *ProjectBridge) mutated(err error) error {
+// mutated maps the error of a manifest mutation, or publishes on success the manifest that
+// mutation wrote. Publishing that snapshot, not a re-read of the active manifest, keeps two
+// concurrent mutations from each publishing a manifest that already holds the other's change.
+func (b *ProjectBridge) mutated(m *workspace.ProjectManifest, err error) error {
 	if err != nil {
 		return mapProjectError(err)
 	}
-	b.publishActive()
-	return nil
-}
-
-// publishActive publishes the active manifest. When the project was closed in between there is
-// nothing to publish.
-func (b *ProjectBridge) publishActive() {
-	m, err := b.ws.Active()
-	if err != nil {
-		return
-	}
 	b.publish(m)
+	return nil
 }
 
 func (b *ProjectBridge) publish(m *workspace.ProjectManifest) {

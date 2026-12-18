@@ -39,11 +39,14 @@ type CreateNodeRequest struct {
 //
 // An unknown ParentID returns ErrNodeNotFound. On any error the manifest on disk and in memory is
 // unchanged.
-func (s *Service) CreateNode(req CreateNodeRequest) (*workspace.NodeItem, error) {
+//
+// On success it returns the new node and a deep copy of the saved manifest, for the
+// project:manifest-updated event.
+func (s *Service) CreateNode(req CreateNodeRequest) (*workspace.NodeItem, *workspace.ProjectManifest, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.manifest == nil {
-		return nil, ErrProjectNotOpen
+		return nil, nil, ErrProjectNotOpen
 	}
 
 	m := cloneManifest(s.manifest)
@@ -51,7 +54,7 @@ func (s *Service) CreateNode(req CreateNodeRequest) (*workspace.NodeItem, error)
 	if req.ParentID != "" {
 		path, ok := findNode(m.Tree, req.ParentID)
 		if !ok {
-			return nil, fmt.Errorf("workspace: create node: parent %s: %w", req.ParentID, ErrNodeNotFound)
+			return nil, nil, fmt.Errorf("workspace: create node: parent %s: %w", req.ParentID, ErrNodeNotFound)
 		}
 		siblings = &nodeAt(m.Tree, path).Children
 	}
@@ -68,10 +71,10 @@ func (s *Service) CreateNode(req CreateNodeRequest) (*workspace.NodeItem, error)
 
 	if node.HasContent {
 		if s.docs == nil {
-			return nil, ErrProjectNotOpen
+			return nil, nil, ErrProjectNotOpen
 		}
 		if err := s.docs.Create(node.ID); err != nil {
-			return nil, fmt.Errorf("workspace: create node: %w", err)
+			return nil, nil, fmt.Errorf("workspace: create node: %w", err)
 		}
 	}
 	if err := s.writeManifestLocked(*m); err != nil {
@@ -81,13 +84,13 @@ func (s *Service) CreateNode(req CreateNodeRequest) (*workspace.NodeItem, error)
 					"node", node.ID, "err", delErr)
 			}
 		}
-		return nil, fmt.Errorf("workspace: create node: %w", err)
+		return nil, nil, fmt.Errorf("workspace: create node: %w", err)
 	}
 	s.manifest = m
 
 	out := node
 	out.Children = []workspace.NodeItem{}
-	return &out, nil
+	return &out, cloneManifest(m), nil
 }
 
 // RenameNode sets the title of nodeID to newTitle. Only the title changes: the slug stays as it
@@ -95,25 +98,27 @@ func (s *Service) CreateNode(req CreateNodeRequest) (*workspace.NodeItem, error)
 //
 // An unknown nodeID returns ErrNodeNotFound. On any error the manifest on disk and in memory is
 // unchanged.
-func (s *Service) RenameNode(nodeID, newTitle string) error {
+//
+// On success it returns a deep copy of the saved manifest, for the project:manifest-updated event.
+func (s *Service) RenameNode(nodeID, newTitle string) (*workspace.ProjectManifest, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.manifest == nil {
-		return ErrProjectNotOpen
+		return nil, ErrProjectNotOpen
 	}
 
 	m := cloneManifest(s.manifest)
 	path, ok := findNode(m.Tree, nodeID)
 	if !ok {
-		return fmt.Errorf("workspace: rename node %s: %w", nodeID, ErrNodeNotFound)
+		return nil, fmt.Errorf("workspace: rename node %s: %w", nodeID, ErrNodeNotFound)
 	}
 	nodeAt(m.Tree, path).Title = newTitle
 
 	if err := s.writeManifestLocked(*m); err != nil {
-		return fmt.Errorf("workspace: rename node %s: %w", nodeID, err)
+		return nil, fmt.Errorf("workspace: rename node %s: %w", nodeID, err)
 	}
 	s.manifest = m
-	return nil
+	return cloneManifest(m), nil
 }
 
 // MoveNode moves nodeID, with its whole subtree, under newParentID (the root when it is empty,
@@ -125,25 +130,27 @@ func (s *Service) RenameNode(nodeID, newTitle string) error {
 // Moving a node under itself or under one of its descendants returns ErrInvalidMove; an unknown
 // nodeID or newParentID returns ErrNodeNotFound. On any error the manifest on disk and in memory
 // is unchanged. No node file is touched.
-func (s *Service) MoveNode(nodeID, newParentID string, targetIndex int) error {
+//
+// On success it returns a deep copy of the saved manifest, for the project:manifest-updated event.
+func (s *Service) MoveNode(nodeID, newParentID string, targetIndex int) (*workspace.ProjectManifest, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.manifest == nil {
-		return ErrProjectNotOpen
+		return nil, ErrProjectNotOpen
 	}
 
 	m := cloneManifest(s.manifest)
 	from, ok := findNode(m.Tree, nodeID)
 	if !ok {
-		return fmt.Errorf("workspace: move node %s: %w", nodeID, ErrNodeNotFound)
+		return nil, fmt.Errorf("workspace: move node %s: %w", nodeID, ErrNodeNotFound)
 	}
 	if newParentID != "" {
 		to, ok := findNode(m.Tree, newParentID)
 		if !ok {
-			return fmt.Errorf("workspace: move node %s: parent %s: %w", nodeID, newParentID, ErrNodeNotFound)
+			return nil, fmt.Errorf("workspace: move node %s: parent %s: %w", nodeID, newParentID, ErrNodeNotFound)
 		}
 		if len(to) >= len(from) && slices.Equal(to[:len(from)], from) {
-			return fmt.Errorf("workspace: move node %s under %s: %w", nodeID, newParentID, ErrInvalidMove)
+			return nil, fmt.Errorf("workspace: move node %s under %s: %w", nodeID, newParentID, ErrInvalidMove)
 		}
 	}
 
@@ -166,10 +173,10 @@ func (s *Service) MoveNode(nodeID, newParentID string, targetIndex int) error {
 	*newSiblings = slices.Insert(*newSiblings, targetIndex, node)
 
 	if err := s.writeManifestLocked(*m); err != nil {
-		return fmt.Errorf("workspace: move node %s: %w", nodeID, err)
+		return nil, fmt.Errorf("workspace: move node %s: %w", nodeID, err)
 	}
 	s.manifest = m
-	return nil
+	return cloneManifest(m), nil
 }
 
 // findNode returns the path to the node with the given id: the index in tree, then the index in

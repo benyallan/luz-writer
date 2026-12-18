@@ -39,7 +39,7 @@ func (g *presetIDs) New() string {
 // mustCreate calls CreateNode and fails the test on error.
 func mustCreate(t *testing.T, s *Service, parentID, title string, hasContent bool) *workspace.NodeItem {
 	t.Helper()
-	n, err := s.CreateNode(CreateNodeRequest{ParentID: parentID, Title: title, Role: "chapter", HasContent: hasContent})
+	n, _, err := s.CreateNode(CreateNodeRequest{ParentID: parentID, Title: title, Role: "chapter", HasContent: hasContent})
 	if err != nil {
 		t.Fatalf("CreateNode(%q, %q): %v", parentID, title, err)
 	}
@@ -116,7 +116,7 @@ func TestService_CreateNode_AtRootAppendsLastWithoutFile(t *testing.T) {
 	t.Parallel()
 	s, dir, m := createProject(t)
 
-	n, err := s.CreateNode(CreateNodeRequest{Title: "Part One", Role: "part"})
+	n, _, err := s.CreateNode(CreateNodeRequest{Title: "Part One", Role: "part"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -218,7 +218,7 @@ func TestService_CreateNode_Errors(t *testing.T) {
 		s, dir, _ := createProject(t)
 		data, m := snapshot(t, s, dir)
 
-		_, err := s.CreateNode(CreateNodeRequest{ParentID: "01JZZZZZZZZZZZZZZZZZZZZZZZ", Title: "X", HasContent: true})
+		_, _, err := s.CreateNode(CreateNodeRequest{ParentID: "01JZZZZZZZZZZZZZZZZZZZZZZZ", Title: "X", HasContent: true})
 		if !errors.Is(err, ErrNodeNotFound) || !errors.Is(err, ast.ErrValidationFailed) {
 			t.Fatalf("err = %v, want ErrNodeNotFound wrapping ErrValidationFailed", err)
 		}
@@ -248,7 +248,7 @@ func TestService_CreateNode_Errors(t *testing.T) {
 		gen.mu.Unlock()
 		data, m := snapshot(t, s, dir)
 
-		_, err = s.CreateNode(CreateNodeRequest{Title: "Chapter", HasContent: true})
+		_, _, err = s.CreateNode(CreateNodeRequest{Title: "Chapter", HasContent: true})
 		if !errors.Is(err, ErrNodeFileExists) {
 			t.Fatalf("err = %v, want ErrNodeFileExists", err)
 		}
@@ -273,7 +273,7 @@ func TestService_CreateNode_Errors(t *testing.T) {
 		}
 		t.Cleanup(func() { _ = os.Chmod(dir, 0o755) })
 
-		_, err := s.CreateNode(CreateNodeRequest{Title: "Chapter", HasContent: true})
+		_, _, err := s.CreateNode(CreateNodeRequest{Title: "Chapter", HasContent: true})
 		if err == nil {
 			t.Fatal("CreateNode succeeded with a read-only project root")
 		}
@@ -293,13 +293,13 @@ func TestService_CreateNode_Errors(t *testing.T) {
 	t.Run("no project open", func(t *testing.T) {
 		t.Parallel()
 		s := NewService(nil, nil)
-		if _, err := s.CreateNode(CreateNodeRequest{Title: "X"}); !errors.Is(err, ErrProjectNotOpen) {
+		if _, _, err := s.CreateNode(CreateNodeRequest{Title: "X"}); !errors.Is(err, ErrProjectNotOpen) {
 			t.Errorf("CreateNode: err = %v, want ErrProjectNotOpen", err)
 		}
-		if err := s.RenameNode("01JZZZZZZZZZZZZZZZZZZZZZZZ", "X"); !errors.Is(err, ErrProjectNotOpen) {
+		if _, err := s.RenameNode("01JZZZZZZZZZZZZZZZZZZZZZZZ", "X"); !errors.Is(err, ErrProjectNotOpen) {
 			t.Errorf("RenameNode: err = %v, want ErrProjectNotOpen", err)
 		}
-		if err := s.MoveNode("01JZZZZZZZZZZZZZZZZZZZZZZZ", "", 0); !errors.Is(err, ErrProjectNotOpen) {
+		if _, err := s.MoveNode("01JZZZZZZZZZZZZZZZZZZZZZZZ", "", 0); !errors.Is(err, ErrProjectNotOpen) {
 			t.Errorf("MoveNode: err = %v, want ErrProjectNotOpen", err)
 		}
 	})
@@ -323,7 +323,7 @@ func TestService_RenameNode_ChangesTitleOnly(t *testing.T) {
 		{part.ID, "Renamed Part"},
 		{m.Tree[0].ID, "Prologue"},
 	} {
-		if err := s.RenameNode(tc.id, tc.title); err != nil {
+		if _, err := s.RenameNode(tc.id, tc.title); err != nil {
 			t.Fatalf("RenameNode(%s): %v", tc.id, err)
 		}
 	}
@@ -357,7 +357,7 @@ func TestService_RenameNode_UnknownNode(t *testing.T) {
 	s, dir, _ := createProject(t)
 	data, m := snapshot(t, s, dir)
 
-	err := s.RenameNode("01JZZZZZZZZZZZZZZZZZZZZZZZ", "X")
+	_, err := s.RenameNode("01JZZZZZZZZZZZZZZZZZZZZZZZ", "X")
 	if !errors.Is(err, ErrNodeNotFound) {
 		t.Fatalf("err = %v, want ErrNodeNotFound", err)
 	}
@@ -434,7 +434,7 @@ func TestService_MoveNode(t *testing.T) {
 			if tc.parent != "" {
 				parent = id[tc.parent]
 			}
-			if err := s.MoveNode(id[tc.node], parent, tc.index); err != nil {
+			if _, err := s.MoveNode(id[tc.node], parent, tc.index); err != nil {
 				t.Fatalf("MoveNode: %v", err)
 			}
 			active, _ := s.Active()
@@ -471,7 +471,7 @@ func TestService_MoveNode_Errors(t *testing.T) {
 			id["?"] = "01JZZZZZZZZZZZZZZZZZZZZZZZ"
 			data, m := snapshot(t, s, dir)
 
-			err := s.MoveNode(id[tc.node], id[tc.parent], 0)
+			_, err := s.MoveNode(id[tc.node], id[tc.parent], 0)
 			if !errors.Is(err, tc.wantErr) {
 				t.Fatalf("err = %v, want %v", err, tc.wantErr)
 			}
@@ -502,7 +502,7 @@ func TestService_MoveNode_KeepsNodeFields(t *testing.T) {
 	path, _ = findNode(before.Tree, id["A1"])
 	want := *nodeAt(before.Tree, path)
 
-	if err := s.MoveNode(id["A1"], id["B"], 0); err != nil {
+	if _, err := s.MoveNode(id["A1"], id["B"], 0); err != nil {
 		t.Fatal(err)
 	}
 	after, _ := s.Active()
@@ -560,16 +560,16 @@ func TestService_TreeOps_Concurrent(t *testing.T) {
 		wg.Add(2)
 		go func() {
 			defer wg.Done()
-			n, err := s.CreateNode(CreateNodeRequest{Title: "Chapter", HasContent: i%2 == 0})
+			n, _, err := s.CreateNode(CreateNodeRequest{Title: "Chapter", HasContent: i%2 == 0})
 			if err != nil {
 				errs <- err
 				return
 			}
-			if err := s.RenameNode(n.ID, fmt.Sprintf("Chapter %d", i)); err != nil {
+			if _, err := s.RenameNode(n.ID, fmt.Sprintf("Chapter %d", i)); err != nil {
 				errs <- err
 				return
 			}
-			if err := s.MoveNode(n.ID, "", 0); err != nil {
+			if _, err := s.MoveNode(n.ID, "", 0); err != nil {
 				errs <- err
 			}
 		}()
@@ -598,4 +598,45 @@ func TestService_TreeOps_Concurrent(t *testing.T) {
 		t.Errorf("%d distinct slugs, want %d", len(slugs), writers+1)
 	}
 	assertDiskMatchesMemory(t, s, dir)
+}
+
+// Every manifest mutation returns the manifest it wrote, as a deep copy (LW-196).
+func TestMutationsReturnTheSavedManifest(t *testing.T) {
+	t.Parallel()
+	s, _, m0 := createProject(t)
+	first := m0.Tree[0].ID
+
+	check := func(name string, got *workspace.ProjectManifest, err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		active, _ := s.Active()
+		if !reflect.DeepEqual(got, active) {
+			t.Fatalf("%s returned %+v, want the active manifest %+v", name, got, active)
+		}
+		got.Title = "changed by the caller"
+		if again, _ := s.Active(); again.Title == got.Title {
+			t.Fatalf("%s returned the stored manifest, not a copy", name)
+		}
+	}
+
+	n, m, err := s.CreateNode(CreateNodeRequest{Title: "Two", HasContent: true})
+	check("CreateNode", m, err)
+	if len(m.Tree) != 2 || m.Tree[1].ID != n.ID {
+		t.Fatalf("CreateNode manifest tree = %+v", m.Tree)
+	}
+	m, err = s.RenameNode(n.ID, "Dois")
+	check("RenameNode", m, err)
+	m, err = s.MoveNode(n.ID, "", 0)
+	check("MoveNode", m, err)
+	m, err = s.UpdateNodeMetadata(n.ID, "", true, nil)
+	check("UpdateNodeMetadata", m, err)
+	m, err = s.SaveCompositions([]workspace.BuildComposition{})
+	check("SaveCompositions", m, err)
+	m, err = s.DeleteNode(first)
+	check("DeleteNode", m, err)
+	if len(m.Tree) != 1 || m.Tree[0].Title != "Dois" {
+		t.Fatalf("DeleteNode manifest tree = %+v", m.Tree)
+	}
 }

@@ -9,6 +9,10 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+
+	"github.com/benyallan/luz-writer/internal/compiler/ast"
+	"github.com/benyallan/luz-writer/internal/platform/fsutil"
+	wsvc "github.com/benyallan/luz-writer/internal/workspace"
 )
 
 // ErrorCode is the closed set of error codes a bridge method can return to the frontend
@@ -84,6 +88,19 @@ func Register(sentinel error, code ErrorCode) {
 		}
 	}
 	registry.entries = append(registry.entries, registration{sentinel: sentinel, code: code})
+}
+
+var registerSharedErrorsOnce sync.Once
+
+// registerSharedErrors maps the sentinels that several bridges return: no project open, a path
+// that leaves the project, and an AST validation failure. It is the one registration point for
+// them; every bridge constructor calls it, and it runs once per process.
+func registerSharedErrors() {
+	registerSharedErrorsOnce.Do(func() {
+		Register(wsvc.ErrProjectNotOpen, ErrProjectNotOpen)
+		Register(fsutil.ErrPathTraversal, ErrPathTraversal)
+		Register(ast.ErrValidationFailed, ErrValidationFailed)
+	})
 }
 
 // sameError compares two errors with == only when their dynamic type is comparable, so a

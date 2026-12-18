@@ -13,7 +13,6 @@ import (
 	domain "github.com/benyallan/luz-writer/internal/domain/workspace"
 	"github.com/benyallan/luz-writer/internal/events"
 	"github.com/benyallan/luz-writer/internal/exporter"
-	"github.com/benyallan/luz-writer/internal/platform/fsutil"
 	"github.com/benyallan/luz-writer/internal/platform/ids"
 	"github.com/benyallan/luz-writer/internal/preflight"
 	"github.com/benyallan/luz-writer/internal/workspace"
@@ -87,6 +86,7 @@ var registerExportErrorsOnce sync.Once
 // registerExportErrors maps the sentinel errors an export can return to bridge codes. It
 // runs once per process, whatever the number of ExportBridges built.
 func registerExportErrors() {
+	registerSharedErrors()
 	registerExportErrorsOnce.Do(func() {
 		for _, r := range []struct {
 			err  error
@@ -96,8 +96,6 @@ func registerExportErrors() {
 			{exporter.ErrEngineUnavailable, ErrEngineNotFound},
 			{exporter.ErrTexUntrusted, ErrPermissionDenied},
 			{exporter.ErrBatchProject, ErrProjectNotOpen},
-			{workspace.ErrProjectNotOpen, ErrProjectNotOpen},
-			{fsutil.ErrPathTraversal, ErrPathTraversal},
 			{exporter.ErrProfileNotFound, ErrValidationFailed},
 			{exporter.ErrUnsupportedFormat, ErrValidationFailed},
 			{exporter.ErrNothingToExport, ErrValidationFailed},

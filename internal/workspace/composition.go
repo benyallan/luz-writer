@@ -22,22 +22,23 @@ var ErrInvalidComposition = errors.New("workspace: invalid composition")
 // The new manifest is checked with workspace.ValidateManifest first; when it
 // is invalid the workspace.ValidationErrors are returned and neither the disk
 // nor the in-memory manifest changes. The slice is copied, so the caller may
-// reuse it afterwards.
-func (s *Service) SaveCompositions(c []workspace.BuildComposition) error {
+// reuse it afterwards. It returns a deep copy of the saved manifest, for the
+// project:manifest-updated event.
+func (s *Service) SaveCompositions(c []workspace.BuildComposition) (*workspace.ProjectManifest, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
 	if s.manifest == nil {
-		return ErrProjectNotOpen
+		return nil, ErrProjectNotOpen
 	}
 
-	next := *s.manifest
+	next := cloneManifest(s.manifest)
 	next.Compositions = cloneCompositions(c)
-	if err := s.writeManifestLocked(next); err != nil {
-		return err
+	if err := s.writeManifestLocked(*next); err != nil {
+		return nil, err
 	}
-	s.manifest = &next
-	return nil
+	s.manifest = next
+	return cloneManifest(next), nil
 }
 
 // cloneCompositions deep-copies c. Nil NodeIDs become empty slices, so the

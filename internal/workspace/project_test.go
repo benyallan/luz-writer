@@ -539,7 +539,7 @@ func TestService_ManifestNeverHoldsUIState(t *testing.T) {
 	if _, err := s.Open(dir); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.SaveCompositions(m.Compositions); err != nil {
+	if _, err := s.SaveCompositions(m.Compositions); err != nil {
 		t.Fatalf("SaveCompositions: %v", err)
 	}
 

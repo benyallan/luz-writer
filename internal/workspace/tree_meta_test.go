@@ -40,7 +40,7 @@ func TestService_UpdateNodeMetadata_MergesPluginDataPerNamespace(t *testing.T) {
 	t.Parallel()
 	s, dir, id := moveFixture(t)
 
-	if err := s.UpdateNodeMetadata(id["A1"], "section", false, workspace.PluginDataMap{
+	if _, err := s.UpdateNodeMetadata(id["A1"], "section", false, workspace.PluginDataMap{
 		"org.a": {"x": "1"},
 		"org.b": {"y": "2", "keep": "no"},
 	}); err != nil {
@@ -50,7 +50,7 @@ func TestService_UpdateNodeMetadata_MergesPluginDataPerNamespace(t *testing.T) {
 		"org.b": {"z": "3"},
 		"org.c": {"w": []any{"4"}},
 	}
-	if err := s.UpdateNodeMetadata(id["A1"], "verse", true, arg); err != nil {
+	if _, err := s.UpdateNodeMetadata(id["A1"], "verse", true, arg); err != nil {
 		t.Fatal(err)
 	}
 	// The argument was copied: changing it afterwards does not reach the manifest.
@@ -82,11 +82,11 @@ func TestService_UpdateNodeMetadata_NilPluginDataKeepsAll(t *testing.T) {
 	t.Parallel()
 	s, dir, id := moveFixture(t)
 	pd := workspace.PluginDataMap{"org.a": {"x": "1"}}
-	if err := s.UpdateNodeMetadata(id["B"], "chapter", true, pd); err != nil {
+	if _, err := s.UpdateNodeMetadata(id["B"], "chapter", true, pd); err != nil {
 		t.Fatal(err)
 	}
 	for _, arg := range []workspace.PluginDataMap{nil, {}} {
-		if err := s.UpdateNodeMetadata(id["B"], "", false, arg); err != nil {
+		if _, err := s.UpdateNodeMetadata(id["B"], "", false, arg); err != nil {
 			t.Fatalf("UpdateNodeMetadata(%v): %v", arg, err)
 		}
 		n := nodeByID(t, s, id["B"])
@@ -108,7 +108,7 @@ func TestService_UpdateNodeMetadata_RoleCatalog(t *testing.T) {
 		s, dir, m := createProject(t)
 		data, before := snapshot(t, s, dir)
 		for _, role := range []string{"org.example.poem", "Chapter", "paragraph-ish"} {
-			err := s.UpdateNodeMetadata(m.Tree[0].ID, role, true, workspace.PluginDataMap{"org.a": {"x": "1"}})
+			_, err := s.UpdateNodeMetadata(m.Tree[0].ID, role, true, workspace.PluginDataMap{"org.a": {"x": "1"}})
 			if !errors.Is(err, ErrUnknownRole) || !errors.Is(err, ast.ErrValidationFailed) {
 				t.Errorf("role %q: err = %v, want ErrUnknownRole wrapping ErrValidationFailed", role, err)
 			}
@@ -125,7 +125,7 @@ func TestService_UpdateNodeMetadata_RoleCatalog(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := s.UpdateNodeMetadata(m.Tree[0].ID, "org.example.poem", false, nil); err != nil {
+		if _, err := s.UpdateNodeMetadata(m.Tree[0].ID, "org.example.poem", false, nil); err != nil {
 			t.Fatal(err)
 		}
 		if got := nodeByID(t, s, m.Tree[0].ID).Role; got != "org.example.poem" {
@@ -142,7 +142,7 @@ func TestService_UpdateNodeMetadata_Errors(t *testing.T) {
 		t.Parallel()
 		s, dir, _ := createProject(t)
 		data, m := snapshot(t, s, dir)
-		err := s.UpdateNodeMetadata("01JZZZZZZZZZZZZZZZZZZZZZZZ", "chapter", false, nil)
+		_, err := s.UpdateNodeMetadata("01JZZZZZZZZZZZZZZZZZZZZZZZ", "chapter", false, nil)
 		if !errors.Is(err, ErrNodeNotFound) {
 			t.Fatalf("err = %v, want ErrNodeNotFound", err)
 		}
@@ -160,7 +160,7 @@ func TestService_UpdateNodeMetadata_Errors(t *testing.T) {
 			t.Fatal(err)
 		}
 		t.Cleanup(func() { _ = os.Chmod(dir, 0o755) })
-		if err := s.UpdateNodeMetadata(m0.Tree[0].ID, "verse", true, workspace.PluginDataMap{"org.a": {}}); err == nil {
+		if _, err := s.UpdateNodeMetadata(m0.Tree[0].ID, "verse", true, workspace.PluginDataMap{"org.a": {}}); err == nil {
 			t.Fatal("UpdateNodeMetadata succeeded with a read-only project root")
 		}
 		if err := os.Chmod(dir, 0o755); err != nil {
@@ -192,11 +192,11 @@ func TestService_DeleteNode_RemovesSubtreeFilesAndExplicitIDs(t *testing.T) {
 			Selection: workspace.CompositionSelection{Strategy: workspace.StrategyExplicit, NodeIDs: []string{id["A"]}},
 		},
 	)
-	if err := s.SaveCompositions(comps); err != nil {
+	if _, err := s.SaveCompositions(comps); err != nil {
 		t.Fatal(err)
 	}
 
-	if err := s.DeleteNode(id["A"]); err != nil {
+	if _, err := s.DeleteNode(id["A"]); err != nil {
 		t.Fatal(err)
 	}
 
@@ -237,14 +237,14 @@ func TestService_DeleteNode_RemovesSubtreeFilesAndExplicitIDs(t *testing.T) {
 func TestService_DeleteNode_LeafAndGroup(t *testing.T) {
 	t.Parallel()
 	s, dir, id := moveFixture(t)
-	if err := s.DeleteNode(id["A1a"]); err != nil {
+	if _, err := s.DeleteNode(id["A1a"]); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.DeleteNode(id["B"]); err != nil {
+	if _, err := s.DeleteNode(id["B"]); err != nil {
 		t.Fatal(err)
 	}
 	// The first content node may go while others remain.
-	if err := s.DeleteNode(id["U"]); err != nil {
+	if _, err := s.DeleteNode(id["U"]); err != nil {
 		t.Fatal(err)
 	}
 	m, _ := s.Active()
@@ -263,7 +263,7 @@ func TestService_DeleteNode_FileAlreadyGoneIsNotAnError(t *testing.T) {
 	if err := os.Remove(filepath.Join(dir, nodesDir, id["A2"]+nodeFileSuffix)); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.DeleteNode(id["A2"]); err != nil {
+	if _, err := s.DeleteNode(id["A2"]); err != nil {
 		t.Fatalf("DeleteNode: %v", err)
 	}
 	assertDiskMatchesMemory(t, s, dir)
@@ -277,7 +277,7 @@ func TestService_DeleteNode_LastNodeProtected(t *testing.T) {
 		s, dir, m0 := createProject(t)
 		data, m := snapshot(t, s, dir)
 		files := listTree(t, dir)
-		err := s.DeleteNode(m0.Tree[0].ID)
+		_, err := s.DeleteNode(m0.Tree[0].ID)
 		if !errors.Is(err, ErrLastNodeProtected) {
 			t.Fatalf("err = %v, want ErrLastNodeProtected", err)
 		}
@@ -293,12 +293,12 @@ func TestService_DeleteNode_LastNodeProtected(t *testing.T) {
 	t.Run("subtree holding every content node", func(t *testing.T) {
 		t.Parallel()
 		s, dir, id := moveFixture(t)
-		if err := s.DeleteNode(id["U"]); err != nil {
+		if _, err := s.DeleteNode(id["U"]); err != nil {
 			t.Fatal(err)
 		}
 		data, m := snapshot(t, s, dir)
 		files := listTree(t, dir)
-		if err := s.DeleteNode(id["A"]); !errors.Is(err, ErrLastNodeProtected) {
+		if _, err := s.DeleteNode(id["A"]); !errors.Is(err, ErrLastNodeProtected) {
 			t.Fatalf("err = %v, want ErrLastNodeProtected", err)
 		}
 		assertUnchanged(t, s, dir, data, m)
@@ -315,7 +315,7 @@ func TestService_DeleteNode_Errors(t *testing.T) {
 		t.Parallel()
 		s, dir, _ := createProject(t)
 		data, m := snapshot(t, s, dir)
-		if err := s.DeleteNode("01JZZZZZZZZZZZZZZZZZZZZZZZ"); !errors.Is(err, ErrNodeNotFound) {
+		if _, err := s.DeleteNode("01JZZZZZZZZZZZZZZZZZZZZZZZ"); !errors.Is(err, ErrNodeNotFound) {
 			t.Fatalf("err = %v, want ErrNodeNotFound", err)
 		}
 		assertUnchanged(t, s, dir, data, m)
@@ -332,7 +332,7 @@ func TestService_DeleteNode_Errors(t *testing.T) {
 			t.Fatal(err)
 		}
 		t.Cleanup(func() { _ = os.Chmod(dir, 0o755) })
-		if err := s.DeleteNode(id["A"]); err == nil {
+		if _, err := s.DeleteNode(id["A"]); err == nil {
 			t.Fatal("DeleteNode succeeded with a read-only project root")
 		}
 		if err := os.Chmod(dir, 0o755); err != nil {
@@ -349,10 +349,10 @@ func TestService_DeleteNode_Errors(t *testing.T) {
 	t.Run("no project open", func(t *testing.T) {
 		t.Parallel()
 		s := NewService(nil, nil)
-		if err := s.DeleteNode("01JZZZZZZZZZZZZZZZZZZZZZZZ"); !errors.Is(err, ErrProjectNotOpen) {
+		if _, err := s.DeleteNode("01JZZZZZZZZZZZZZZZZZZZZZZZ"); !errors.Is(err, ErrProjectNotOpen) {
 			t.Errorf("DeleteNode: err = %v, want ErrProjectNotOpen", err)
 		}
-		if err := s.UpdateNodeMetadata("01JZZZZZZZZZZZZZZZZZZZZZZZ", "", false, nil); !errors.Is(err, ErrProjectNotOpen) {
+		if _, err := s.UpdateNodeMetadata("01JZZZZZZZZZZZZZZZZZZZZZZZ", "", false, nil); !errors.Is(err, ErrProjectNotOpen) {
 			t.Errorf("UpdateNodeMetadata: err = %v, want ErrProjectNotOpen", err)
 		}
 	})
