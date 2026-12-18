@@ -305,10 +305,11 @@ func TestAddFile_CaseAndFolderClashes(t *testing.T) {
 		want          error
 	}{
 		{"Assets/A.png", "assets/a.PNG", ErrDuplicateHref},
-		{"assets/caf\u00e9.png", "assets/cafe\u0301.png", ErrDuplicateHref}, // NFC-equivalent
-		{"assets/CAF\u00c9.png", "assets/cafe\u0301.png", ErrDuplicateHref}, // and case
-		{"stra\u00dfe.css", "STRASSE.css", ErrDuplicateHref},                // full case folding
-		{"\u212b/x.css", "\u00e5", ErrInvalidHref},                          // Angstrom sign = å, folder vs file
+		{"assets/caf\u00e9.png", "assets/cafe\u0301.png", ErrDuplicateHref},                // NFC-equivalent
+		{"assets/CAF\u00c9.png", "assets/cafe\u0301.png", ErrDuplicateHref},                // and case
+		{"stra\u00dfe.css", "STRASSE.css", ErrDuplicateHref},                               // full case folding
+		{"\u03b1\u0345\u0313\u0301.css", "\u03b1\u0313\u0301\u0345.css", ErrDuplicateHref}, // ypogegrammeni order: needs the inner NFD
+		{"\u212b/x.css", "\u00e5", ErrInvalidHref},                                         // Angstrom sign = å, folder vs file
 		{"a", "a/b.css", ErrInvalidHref},
 		{"A", "a/b.css", ErrInvalidHref},
 		{"a/b.css", "a", ErrInvalidHref},

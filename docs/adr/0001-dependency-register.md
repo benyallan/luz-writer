@@ -224,8 +224,10 @@ adopted and stays a fallback that needs an ADR amendment.
   `NFC(Fold(NFD(name)))`, the Unicode canonical caseless match, so `é` precomposed and
   `e`+U+0301 clash, and so do `ß` and `SS`.
 - Only `unicode/norm` and `cases` are imported. Both are pure Go and make no network calls;
-  the module's network code is limited to its code-generation tools
-  (`internal/gen`), which these packages do not import.
+  the module's network code is limited to its code generators (`internal/gen` and the
+  `//go:build ignore` `maketables.go` files) and the `cmd/gotext` examples, none of which
+  these packages import. The facts in this entry were checked on 2026-12-18 against the
+  module cache.
 - The module was already in the graph as an indirect dependency (through Wails, at
   `v0.22.0`); this entry makes it direct and pins it.
 - Wrapper: the folding key is computed in one unexported function of `internal/exporter/epub`;
@@ -261,8 +263,9 @@ adopted and stays a fallback that needs an ADR amendment.
   addition is pure Go with a permissive license, so `wails build` and the race-detector
   gates are unaffected.
 - **New direct Go modules (6):** oklog/ulid, coder/websocket, go-paseto, goja,
-  `golang.org/x/mod` and `golang.org/x/text` (both Go project; #8 added by amendment). New transitive modules are mostly through goja and
-  go-paseto; all are MIT, BSD or Apache-2.0.
+  `golang.org/x/mod` and `golang.org/x/text` (both from the Go project; #8 was added by
+  amendment). New transitive modules are mostly through goja and go-paseto; all are MIT,
+  BSD or Apache-2.0.
 - **New direct npm packages:** pinia, reka-ui and 4 `@tiptap/*` packages.
 - **G-01 is resolved as `go 1.26`.** The first card that adds goja, `x/mod` or go-paseto
   raises `go.mod` to `go 1.26` in the same PR.
