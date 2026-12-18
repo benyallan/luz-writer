@@ -54,7 +54,11 @@ func TestSafeJoin_AcceptsNestedPaths(t *testing.T) {
 		{"dot segments cleaned", "./nodes/./sub/x", "nodes/sub/x"},
 		{"double separators cleaned", "nodes//sub///x", "nodes/sub/x"},
 		{"trailing separator", "nodes/", "nodes"},
-		{"dots inside a name", "a..b/..c/d..", "a..b/..c/d.."},
+		{"dots inside a name", "a..b/..c/d..e", "a..b/..c/d..e"},
+		{"device-like names", "assets/console.png", "assets/console.png"},
+		{"device prefix in a longer name", "assets/aux-notes.txt", "assets/aux-notes.txt"},
+		{"COM0 and LPT10 are not devices", "COM0/LPT10.txt", "COM0/LPT10.txt"},
+		{"dollar names", "CONIN/conout$x", "CONIN/conout$x"},
 		{"hidden file", ".luz-workspace.json", ".luz-workspace.json"},
 	}
 	for _, tt := range tests {
@@ -131,6 +135,24 @@ func TestSafeJoin_RejectsLexicalEscapes(t *testing.T) {
 		{"backslash nested escape", `a\..\..\x`},
 		{"mixed separators escape", `a/..\..\x`},
 		{"NUL byte", "a\x00b"},
+		// LW-124: Win32 aliases and backslashes, refused on every OS.
+		{"trailing dot", "assets/x."},
+		{"trailing dot on a directory", "assets./x"},
+		{"trailing space", "assets/x "},
+		{"dotdot with a space", "assets/.. /x"},
+		{"alternate data stream", "assets/a:b"},
+		{"colon at the end", "notes:"},
+		{"device", "assets/CON"},
+		{"device lowercase", "assets/con"},
+		{"device with extension", "assets/nul.txt"},
+		{"device with two extensions", "aux.tar.gz"},
+		{"device with trailing space before the dot", "assets/PRN .png"},
+		{"COM port", "COM1"},
+		{"LPT port with extension", "x/lpt9.log"},
+		{"console input", "CONIN$"},
+		{"console output mixed case", "a/ConOut$.txt"},
+		{"backslash inside", `nodes\x.json`},
+		{"backslash only between names", `a\b`},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
-	"path/filepath"
+	"path"
 	"sync"
 
 	"github.com/benyallan/luz-writer/internal/compiler/ast"
@@ -442,7 +442,7 @@ func checkNodeID(nodeID string) error {
 // symlinks in several steps, so a concurrent Delete of the same node between those steps would
 // make it fail with a bare lstat error; holding the lock rules that out.
 func (s *DocStore) nodePath(nodeID string) (string, error) {
-	path, err := fsutil.SafeJoin(s.root, filepath.Join(nodesDir, nodeID+nodeFileSuffix))
+	path, err := fsutil.SafeJoin(s.root, path.Join(nodesDir, nodeID+nodeFileSuffix))
 	if err != nil {
 		return "", fmt.Errorf("workspace: node %s: %w", nodeID, err)
 	}
