@@ -1,10 +1,12 @@
 <script setup lang="ts">
 // A leaf of the layout tree: tab strip + the active tab's content.
 // - Tabs are dragged between groups with HTML5 drag-and-drop (payload type TAB_DRAG_TYPE);
-//   dropping on a tab inserts before it, dropping on the strip's free space or the body appends.
+//   dropping on a tab inserts before it, dropping on the strip's free space or the body's centre
+//   appends, and dropping near an edge of the body (EDGE_ZONE) moves the tab into a new group on
+//   that side (LW-191); a highlight shows the zone while dragging.
 // - Each tab has a Reka UI context menu: Split right / Split down (move or duplicate), Pin, Close.
 // - The active tab's kind is resolved in tabRegistry; an unknown kind renders a placeholder.
-import { computed } from 'vue'
+import { computed, ref } from 'vue'
 import {
   ContextMenuContent,
   ContextMenuItem,
@@ -13,7 +15,7 @@ import {
   ContextMenuSeparator,
   ContextMenuTrigger,
 } from 'reka-ui'
-import type { SplitDirection, SplitMode } from '../../layout/ops'
+import { dropEdgeAt, type DropEdge, type SplitDirection, type SplitMode } from '../../layout/ops'
 import type { TabGroupNode, WorkspaceTab } from '../../layout/types'
 import { useLayoutStore } from '../../stores/layout'
 import { resolveTabKind } from './tabRegistry'
@@ -83,6 +85,41 @@ function readPayload(event: DragEvent): DragPayload | null {
     // Foreign or malformed payload: ignore the drop.
   }
   return null
+}
+
+/** Edge zone under the pointer while a tab is dragged over the body; null = centre / none. */
+const dropEdge = ref<DropEdge | null>(null)
+
+function edgeFor(event: DragEvent): DropEdge | null {
+  const el = event.currentTarget
+  if (!(el instanceof HTMLElement)) return null
+  return dropEdgeAt(el.getBoundingClientRect(), event.clientX, event.clientY)
+}
+
+function onBodyDragOver(event: DragEvent): void {
+  if (!isTabDrag(event)) return
+  onDragOver(event)
+  dropEdge.value = edgeFor(event)
+}
+
+function onBodyDragLeave(event: DragEvent): void {
+  const el = event.currentTarget
+  if (el instanceof HTMLElement && event.relatedTarget instanceof Node && el.contains(event.relatedTarget)) return
+  dropEdge.value = null
+}
+
+function onBodyDrop(event: DragEvent): void {
+  const edge = edgeFor(event)
+  dropEdge.value = null
+  if (edge === null) {
+    onDrop(event, null)
+    return
+  }
+  const payload = readPayload(event)
+  if (!payload) return
+  event.preventDefault()
+  event.stopPropagation()
+  store.moveToEdge(payload.groupId, props.group.id, payload.tabId, edge)
 }
 
 /** Drop handler; `beforeTabId` null appends at the end of this group. */
@@ -206,9 +243,18 @@ function onDrop(event: DragEvent, beforeTabId: string | null): void {
       class="luz-tabgroup__body"
       role="tabpanel"
       data-testid="luz-tabpanel"
-      @dragover="onDragOver"
-      @drop="onDrop($event, null)"
+      @dragover="onBodyDragOver"
+      @dragleave="onBodyDragLeave"
+      @drop="onBodyDrop"
     >
+      <div
+        v-if="dropEdge"
+        class="luz-tabgroup__dropzone"
+        :class="`luz-tabgroup__dropzone--${dropEdge}`"
+        :data-edge="dropEdge"
+        data-testid="luz-dropzone"
+        aria-hidden="true"
+      />
       <template v-if="activeTab">
         <component
           :is="activeComponent"
@@ -299,6 +345,30 @@ function onDrop(event: DragEvent, beforeTabId: string | null): void {
   flex: 1 1 auto;
   min-height: 0;
   overflow: auto;
+}
+
+.luz-tabgroup__dropzone {
+  position: absolute;
+  z-index: 1;
+  background: var(--luz-accent);
+  opacity: 0.2;
+  pointer-events: none;
+}
+
+.luz-tabgroup__dropzone--left {
+  inset: 0 50% 0 0;
+}
+
+.luz-tabgroup__dropzone--right {
+  inset: 0 0 0 50%;
+}
+
+.luz-tabgroup__dropzone--top {
+  inset: 0 0 50% 0;
+}
+
+.luz-tabgroup__dropzone--bottom {
+  inset: 50% 0 0 0;
 }
 
 .luz-tabgroup__placeholder {

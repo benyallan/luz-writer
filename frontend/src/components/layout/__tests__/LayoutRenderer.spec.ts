@@ -223,6 +223,45 @@ describe('LayoutRenderer', () => {
     expect(findGroup(store.root, 'g3')?.tabs.map((t) => t.id)).toEqual(['d', 'b'])
   })
 
+  // LW-191: dropping near an edge of a group's body splits it on that side.
+  it('drops a tab on a group edge to split it, highlighting the zone while dragging', async () => {
+    const w = await render()
+    const store = useLayoutStore()
+    const body = groupEl(w, 'g2').get('[data-testid="luz-tabpanel"]')
+    // jsdom computes no layout: give the body a box.
+    body.element.getBoundingClientRect = () =>
+      ({ left: 0, top: 0, width: 200, height: 100, right: 200, bottom: 100, x: 0, y: 0, toJSON: () => ({}) }) as DOMRect
+    const dataTransfer = new FakeDataTransfer()
+    await tabEl(w, 'a').trigger('dragstart', { dataTransfer })
+
+    await body.trigger('dragover', { dataTransfer, clientX: 190, clientY: 50 })
+    expect(groupEl(w, 'g2').get('[data-testid="luz-dropzone"]').attributes('data-edge')).toBe('right')
+    await body.trigger('dragover', { dataTransfer, clientX: 100, clientY: 50 })
+    expect(groupEl(w, 'g2').find('[data-testid="luz-dropzone"]').exists()).toBe(false)
+    await body.trigger('dragover', { dataTransfer, clientX: 190, clientY: 50 })
+
+    await body.trigger('drop', { dataTransfer, clientX: 190, clientY: 50 })
+    expect(findGroup(store.root, 'g1')?.tabs.map((t) => t.id)).toEqual(['b'])
+    expect(findGroup(store.root, 'g2')?.tabs.map((t) => t.id)).toEqual(['c'])
+    const created = findGroup(store.root, store.focusedGroupId)
+    expect(created?.id).not.toBe('g2')
+    expect(created?.tabs.map((t) => t.id)).toEqual(['a'])
+    await nextTick()
+    expect(w.find('[data-testid="luz-dropzone"]').exists()).toBe(false)
+  })
+
+  it('drops on the centre of a group body to append, as before', async () => {
+    const w = await render()
+    const store = useLayoutStore()
+    const body = groupEl(w, 'g2').get('[data-testid="luz-tabpanel"]')
+    body.element.getBoundingClientRect = () =>
+      ({ left: 0, top: 0, width: 200, height: 100, right: 200, bottom: 100, x: 0, y: 0, toJSON: () => ({}) }) as DOMRect
+    const dataTransfer = new FakeDataTransfer()
+    await tabEl(w, 'a').trigger('dragstart', { dataTransfer })
+    await body.trigger('drop', { dataTransfer, clientX: 100, clientY: 50 })
+    expect(findGroup(store.root, 'g2')?.tabs.map((t) => t.id)).toEqual(['c', 'a'])
+  })
+
   it('ignores drops without a tab payload', async () => {
     const w = await render()
     const before = useLayoutStore().root

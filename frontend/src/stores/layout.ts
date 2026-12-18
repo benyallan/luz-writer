@@ -5,18 +5,22 @@
 import { defineStore } from 'pinia'
 import { ref, shallowRef } from 'vue'
 import {
+  activateTab,
   allGroups,
   closeTab,
   findGroup,
   moveTab,
+  moveTabToEdge,
   nextGroupId,
   openTab,
   resize as resizeSplit,
+  setTabPinned,
   splitGroup,
+  type DropEdge,
   type SplitDirection,
   type SplitMode,
 } from '../layout/ops'
-import type { LayoutNode, TabGroupNode, WorkspaceTab } from '../layout/types'
+import type { LayoutNode, WorkspaceTab } from '../layout/types'
 
 export const DEFAULT_GROUP_ID = 'tabGroup-1'
 
@@ -72,6 +76,14 @@ export const useLayoutStore = defineStore('layout', () => {
     if (findGroup(root.value, toGroup)) focusedGroupId.value = toGroup
   }
 
+  /** Moves a tab into a new group on `edge` of `toGroup` (drag to an edge); the new group gets focus. */
+  function moveToEdge(fromGroup: string, toGroup: string, tabId: string, edge: DropEdge): void {
+    const before = new Set(allGroups(root.value).map((g) => g.id))
+    commit(moveTabToEdge(root.value, fromGroup, toGroup, tabId, edge))
+    const created = allGroups(root.value).find((g) => !before.has(g.id))
+    if (created) focusedGroupId.value = created.id
+  }
+
   function resize(splitId: string, sizes: [number, number]): void {
     commit(resizeSplit(root.value, splitId, sizes))
   }
@@ -81,16 +93,14 @@ export const useLayoutStore = defineStore('layout', () => {
     const group = findGroup(root.value, groupId)
     if (!group || !group.tabs.some((t) => t.id === tabId)) return
     focusedGroupId.value = groupId
-    if (group.activeTabId === tabId) return
-    commit(replaceGroup(root.value, { ...group, activeTabId: tabId }))
+    commit(activateTab(root.value, groupId, tabId))
   }
 
   /** Toggles the pinned flag of a tab. */
   function togglePin(groupId: string, tabId: string): void {
-    const group = findGroup(root.value, groupId)
-    if (!group || !group.tabs.some((t) => t.id === tabId)) return
-    const tabs = group.tabs.map((t) => (t.id === tabId ? { ...t, pinned: !t.pinned } : t))
-    commit(replaceGroup(root.value, { ...group, tabs }))
+    const tab = findGroup(root.value, groupId)?.tabs.find((t) => t.id === tabId)
+    if (!tab) return
+    commit(setTabPinned(root.value, groupId, tabId, !tab.pinned))
   }
 
   function focus(groupId: string): void {
@@ -119,6 +129,7 @@ export const useLayoutStore = defineStore('layout', () => {
     open,
     close,
     move,
+    moveToEdge,
     resize,
     activate,
     togglePin,
@@ -128,12 +139,3 @@ export const useLayoutStore = defineStore('layout', () => {
   }
 })
 
-/** Replaces the group with the same id, keeping every other subtree by reference. */
-function replaceGroup(node: LayoutNode, group: TabGroupNode): LayoutNode {
-  if (node.type === 'tabGroup') return node.id === group.id ? group : node
-  const first = replaceGroup(node.first, group)
-  if (first !== node.first) return { ...node, first }
-  const second = replaceGroup(node.second, group)
-  if (second !== node.second) return { ...node, second }
-  return node
-}
