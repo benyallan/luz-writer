@@ -119,6 +119,44 @@ describe('PreambleForm', () => {
     expect(w.find('[data-testid="luz-preamble-dropped"]').exists()).toBe(false)
   })
 
+  it('a solve of the old engine finishing after an engine switch is ignored (LW-206)', async () => {
+    await mountForm()
+    vi.useFakeTimers()
+    t.hold = true
+    await opt('core.babel').setValue('english')
+    vi.advanceTimersByTime(SOLVE_DELAY_MS)
+    await flushPromises()
+    expect(t.held).toHaveLength(1) // lualatex solve in flight
+    await w.get('[data-testid="luz-preamble-engine"]').setValue('pdflatex')
+    await flushPromises()
+    expect(t.held).toHaveLength(2) // the switch's pdflatex solve
+    t.held[1]!()
+    await flushPromises()
+    expect(opt('core.main_font').attributes('disabled')).toBeDefined()
+    t.held[0]!() // the old lualatex answer arrives last
+    await flushPromises()
+    expect(model.value.engineId).toBe('pdflatex')
+    expect(opt('core.main_font').attributes('disabled')).toBeDefined()
+  })
+
+  it('a dimension that Go would reject is flagged and not sent (LW-206)', async () => {
+    t.extraCatalog = [{ id: 'x.indent', namespace: 'x', category: 'typography', label: 'Indent', control: 'dimension', defaultValue: '', weight: 270, emitByEngine: {} }]
+    await mountForm()
+    await opt('x.indent').setValue('12 points')
+    expect(w.get('[data-testid="luz-opt-invalid-x.indent"]').text()).toContain('Not a TeX dimension')
+    expect((opt('x.indent').element as HTMLInputElement).value).toBe('12 points')
+    expect(opt('x.indent').attributes('aria-invalid')).toBe('true')
+    expect(model.value.preambleValues).toEqual({})
+
+    await opt('x.indent').setValue(' 1.5em ')
+    expect(w.find('[data-testid="luz-opt-invalid-x.indent"]').exists()).toBe(false)
+    expect(model.value.preambleValues).toEqual({ 'x.indent': '1.5em' })
+    for (const ok of ['12pt', '-2.5cm', '.5in', '3sp']) {
+      await opt('x.indent').setValue(ok)
+      expect(model.value.preambleValues['x.indent']).toBe(ok)
+    }
+  })
+
   it('custom preamble file is exclusive with the generated options (G-08)', async () => {
     await mountForm({ preambleValues: { 'core.babel': 'english' } })
     await w.get('[data-testid="luz-preamble-source-custom"]').setValue(true)

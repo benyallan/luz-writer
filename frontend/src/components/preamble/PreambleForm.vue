@@ -12,6 +12,7 @@ import type { solver } from '../../bridge'
 import {
   categoryLabel,
   engineUnavailableReason,
+  isTexDimension,
   switchEngine,
   usePreambleSolver,
   usePreambleStore,
@@ -73,11 +74,14 @@ function resetValue(id: string): void {
   const next = { ...values.value }
   delete next[id]
   update({ preambleValues: next })
+  clearBad(id)
 }
 
 async function onEngineChange(next: string): Promise<void> {
   if (next === engineId.value) return
   switching.value = true
+  // A solve of the old engine still running must not land after the switch (LW-206).
+  session.cancel()
   try {
     const res = await switchEngine({ ...props.modelValue, engineId: engineId.value }, next, store.optionById)
     session.cancel()
@@ -115,6 +119,34 @@ function disabledReason(id: string): string | null {
 function autoBy(id: string): string | null {
   const by = states.value.get(id)?.autoActivatedBy
   return by ? (store.optionById.get(by)?.label ?? by) : null
+}
+
+/** Dimension text the user typed that Go would reject, by option id (not sent until fixed). */
+const badDimension = ref<Record<string, string>>({})
+
+function clearBad(id: string): void {
+  if (!(id in badDimension.value)) return
+  const next = { ...badDimension.value }
+  delete next[id]
+  badDimension.value = next
+}
+
+function onText(o: solver.PreambleOption, raw: string): void {
+  if (o.control === 'dimension') {
+    const v = raw.trim()
+    clearBad(o.id)
+    if (v === '') {
+      resetValue(o.id)
+      return
+    }
+    if (!isTexDimension(v)) {
+      badDimension.value = { ...badDimension.value, [o.id]: raw }
+      return
+    }
+    setValue(o.id, v)
+    return
+  }
+  setValue(o.id, raw)
 }
 
 function onNumber(o: solver.PreambleOption, raw: string): void {
@@ -302,11 +334,12 @@ const asString = (v: unknown) => (v === null || v === undefined ? '' : String(v)
               v-else
               :id="`luz-opt-${o.id}`"
               type="text"
-              :value="asString(shown(o))"
+              :value="badDimension[o.id] ?? asString(shown(o))"
+              :aria-invalid="badDimension[o.id] !== undefined"
               :placeholder="o.control === 'font-picker' ? 'Font name, e.g. TeX Gyre Pagella' : o.control === 'dimension' ? 'e.g. 12pt' : ''"
               :disabled="!!disabledReason(o.id)"
               :data-testid="`luz-opt-${o.id}`"
-              @change="setValue(o.id, ($event.target as HTMLInputElement).value)"
+              @change="onText(o, ($event.target as HTMLInputElement).value)"
             >
           </template>
           <button
@@ -324,7 +357,15 @@ const asString = (v: unknown) => (v === null || v === undefined ? '' : String(v)
             class="luz-preamble__badge"
           >needed by {{ autoBy(o.id) }}</span>
           <p
-            v-if="disabledReason(o.id)"
+            v-if="badDimension[o.id] !== undefined"
+            class="luz-preamble__note luz-preamble__invalid"
+            role="alert"
+            :data-testid="`luz-opt-invalid-${o.id}`"
+          >
+            Not a TeX dimension: use a number and a unit, e.g. 12pt, 2.5cm or 1.2em.
+          </p>
+          <p
+            v-else-if="disabledReason(o.id)"
             class="luz-preamble__note"
             :data-testid="`luz-opt-disabled-${o.id}`"
           >
@@ -407,6 +448,10 @@ const asString = (v: unknown) => (v === null || v === undefined ? '' : String(v)
 
 .luz-preamble__option.is-disabled {
   opacity: 0.6;
+}
+
+.luz-preamble__invalid {
+  color: var(--luz-danger) !important;
 }
 
 .luz-preamble__note {

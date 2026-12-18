@@ -216,3 +216,31 @@ describe('project switch (LW-213)', () => {
     expect(s.dirty).toBe(false)
   })
 })
+
+describe('new profiles start from the project engineConfig (LW-206)', () => {
+  it('copies the default engine, preamble options and custom preamble file', () => {
+    const m = manifest([])
+    ;(m as unknown as { engineConfig: unknown }).engineConfig = {
+      defaultEngine: 'pdflatex',
+      preambleOptions: { 'core.babel': 'english', 'core.microtype': null },
+      customPreambleFile: 'preambles/book.tex',
+    }
+    const s = setup(m)
+    const p = s.create()
+    expect(p.engineId).toBe('pdflatex')
+    expect(p.preambleValues).toEqual({ 'core.babel': 'english', 'core.microtype': null })
+    expect(p.preambleSource).toBe('custom_file')
+    expect(p.customPreamblePath).toBe('preambles/book.tex')
+    // A copy: editing the profile never touches the manifest.
+    p.preambleValues!['core.babel'] = 'brazilian'
+    expect((m as unknown as { engineConfig: { preambleOptions: Record<string, unknown> } }).engineConfig.preambleOptions['core.babel']).toBe('english')
+  })
+
+  it('without an engineConfig keeps the built-in defaults', () => {
+    const p = setup(manifest([])).create()
+    expect(p.engineId).toBe('lualatex')
+    expect(p.preambleSource).toBe('solver')
+    expect(p.preambleValues).toBeUndefined()
+    expect(p.customPreamblePath).toBeUndefined()
+  })
+})

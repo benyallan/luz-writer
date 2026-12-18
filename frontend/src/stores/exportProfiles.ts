@@ -184,8 +184,10 @@ export const useExportProfilesStore = defineStore('exportProfiles', () => {
     return new Set(draft.value.filter((p) => p !== except).map((p) => p.slug))
   }
 
+  /** A new PDF profile; its engine and preamble come from the project's engineConfig (LW-206). */
   function create(name = 'New PDF'): ExportProfile {
     const comp = compositions.value[0]
+    const engine = workspace.manifest?.engineConfig
     const p: ExportProfile = {
       id: newUlid(),
       name,
@@ -194,10 +196,16 @@ export const useExportProfilesStore = defineStore('exportProfiles', () => {
       compositionId: comp?.id ?? '',
       targetFormat: 'pdf',
       outputPattern: defaultOutputPattern('pdf', comp?.mode === 'split_per_node'),
-      engineId: DEFAULT_ENGINE_ID,
+      engineId: engine?.defaultEngine || DEFAULT_ENGINE_ID,
       preambleSource: 'solver',
       pageGeometry: { ...DEFAULT_GEOMETRY },
     }
+    if (engine?.customPreambleFile) {
+      p.preambleSource = 'custom_file'
+      p.customPreamblePath = engine.customPreambleFile
+    }
+    const options = engine?.preambleOptions ?? {}
+    if (Object.keys(options).length > 0) p.preambleValues = JSON.parse(JSON.stringify(options)) as Record<string, unknown>
     draft.value.push(p)
     dirty.value = true
     return p

@@ -8,6 +8,14 @@ import { defineStore } from 'pinia'
 import { computed, getCurrentScope, onScopeDispose, ref, shallowRef } from 'vue'
 import { TypographyBridge, toBridgeError, type BridgeError, type engines, type solver } from '../bridge'
 
+/** Mirror of Go's solver texDimension (internal/compiler/solver/render.go). */
+const TEX_DIMENSION = /^-?(\d+(\.\d*)?|\.\d+)(pt|mm|cm|in|bp|pc|dd|cc|sp|em|ex)$/
+
+/** Whether `s` is a TeX dimension Go accepts for a `dimension` control (e.g. 12pt, 2.5cm). */
+export function isTexDimension(s: string): boolean {
+  return TEX_DIMENSION.test(s)
+}
+
 /** Debounce between the last value change and SolvePreamble. */
 export const SOLVE_DELAY_MS = 250
 
@@ -114,7 +122,8 @@ export function engineUnavailableReason(e: engines.EngineStatus): string | null 
 /**
  * One form's solver session: request() solves after SOLVE_DELAY_MS of quiet (one call per
  * burst); now() solves at once. Only the latest request's answer is kept, so a slow reply never
- * overwrites a newer one. The timer is cleared when the calling scope is disposed.
+ * overwrites a newer one. cancel() drops the pending timer and any solve in flight (its answer
+ * is ignored), e.g. when the engine switches. The timer is cleared when the scope is disposed.
  */
 export function usePreambleSolver() {
   const result = shallowRef<solver.SolveResult | null>(null)
@@ -123,15 +132,21 @@ export function usePreambleSolver() {
   let timer: ReturnType<typeof setTimeout> | null = null
   let seq = 0
 
-  function cancel(): void {
+  function clearTimer(): void {
     if (timer) {
       clearTimeout(timer)
       timer = null
     }
   }
 
+  function cancel(): void {
+    clearTimer()
+    seq += 1
+    solving.value = false
+  }
+
   async function now(engineId: string, values: Record<string, unknown>): Promise<solver.SolveResult | null> {
-    cancel()
+    clearTimer()
     const mine = ++seq
     solving.value = true
     try {
@@ -150,7 +165,7 @@ export function usePreambleSolver() {
   }
 
   function request(engineId: string, values: Record<string, unknown>): void {
-    cancel()
+    clearTimer()
     const snapshot = { ...values }
     timer = setTimeout(() => {
       timer = null
@@ -158,7 +173,7 @@ export function usePreambleSolver() {
     }, SOLVE_DELAY_MS)
   }
 
-  if (getCurrentScope()) onScopeDispose(cancel)
+  if (getCurrentScope()) onScopeDispose(clearTimer)
 
   return { result, error, solving, request, now, cancel }
 }
