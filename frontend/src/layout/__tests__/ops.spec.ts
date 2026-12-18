@@ -1,13 +1,17 @@
 import { describe, expect, it } from 'vitest'
 import {
+  activateTab,
   allGroups,
   closeTab,
   defaultLayoutIdGenerator,
+  dropEdgeAt,
   findGroup,
   moveTab,
+  moveTabToEdge,
   nextGroupId,
   openTab,
   resize,
+  setTabPinned,
   splitGroup,
   type LayoutIdGenerator,
 } from '../ops'
@@ -515,5 +519,125 @@ describe('defaultLayoutIdGenerator', () => {
     expect(defaultLayoutIdGenerator('tab', new Set())).toBe('tab-1')
     expect(defaultLayoutIdGenerator('split', new Set(['split-1', 'split-2', 'split-4']))).toBe('split-3')
     expect(defaultLayoutIdGenerator('tabGroup', new Set(['tab-1']))).toBe('tabGroup-1')
+  })
+})
+
+// LW-191: tree edits the store used to do by hand.
+describe('activateTab', () => {
+  it('activates a tab, keeping other subtrees by reference', () => {
+    const root = threeGroups()
+    const next = activateTab(root, 'g1', 'b')
+    expect(asGroup(findGroup(next, 'g1')).activeTabId).toBe('b')
+    expect(asSplit(next).second).toBe(asSplit(root).second)
+  })
+
+  it('returns root when already active or ids are unknown', () => {
+    const root = threeGroups()
+    expect(activateTab(root, 'g1', 'a')).toBe(root)
+    expect(activateTab(root, 'g1', 'zz')).toBe(root)
+    expect(activateTab(root, 'nope', 'a')).toBe(root)
+  })
+})
+
+describe('setTabPinned', () => {
+  it('sets the flag on one tab only', () => {
+    const root = threeGroups()
+    const next = setTabPinned(root, 'g3', 'd', true)
+    expect(asGroup(findGroup(next, 'g3')).tabs.map((t) => t.pinned)).toEqual([true, false])
+    expect(asSplit(next).first).toBe(asSplit(root).first)
+    expect(setTabPinned(next, 'g3', 'd', false)).not.toBe(next)
+  })
+
+  it('returns root when unchanged or ids are unknown', () => {
+    const root = threeGroups()
+    expect(setTabPinned(root, 'g3', 'd', false)).toBe(root)
+    expect(setTabPinned(root, 'g3', 'zz', true)).toBe(root)
+    expect(setTabPinned(root, 'nope', 'd', true)).toBe(root)
+  })
+})
+
+describe('dropEdgeAt', () => {
+  const rect = { left: 100, top: 50, width: 400, height: 200 }
+
+  it.each([
+    [110, 150, 'left'],
+    [490, 150, 'right'],
+    [300, 60, 'top'],
+    [300, 240, 'bottom'],
+    [300, 150, null],
+    [199, 150, 'left'],
+    [200, 150, null],
+  ] as const)('(%d, %d) -> %s', (x, y, want) => {
+    expect(dropEdgeAt(rect, x, y)).toBe(want)
+  })
+
+  it('picks the nearest edge in a corner', () => {
+    // 5% from the left, 10% from the top.
+    expect(dropEdgeAt(rect, 120, 70)).toBe('left')
+    // 10% from the left, 2.5% from the top.
+    expect(dropEdgeAt(rect, 140, 55)).toBe('top')
+  })
+
+  it('is null for an empty rect or a point outside', () => {
+    expect(dropEdgeAt({ left: 0, top: 0, width: 0, height: 0 }, 0, 0)).toBeNull()
+    expect(dropEdgeAt(rect, 50, 150)).toBeNull()
+  })
+})
+
+describe('moveTabToEdge', () => {
+  it.each([
+    ['left', 'horizontal', true],
+    ['right', 'horizontal', false],
+    ['top', 'vertical', true],
+    ['bottom', 'vertical', false],
+  ] as const)('across groups, %s makes a %s split', (edge, direction, newFirst) => {
+    const root = threeGroups()
+    const next = moveTabToEdge(root, 'g1', 'g3', 'b', edge)
+    expect(asGroup(findGroup(next, 'g1')).tabs.map((t) => t.id)).toEqual(['a'])
+    const s2 = asSplit(asSplit(asSplit(next).second))
+    const inner = asSplit(s2.second)
+    expect(inner.direction).toBe(direction)
+    expect(inner.sizes).toEqual([50, 50])
+    const created = asGroup(newFirst ? inner.first : inner.second)
+    const target = asGroup(newFirst ? inner.second : inner.first)
+    expect(created.tabs.map((t) => t.id)).toEqual(['b'])
+    expect(created.activeTabId).toBe('b')
+    expect(target.id).toBe('g3')
+    expect(target.tabs.map((t) => t.id)).toEqual(['d', 'e'])
+  })
+
+  it('collapses the source group when its last tab leaves', () => {
+    const root = threeGroups()
+    const next = moveTabToEdge(root, 'g2', 'g1', 'c', 'right')
+    expect(findGroup(next, 'g2')).toBeNull()
+    const ids = allGroups(next).map((g) => g.id)
+    expect(ids).toHaveLength(3)
+    expect(ids).toContain('g3')
+    const left = asSplit(asSplit(next).first)
+    expect(asGroup(left.first).id).toBe('g1')
+    expect(asGroup(left.second).tabs.map((t) => t.id)).toEqual(['c'])
+  })
+
+  it('splits within one group when it has more than one tab', () => {
+    const root = singleGroup()
+    const next = asSplit(moveTabToEdge(root, 'g1', 'g1', 'a', 'top'))
+    expect(next.direction).toBe('vertical')
+    expect(asGroup(next.first).tabs.map((t) => t.id)).toEqual(['a'])
+    expect(asGroup(next.second).tabs.map((t) => t.id)).toEqual(['b', 'c'])
+  })
+
+  it('returns root for a group\'s only tab on its own edge, or unknown ids', () => {
+    const root = threeGroups()
+    expect(moveTabToEdge(root, 'g2', 'g2', 'c', 'left')).toBe(root)
+    expect(moveTabToEdge(root, 'g1', 'nope', 'a', 'left')).toBe(root)
+    expect(moveTabToEdge(root, 'nope', 'g1', 'a', 'left')).toBe(root)
+    expect(moveTabToEdge(root, 'g1', 'g3', 'zz', 'left')).toBe(root)
+  })
+
+  it('mints ids not already in the tree', () => {
+    const root = threeGroups()
+    const next = moveTabToEdge(root, 'g1', 'g3', 'b', 'right')
+    const ids = allGroups(next).map((g) => g.id)
+    expect(new Set(ids).size).toBe(ids.length)
   })
 })

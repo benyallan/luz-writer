@@ -193,6 +193,105 @@ export function moveTab(
   return updateNode(withTarget, fromGroup, () => (nextSource.tabs.length === 0 ? null : nextSource))
 }
 
+/** Makes `tabId` the active tab of `groupId`. Returns `root` when it already is, or ids are unknown. */
+export function activateTab(root: LayoutNode, groupId: string, tabId: string): LayoutNode {
+  const group = findGroup(root, groupId)
+  if (!group || group.activeTabId === tabId || !group.tabs.some((t) => t.id === tabId)) return root
+  return updateNode(root, groupId, () => ({ ...group, activeTabId: tabId }))
+}
+
+/** Sets the pinned flag of a tab. Returns `root` when it is already `pinned`, or ids are unknown. */
+export function setTabPinned(root: LayoutNode, groupId: string, tabId: string, pinned: boolean): LayoutNode {
+  const group = findGroup(root, groupId)
+  const tab = group?.tabs.find((t) => t.id === tabId)
+  if (!group || !tab || tab.pinned === pinned) return root
+  const tabs = group.tabs.map((t) => (t.id === tabId ? { ...t, pinned } : t))
+  return updateNode(root, groupId, () => ({ ...group, tabs }))
+}
+
+/** Edge of a tab group a tab can be dropped on. */
+export type DropEdge = 'left' | 'right' | 'top' | 'bottom'
+
+/** Share of a group's width/height, from each edge, that counts as that edge's drop zone. */
+export const EDGE_ZONE = 0.25
+
+/**
+ * Edge drop zone under the point (x, y) in `rect`: the nearest edge when the point lies within
+ * EDGE_ZONE of it (relative to the group's size), else null (the centre: append to the group).
+ * An empty rect (no layout, e.g. jsdom) or a point outside it yields null.
+ */
+export function dropEdgeAt(
+  rect: { left: number; top: number; width: number; height: number },
+  x: number,
+  y: number,
+): DropEdge | null {
+  if (rect.width <= 0 || rect.height <= 0) return null
+  const fx = (x - rect.left) / rect.width
+  const fy = (y - rect.top) / rect.height
+  if (fx < 0 || fx > 1 || fy < 0 || fy > 1) return null
+  const candidates: Array<[DropEdge, number]> = [
+    ['left', fx],
+    ['right', 1 - fx],
+    ['top', fy],
+    ['bottom', 1 - fy],
+  ]
+  let best: [DropEdge, number] | null = null
+  for (const c of candidates) {
+    if (c[1] < EDGE_ZONE && (best === null || c[1] < best[1])) best = c
+  }
+  return best?.[0] ?? null
+}
+
+/**
+ * Moves `tabId` from `fromGroup` into a new group beside `toGroup`, on `edge`: left/right split
+ * side-by-side, top/bottom stack; the new group is `first` for left/top and `second` for
+ * right/bottom, sized 50/50. A source group left empty collapses its split.
+ * Returns `root` when ids are unknown, or when the tab is the only tab of `toGroup` itself
+ * (splitting a group with its own last tab would leave it empty).
+ */
+export function moveTabToEdge(
+  root: LayoutNode,
+  fromGroup: string,
+  toGroup: string,
+  tabId: string,
+  edge: DropEdge,
+  newId: LayoutIdGenerator = defaultLayoutIdGenerator,
+): LayoutNode {
+  const source = findGroup(root, fromGroup)
+  if (!source || !findGroup(root, toGroup)) return root
+  const fromIndex = source.tabs.findIndex((t) => t.id === tabId)
+  const tab = source.tabs[fromIndex]
+  if (!tab) return root
+  if (fromGroup === toGroup && source.tabs.length === 1) return root
+
+  const mint = idMinter(root, newId)
+  const splitId = mint('split')
+  const created: TabGroupNode = {
+    type: 'tabGroup',
+    id: mint('tabGroup'),
+    tabs: [tab],
+    activeTabId: tab.id,
+    syncGroupId: null,
+  }
+  const nextSource = removeTabAt(source, fromIndex)
+  // Across groups the target survives, so the source group is never the root here.
+  const withoutTab = updateNode(root, fromGroup, () =>
+    nextSource.tabs.length === 0 && fromGroup !== toGroup ? null : nextSource,
+  )
+  const target = findGroup(withoutTab, toGroup)
+  if (!target) return root
+  const before = edge === 'left' || edge === 'top'
+  const split: SplitPaneNode = {
+    type: 'split',
+    id: splitId,
+    direction: edge === 'left' || edge === 'right' ? 'horizontal' : 'vertical',
+    sizes: [50, 50],
+    first: before ? created : target,
+    second: before ? target : created,
+  }
+  return updateNode(withoutTab, toGroup, () => split)
+}
+
 /**
  * Sets a split's sizes. Values are normalised to percentages of their sum, rounded to 0.01,
  * clamped to 10..90 for the first pane, and the second pane takes the remainder (sum is exactly 100).
