@@ -67,6 +67,8 @@ interface Internal {
   loadSeq: number
   /** A load of a ready entry (remote reload) is running: autosave waits for it. */
   reloading: boolean
+  /** The running load, so release() can wait for a reload to decide (LW-217). */
+  loading: Promise<void> | null
 }
 
 interface DocumentUpdatedPayload {
@@ -105,7 +107,7 @@ export const useDocumentsStore = defineStore('documents', () => {
   function internal(nodeId: string): Internal {
     let i = internals.get(nodeId)
     if (!i) {
-      i = { refs: 0, timer: null, edits: 0, inflight: null, loadSeq: 0, reloading: false }
+      i = { refs: 0, timer: null, edits: 0, inflight: null, loadSeq: 0, reloading: false, loading: null }
       internals.set(nodeId, i)
     }
     return i
@@ -125,7 +127,19 @@ export const useDocumentsStore = defineStore('documents', () => {
     useWorkspaceStore().lastError = err
   }
 
-  async function load(nodeId: string): Promise<void> {
+  function load(nodeId: string): Promise<void> {
+    const run = loadNow(nodeId)
+    const i = internals.get(nodeId)
+    if (i) {
+      i.loading = run
+      void run.finally(() => {
+        if (i.loading === run) i.loading = null
+      })
+    }
+    return run
+  }
+
+  async function loadNow(nodeId: string): Promise<void> {
     const entry = entries.get(nodeId)
     if (!entry) return
     const i = internal(nodeId)
@@ -191,6 +205,12 @@ export const useDocumentsStore = defineStore('documents', () => {
     if (!i || i.refs === 0) return
     i.refs -= 1
     if (i.refs > 0) return
+    // A remote reload decides first: it replaces the document or raises a conflict. Saving the
+    // held-back edits before that would write over the remote version (LW-217).
+    while (i.reloading && i.loading) {
+      await i.loading
+      if (i.refs > 0) return
+    }
     const entry = entries.get(nodeId)
     if (entry && !entry.conflict) await flush(nodeId)
     else await i.inflight
