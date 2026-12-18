@@ -97,6 +97,17 @@ const fullDoc = `[
  {"type":"bookImage","attrs":{"assetPath":"assets/plain.jpg","caption":null,"widthPercent":null,"anchorId":null}},
  {"type":"bulletList","content":[{"type":"listItem","content":[{"type":"paragraph","content":[{"type":"text","text":"dot"}]}]}]},
  {"type":"orderedList","attrs":{"start":3},"content":[{"type":"listItem","content":[{"type":"paragraph","content":[{"type":"text","text":"three"}]}]}]},
+ {"type":"heading","attrs":{"role":"epigraph","level":3},"content":[{"type":"text","text":"Epigraph heading"}]},
+ {"type":"heading","attrs":{"role":"org.example.title","level":2},"content":[{"type":"text","text":"Plugin heading"}]},
+ {"type":"paragraph","attrs":{"role":"verse","anchorId":"fn-1"},"content":[
+   {"type":"text","text":"line one","marks":[{"type":"semanticSpan","attrs":{"anchorId":"v1","role":null}}]},
+   {"type":"hardBreak","marks":[{"type":"semanticSpan","attrs":{"anchorId":"v1"}}]},
+   {"type":"text","text":"line two","marks":[{"type":"semanticSpan","attrs":{"anchorId":"v1"}}]},
+   {"type":"footnote","attrs":{"id":"01HZX4K9B6Q8V7N2M3P5R7T9F3","pluginData":{}},"content":[{"type":"text","text":"Verse note"}]},
+   {"type":"text","text":" both","marks":[{"type":"externalLink","attrs":{"url":"https://example.com","title":null}},{"type":"crossRef","attrs":{"targetNodeId":"` + otherNode + `","targetAnchorId":"intro","displayMode":"selection"}}]}
+ ]},
+ {"type":"orderedList","attrs":{"start":1},"content":[{"type":"listItem","content":[{"type":"paragraph","content":[{"type":"text","text":"one"}]}]}]},
+ {"type":"table","content":[{"type":"tableRow","content":[{"type":"tableHeader","content":[{"type":"paragraph","content":[{"type":"text","text":"Only header"}]}]}]}]},
  {"type":"table","content":[
    {"type":"tableRow","content":[{"type":"tableHeader","content":[{"type":"paragraph","content":[{"type":"text","text":"H1"}]}]},{"type":"tableHeader","content":[{"type":"paragraph","content":[{"type":"text","text":"H2"}]}]}]},
    {"type":"tableRow","content":[{"type":"tableCell","attrs":{"colspan":2,"rowspan":1},"content":[{"type":"paragraph","content":[{"type":"text","text":"wide"}]}]}]}
@@ -125,6 +136,33 @@ func TestRenderSection_Golden(t *testing.T) {
 		t.Fatalf("output differs from golden:\n%s", got)
 	}
 	assertWellFormed(t, got)
+	assertUniqueIDs(t, got)
+}
+
+// assertUniqueIDs fails when two elements of data share an id (LW-237).
+func assertUniqueIDs(t *testing.T, data []byte) {
+	t.Helper()
+	seen := map[string]bool{}
+	dec := xml.NewDecoder(bytes.NewReader(data))
+	for {
+		tok, err := dec.Token()
+		if err == io.EOF {
+			return
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		if el, ok := tok.(xml.StartElement); ok {
+			for _, a := range el.Attr {
+				if a.Name.Local == "id" {
+					if seen[a.Value] {
+						t.Fatalf("duplicate id %q:\n%s", a.Value, data)
+					}
+					seen[a.Value] = true
+				}
+			}
+		}
+	}
 }
 
 func assertWellFormed(t *testing.T, data []byte) {
@@ -212,7 +250,7 @@ func TestRenderSection_FootnoteNumbersRestartPerSection(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if !bytes.Contains(got, []byte(`id="fn-1"`)) || bytes.Contains(got, []byte(`fn-2`)) {
+		if !bytes.Contains(got, []byte(`id="_fn-1"`)) || bytes.Contains(got, []byte(`_fn-2`)) {
 			t.Fatalf("footnote numbering:\n%s", got)
 		}
 		if bytes.Contains(got, []byte("<link")) || bytes.Contains(got, []byte("lang=")) {

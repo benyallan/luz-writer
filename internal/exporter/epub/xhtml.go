@@ -72,23 +72,26 @@ type XHTMLContext struct {
 //   - anchorId becomes id; textColor becomes style color; textAlign left, center, right or
 //     justify becomes style text-align.
 //   - Marks nest inner→outer in the texgen order: code, sup/sub, em, strong, u, s,
-//     semanticSpan span, crossRef/externalLink a. A semanticSpan anchorId is written once on
-//     a run of adjacent nodes sharing it.
+//     semanticSpan span, crossRef/externalLink a. A semanticSpan anchorId is written as an id
+//     once per section. A run with both crossRef and externalLink keeps only the crossRef link
+//     (HTML forbids nested links).
 //   - crossRef links to "<file>#<anchor>" ("#<anchor>" inside the same node). displayMode
 //     target-title shows the resolved anchor text; page-number and section-number have no
 //     EPUB equivalent and keep the selected text. A target node with no section file
 //     renders the text unlinked.
 //   - externalLink keeps only http, https and mailto URLs; any other scheme renders the text
 //     unlinked (PF-LNK-007 reports it before the build).
-//   - footnote becomes a noteref link fn-N in a <sup>, with its body in an
-//     <aside epub:type="footnote" id="fn-N"> after the content; N counts from 1 per section.
+//   - footnote becomes a noteref link _fnref-N in a <sup>, with its body in an
+//     <aside epub:type="footnote" id="_fn-N"> after the content; N counts from 1 per section.
+//     The leading "_" keeps these ids apart from author anchors, which start with a letter or
+//     digit.
 //   - bookImage becomes figure/img/figcaption; sceneBreak an <hr class="scene-break …"/>;
 //     lists ul/ol (with start); tables table/thead/tbody, the leading all-header rows being
 //     the thead; hardBreak <br/>. annotationAnchor and annotations are not emitted.
 //
 // All text and attribute values are XML-escaped. On error no output is returned.
 func RenderSection(doc ast.Document, title string, ctx XHTMLContext) ([]byte, error) {
-	r := &renderer{ctx: ctx, nodeID: doc.NodeID}
+	r := &renderer{ctx: ctx, nodeID: doc.NodeID, spanIDs: map[string]bool{}}
 	if r.ctx.AssetBase == "" {
 		r.ctx.AssetBase = "../"
 	}
@@ -117,9 +120,10 @@ func RenderSection(doc ast.Document, title string, ctx XHTMLContext) ([]byte, er
 }
 
 type renderer struct {
-	ctx    XHTMLContext
-	nodeID string
-	notes  []string // rendered <aside> elements, in reference order
+	ctx     XHTMLContext
+	nodeID  string
+	notes   []string        // rendered <aside> elements, in reference order
+	spanIDs map[string]bool // semanticSpan anchorIds already written as an id
 }
 
 var hexColor = regexp.MustCompile(`^#[0-9A-Fa-f]{6}$`)
@@ -183,21 +187,22 @@ func (r *renderer) textBlock(b *strings.Builder, n ast.Node, path string) error 
 		}
 		tag = headingTag[a.Role]
 	case a.Role == ast.RoleNone:
-		if n.Type == ast.NodeHeading {
-			lvl := 1
-			if v, ok := n.Attrs["level"]; ok && v != nil {
-				l, isInt := intValue(v)
-				if !isInt || l < 1 || l > 6 {
-					return attrErr(n, path, "level must be 1..6, got %v", v)
-				}
-				lvl = l
-			}
-			tag = "h" + strconv.Itoa(lvl)
-		}
 	case roleClass[a.Role] != "":
 		classes = append(classes, roleClass[a.Role])
 	default:
 		dataRole = a.Role
+	}
+	if n.Type == ast.NodeHeading && headingTag[a.Role] == "" {
+		// A heading that is not a sectioning role keeps its level, whatever its role.
+		lvl := 1
+		if v, ok := n.Attrs["level"]; ok && v != nil {
+			l, isInt := intValue(v)
+			if !isInt || l < 1 || l > 6 {
+				return attrErr(n, path, "level must be 1..6, got %v", v)
+			}
+			lvl = l
+		}
+		tag = "h" + strconv.Itoa(lvl)
 	}
 	if n.Type == ast.NodeSemanticContainer {
 		classes = append([]string{"semantic-container"}, classes...)
@@ -388,22 +393,19 @@ var simpleMarkTag = map[string]string{
 }
 
 func (r *renderer) inline(b *strings.Builder, nodes []ast.Node, path string) error {
-	prevSpanAnchor := ""
 	for i, n := range nodes {
 		npath := join(path, i)
-		spanAnchor := ""
 		switch n.Type {
 		case ast.NodeText:
-			s, anchor, err := r.text(n, npath, prevSpanAnchor)
+			s, err := r.text(n, npath)
 			if err != nil {
 				return err
 			}
 			b.WriteString(s)
-			spanAnchor = anchor
 		case ast.NodeHardBreak:
 			b.WriteString("<br/>")
 		case ast.NodeAnnotationAnchor:
-			spanAnchor = prevSpanAnchor // invisible: does not split a span
+			// Invisible in output (D-31).
 		case ast.NodeFootnote:
 			if err := r.footnote(b, n, npath); err != nil {
 				return err
@@ -411,7 +413,6 @@ func (r *renderer) inline(b *strings.Builder, nodes []ast.Node, path string) err
 		default:
 			return &RenderError{Path: npath, NodeType: n.Type, Detail: "not an inline node", Err: ErrUnsupportedNode}
 		}
-		prevSpanAnchor = spanAnchor
 	}
 	return nil
 }
@@ -424,24 +425,29 @@ func (r *renderer) footnote(b *strings.Builder, n ast.Node, path string) error {
 	if err := r.inline(&body, n.Content, path); err != nil {
 		return err
 	}
-	b.WriteString(`<sup><a epub:type="noteref" id="fnref-` + num + `" href="#fn-` + num + `">` + num + "</a></sup>")
-	r.notes[idx] = `<aside epub:type="footnote" id="fn-` + num + `"><p><a href="#fnref-` + num + `">` + num + "</a> " +
+	b.WriteString(`<sup><a epub:type="noteref" id="_fnref-` + num + `" href="#_fn-` + num + `">` + num + "</a></sup>")
+	r.notes[idx] = `<aside epub:type="footnote" id="_fn-` + num + `"><p><a href="#_fnref-` + num + `">` + num + "</a> " +
 		body.String() + "</p></aside>\n"
 	return nil
 }
 
-// text renders one text node with its marks, returning the semanticSpan anchorId it carries.
-// prevAnchor is the anchorId of the previous sibling's span: the id is written only once.
-func (r *renderer) text(n ast.Node, path, prevAnchor string) (string, string, error) {
+// text renders one text node with its marks. A semanticSpan anchorId becomes an id only the first
+// time it appears in the section: a span cut by a hardBreak, a footnote or other formatting is
+// one anchor (as ast.Validate counts it), so later pieces carry no id.
+func (r *renderer) text(n ast.Node, path string) (string, error) {
 	byType := map[string]ast.Mark{}
 	for _, m := range n.Marks {
 		if simpleMarkTag[m.Type] == "" && m.Type != ast.MarkSemanticSpan && m.Type != ast.MarkCrossRef && m.Type != ast.MarkExternalLink {
-			return "", "", &RenderError{Path: path, NodeType: n.Type, Detail: fmt.Sprintf("mark %q", m.Type), Err: ErrUnsupportedNode}
+			return "", &RenderError{Path: path, NodeType: n.Type, Detail: fmt.Sprintf("mark %q", m.Type), Err: ErrUnsupportedNode}
 		}
 		byType[m.Type] = m
 	}
+	if _, ok := byType[ast.MarkCrossRef]; ok {
+		// HTML forbids a link inside a link. texgen nests the crossRef inside the externalLink,
+		// so the crossRef is the innermost, clicked target there too: keep only it.
+		delete(byType, ast.MarkExternalLink)
+	}
 	s := esc(n.Text)
-	spanAnchor := ""
 	for _, mt := range markOrder {
 		m, ok := byType[mt]
 		if !ok {
@@ -454,11 +460,9 @@ func (r *renderer) text(n ast.Node, path, prevAnchor string) (string, string, er
 		switch mt {
 		case ast.MarkSemanticSpan:
 			var attrs []string
-			if a, _ := m.Attrs[ast.AttrAnchorID].(string); a != "" {
-				spanAnchor = a
-				if a != prevAnchor {
-					attrs = append(attrs, `id="`+esc(a)+`"`)
-				}
+			if a, _ := m.Attrs[ast.AttrAnchorID].(string); a != "" && !r.spanIDs[a] {
+				r.spanIDs[a] = true
+				attrs = append(attrs, `id="`+esc(a)+`"`)
 			}
 			if role, _ := m.Attrs[ast.AttrRole].(string); role != "" && role != ast.RoleNone {
 				attrs = append(attrs, `data-role="`+esc(role)+`"`)
@@ -466,7 +470,7 @@ func (r *renderer) text(n ast.Node, path, prevAnchor string) (string, string, er
 			if c, present := m.Attrs[ast.AttrTextColor]; present && c != nil {
 				cs, _ := c.(string)
 				if !hexColor.MatchString(cs) {
-					return "", "", &RenderError{Path: path, NodeType: n.Type, Detail: fmt.Sprintf("semanticSpan textColor must be #RRGGBB, got %v", c), Err: ErrInvalidAttr}
+					return "", &RenderError{Path: path, NodeType: n.Type, Detail: fmt.Sprintf("semanticSpan textColor must be #RRGGBB, got %v", c), Err: ErrInvalidAttr}
 				}
 				attrs = append(attrs, `style="color:`+strings.ToLower(cs)+`"`)
 			}
@@ -487,7 +491,7 @@ func (r *renderer) text(n ast.Node, path, prevAnchor string) (string, string, er
 			s = a + ">" + s + "</a>"
 		}
 	}
-	return s, spanAnchor, nil
+	return s, nil
 }
 
 func (r *renderer) crossRef(m ast.Mark, inner string) string {
