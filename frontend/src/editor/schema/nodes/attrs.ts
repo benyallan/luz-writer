@@ -78,6 +78,11 @@ export function stringAttribute(dataName: string, fallback: string, keepOnSplit 
   }
 }
 
+/** Parse-rule guard: match only elements that carry a non-empty `dataName`. */
+export function hasDataAttribute(dataName: string): (node: HTMLElement | string) => false | null {
+  return (node) => (typeof node !== 'string' && node.getAttribute(dataName) ? null : false)
+}
+
 /** A nullable number attribute mapped to a `data-*` HTML attribute. */
 export function nullableNumberAttribute(dataName: string): Attribute {
   return {

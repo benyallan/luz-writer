@@ -7,3 +7,6 @@ frontend/dist/*
 
 # Wails frontend install checksum
 frontend/package.json.md5
+
+# Vitest JSON reports (LW-194)
+frontend/.vitest/
