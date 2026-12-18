@@ -90,8 +90,10 @@ const problems = computed<Map<string, string>>(() => {
       out.set(c.id, 'Choose at least one node, or use the whole book.')
     else if (c.selection.strategy === 'explicit' && missingIn(c).length > 0)
       out.set(c.id, 'Some chosen nodes no longer exist: remove them before saving.')
-    else if (c.selection.strategy === 'explicit' && overlapIn(c) !== null)
-      out.set(c.id, overlapIn(c)!)
+    else if (c.selection.strategy === 'explicit') {
+      const overlap = overlapIn(c)
+      if (overlap !== null) out.set(c.id, overlap)
+    }
   }
   return out
 })
