@@ -6,9 +6,12 @@ import {
   CLOSED_SCHEMA_NODES,
   schemaExtensions,
 } from '../schema'
+import { SPEC02_EXCLUDED_KEYS, missingFrom, spec02Doc } from './spec02Fixture'
 
 /*
- * Fixture: a NodeDocument.doc mirroring internal/compiler/ast/testdata/spec02_example.ast.json,
+ * The shared Go fixture (spec02Fixture.ts) is the reference document; this inline fixture adds
+ * what spec02 does not hold (ordered lists, explicit defaults, more pluginData shapes). It mirrors
+ * internal/compiler/ast/testdata/spec02_example.ast.json,
  * with every attr written out (getJSON always emits every declared attr) and only the marks this
  * card's schema registers (semanticSpan, crossRef and externalLink arrive with LW-091).
  */
@@ -182,6 +185,15 @@ describe('closed TipTap schema', () => {
     const container = editor.getJSON().content?.[1]
     expect(container?.attrs?.pluginData).toEqual(PLUGIN_DATA)
     expect(Object.keys(container?.attrs?.pluginData as object)).toEqual(Object.keys(PLUGIN_DATA))
+  })
+
+  it('round-trips the shared spec02 example (Go AST fixture) through JSON and HTML', () => {
+    // Excluded keys and why: spec02Fixture.ts (SPEC02_EXCLUDED_KEYS, known gap LW-194).
+    expect(SPEC02_EXCLUDED_KEYS).toEqual(['futureCoreKey', 'bigInt'])
+    const doc = spec02Doc()
+    const json = makeEditor(structuredClone(doc)).getJSON()
+    expect(missingFrom(json, doc)).toEqual([])
+    expect(makeEditor(makeEditor(structuredClone(doc)).getHTML()).getJSON()).toEqual(json)
   })
 
   it('fills contract defaults for attrs a document omits', () => {
