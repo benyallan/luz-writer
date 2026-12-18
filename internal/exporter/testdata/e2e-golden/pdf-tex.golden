@@ -1,0 +1,69 @@
+=== main.tex
+\input{preamble.generated.tex}
+\begin{document}
+\chapter{The Harbour}\label{ch-one}
+
+Ships came in at dawn\footnote{A footnote about the harbour.}, as they always had.
+
+The \textbf{lighthouse} stood on the rock.\endnote{Check this date.}
+
+The ending is told in \hyperref[ch-three]{the last chapter}.
+
+\chapter{The Town}\label{ch-two}
+
+A map of the town follows.
+
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=0.6\linewidth]{assets/map.png}
+\caption{The town}
+\end{figure}
+
+\subsection{The Market}\label{market}
+
+\begin{tabularx}{\linewidth}{XX}
+\toprule
+{Stall} & {Goods} \\
+\midrule
+{North} & {Fish} \\
+{South} & {Bread \& salt} \\
+\bottomrule
+\end{tabularx}
+
+\chapter{The Storm}\label{ch-three}
+
+The storm passed and the harbour was quiet again.
+
+\theendnotes
+\end{document}
+=== preamble.generated.tex
+\documentclass{book}
+\usepackage[paperwidth=148mm,paperheight=210mm,top=20mm,bottom=25mm,inner=22mm,outer=18mm,twoside]{geometry}
+\usepackage{fontspec}
+\usepackage[brazilian]{babel}
+\usepackage{csquotes}
+\usepackage[protrusion=true,expansion=true]{microtype}
+\usepackage{setspace}
+\singlespacing
+\usepackage{indentfirst}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{tabularx}
+\providecommand{\luzspan}[2]{#2}
+\newenvironment{luzepigraph}{\par\begin{flushright}\small\itshape}{\end{flushright}\par}
+\newenvironment{luzverse}{\begin{verse}}{\end{verse}}
+\newenvironment{luzblock}[1]{\par}{\par}
+\expandafter\newcommand\csname luz@sb@asterism\endcsname{\begingroup\centering *\quad*\quad*\par\endgroup}
+\expandafter\newcommand\csname luz@sb@blank\endcsname{}
+\expandafter\newcommand\csname luz@sb@line\endcsname{\begingroup\centering\rule{0.3\linewidth}{0.4pt}\par\endgroup}
+\newcommand{\luzscenebreak}[1]{\par\bigskip\csname luz@sb@#1\endcsname\bigskip\par}
+\AtBeginDocument{%
+\ifdefined\endnote\else\def\endnote#1{\footnote{#1}}\fi%
+\providecommand{\theendnotes}{}%
+\providecommand{\marginnote}[1]{\marginpar{#1}}%
+\providecommand{\phantomsection}{}%
+\providecommand{\texorpdfstring}[2]{#1}%
+}
+\usepackage{endnotes}
+\setcounter{tocdepth}{2}
+\usepackage[hidelinks]{hyperref}

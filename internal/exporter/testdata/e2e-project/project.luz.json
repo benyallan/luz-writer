@@ -1,0 +1,139 @@
+{
+  "authors": [
+    {
+      "name": "Ana Lima",
+      "role": "author"
+    }
+  ],
+  "compositions": [
+    {
+      "id": "01JE2E00000000000000000010",
+      "mode": "merged",
+      "name": "Book",
+      "selection": {
+        "nodeIds": [
+          "01JE2E00000000000000000001",
+          "01JE2E00000000000000000002",
+          "01JE2E00000000000000000004"
+        ],
+        "respectExcludeFlag": false,
+        "strategy": "explicit"
+      }
+    }
+  ],
+  "defaultLanguage": "en",
+  "engineConfig": {
+    "customPreambleFile": null,
+    "defaultEngine": "lualatex",
+    "preambleOptions": {}
+  },
+  "exportProfiles": [
+    {
+      "id": "01JE2E00000000000000000020",
+      "name": "Print",
+      "slug": "print",
+      "enabledInBatch": true,
+      "compositionId": "01JE2E00000000000000000010",
+      "targetFormat": "pdf",
+      "outputPattern": "exports/{projectSlug}-{profileSlug}.pdf",
+      "engineId": "lualatex",
+      "preambleSource": "solver",
+      "pageGeometry": {
+        "trimWidthMm": 148,
+        "trimHeightMm": 210,
+        "bleedMm": 0,
+        "marginTopMm": 20,
+        "marginBottomMm": 25,
+        "marginInnerMm": 22,
+        "marginOuterMm": 18,
+        "mirrorMargins": true
+      },
+      "annotationLayers": {
+        "editor": "endnote"
+      }
+    },
+    {
+      "id": "01JE2E00000000000000000021",
+      "name": "Ebook",
+      "slug": "ebook",
+      "enabledInBatch": true,
+      "compositionId": "01JE2E00000000000000000010",
+      "targetFormat": "epub",
+      "outputPattern": "exports/{projectSlug}-{profileSlug}.epub",
+      "engineId": "lualatex",
+      "preambleSource": "solver",
+      "pageGeometry": {
+        "trimWidthMm": 148,
+        "trimHeightMm": 210,
+        "bleedMm": 0,
+        "marginTopMm": 20,
+        "marginBottomMm": 25,
+        "marginInnerMm": 22,
+        "marginOuterMm": 18,
+        "mirrorMargins": true
+      }
+    },
+    {
+      "id": "01JE2E00000000000000000022",
+      "name": "Source",
+      "slug": "source",
+      "enabledInBatch": true,
+      "compositionId": "01JE2E00000000000000000010",
+      "targetFormat": "tex-bundle",
+      "outputPattern": "exports/{projectSlug}-{profileSlug}",
+      "engineId": "lualatex",
+      "preambleSource": "solver",
+      "pageGeometry": {
+        "trimWidthMm": 148,
+        "trimHeightMm": 210,
+        "bleedMm": 0,
+        "marginTopMm": 20,
+        "marginBottomMm": 25,
+        "marginInnerMm": 22,
+        "marginOuterMm": 18,
+        "mirrorMargins": true
+      },
+      "annotationLayers": {
+        "editor": "endnote"
+      }
+    }
+  ],
+  "projectId": "01JE2E0000000000000000000P",
+  "schemaVersion": "1.0.0",
+  "title": "The Harbour Town",
+  "tree": [
+    {
+      "children": [],
+      "excludeFromDefaultBuild": false,
+      "hasContent": true,
+      "id": "01JE2E00000000000000000001",
+      "slug": "the-harbour",
+      "title": "The Harbour"
+    },
+    {
+      "children": [
+        {
+          "children": [],
+          "excludeFromDefaultBuild": false,
+          "hasContent": true,
+          "id": "01JE2E00000000000000000003",
+          "slug": "the-market",
+          "title": "The Market"
+        }
+      ],
+      "excludeFromDefaultBuild": false,
+      "hasContent": true,
+      "id": "01JE2E00000000000000000002",
+      "slug": "the-town",
+      "title": "The Town"
+    },
+    {
+      "children": [],
+      "excludeFromDefaultBuild": false,
+      "hasContent": true,
+      "id": "01JE2E00000000000000000004",
+      "slug": "the-storm",
+      "title": "The Storm"
+    }
+  ]
+}

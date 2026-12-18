@@ -1,0 +1,118 @@
+{
+  "schemaVersion": "1.0.0",
+  "nodeId": "01JE2E00000000000000000001",
+  "doc": {
+    "type": "doc",
+    "content": [
+      {
+        "type": "paragraph",
+        "attrs": {
+          "anchorId": "ch-one",
+          "includeInToc": true,
+          "role": "chapter"
+        },
+        "content": [
+          {
+            "type": "text",
+            "text": "The Harbour"
+          }
+        ]
+      },
+      {
+        "type": "paragraph",
+        "content": [
+          {
+            "type": "text",
+            "text": "Ships came in at dawn"
+          },
+          {
+            "type": "footnote",
+            "attrs": {
+              "id": "01JE2E000000000000000000F1",
+              "pluginData": {}
+            },
+            "content": [
+              {
+                "type": "text",
+                "text": "A footnote about the harbour."
+              }
+            ]
+          },
+          {
+            "type": "text",
+            "text": ", as they always had."
+          }
+        ]
+      },
+      {
+        "type": "paragraph",
+        "content": [
+          {
+            "type": "text",
+            "text": "The "
+          },
+          {
+            "type": "text",
+            "marks": [
+              {
+                "type": "bold"
+              }
+            ],
+            "text": "lighthouse"
+          },
+          {
+            "type": "text",
+            "text": " stood on the rock."
+          },
+          {
+            "type": "annotationAnchor",
+            "attrs": {
+              "id": "ed-1"
+            }
+          }
+        ]
+      },
+      {
+        "type": "paragraph",
+        "content": [
+          {
+            "type": "text",
+            "text": "The ending is told in "
+          },
+          {
+            "type": "text",
+            "marks": [
+              {
+                "type": "crossRef",
+                "attrs": {
+                  "displayMode": "selection",
+                  "targetAnchorId": "ch-three",
+                  "targetNodeId": "01JE2E00000000000000000004"
+                }
+              }
+            ],
+            "text": "the last chapter"
+          },
+          {
+            "type": "text",
+            "text": "."
+          }
+        ]
+      }
+    ]
+  },
+  "annotations": [
+    {
+      "id": "01JE2E000000000000000000A1",
+      "layer": "editor",
+      "anchorId": "ed-1",
+      "authorType": "user",
+      "authorId": "u1",
+      "kind": "comment",
+      "body": "Check this date.",
+      "resolved": false,
+      "pluginData": {}
+    }
+  ],
+  "pluginData": {}
+}
