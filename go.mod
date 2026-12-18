@@ -1,10 +1,11 @@
 module github.com/benyallan/luz-writer
 
-go 1.26
+go 1.26.0
 
 require (
 	github.com/oklog/ulid/v2 v2.1.2
 	github.com/wailsapp/wails/v2 v2.11.0
+	golang.org/x/mod v0.43.0
 )
 
 require (
