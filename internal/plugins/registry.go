@@ -13,10 +13,10 @@ import (
 	"sort"
 	"sync"
 
-	"github.com/oklog/ulid/v2"
 	"golang.org/x/mod/semver"
 
 	"github.com/benyallan/luz-writer/internal/platform/fsutil"
+	"github.com/benyallan/luz-writer/internal/platform/ids"
 )
 
 // Registry errors.
@@ -83,7 +83,9 @@ type installed struct {
 //
 // Every file-system call goes through an *os.Root opened on dataDir, and the
 // plugins/<id> chain is checked to contain no symlink before a package is
-// extracted. A Registry is safe for concurrent use.
+// extracted. A Registry is safe for concurrent use. One Registry owns a data
+// directory: NewRegistry sweeps files it does not know, including another
+// process's install in progress, so two app instances must not share it.
 type Registry struct {
 	dataDir string
 	trust   TrustStore
@@ -187,7 +189,7 @@ func (r *Registry) Install(ctx context.Context, src PluginSourceProvider, ref st
 	if err := mkdirNoSymlink(root, idDir); err != nil {
 		return InstalledPluginInfo{}, err
 	}
-	staging := path.Join(idDir, stagingPrefix+ulid.Make().String())
+	staging := path.Join(idDir, stagingPrefix+ids.New())
 	defer func() { _ = root.RemoveAll(staging) }()
 	if err := pkg.ExtractTo(filepath.Join(r.dataDir, filepath.FromSlash(staging))); err != nil {
 		return InstalledPluginInfo{}, err
@@ -300,9 +302,14 @@ func (r *Registry) Uninstall(id string) error {
 		r.plugins[id] = p
 		return err
 	}
-	// The plugin is gone once plugins.json is saved; a directory that cannot
-	// be removed now is swept by the next NewRegistry.
-	_ = root.RemoveAll(path.Join(pluginsDir, id))
+	// The plugin is gone once plugins.json is saved. Only its recorded version
+	// is removed, then the id directory if that left it empty: an Install of
+	// the same id may be extracting into a staging dir there (it runs outside
+	// the lock), and removing the whole id dir would cut files out of it. What
+	// cannot be removed now is swept by the next NewRegistry.
+	idDir := path.Join(pluginsDir, id)
+	_ = root.RemoveAll(path.Join(idDir, p.rec.Version))
+	_ = root.Remove(idDir)
 	return nil
 }
 

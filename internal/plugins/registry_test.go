@@ -125,11 +125,12 @@ func TestRegistry_InstallListsDisabledAndPersists(t *testing.T) {
 	if err := r2.Uninstall("org.example.a"); err != nil {
 		t.Fatal(err)
 	}
-	if got := newRegistry(t, dir).List(); len(got) != 0 {
-		t.Fatalf("after uninstall + reload: %+v", got)
-	}
+	// Checked before any reload, whose sweep would hide a missing removal.
 	if _, err := os.Lstat(filepath.Join(dir, "plugins", "org.example.a")); !errors.Is(err, fs.ErrNotExist) {
 		t.Fatalf("plugin dir still there: %v", err)
+	}
+	if got := newRegistry(t, dir).List(); len(got) != 0 {
+		t.Fatalf("after uninstall + reload: %+v", got)
 	}
 }
 
@@ -561,5 +562,29 @@ func TestRegistry_SaveFailureRollsBack(t *testing.T) {
 	restore()
 	if got := fmt.Sprint(newRegistry(t, dir).List()); got != before {
 		t.Fatalf("after reload:\n%s\n%s", before, got)
+	}
+}
+
+// LW-244 review: Uninstall must not touch a staging dir an Install of the same id is extracting
+// into outside the lock; otherwise the Install would commit a package with files missing.
+func TestRegistry_UninstallLeavesAnInFlightStagingDir(t *testing.T) {
+	dir := t.TempDir()
+	r := newRegistry(t, dir)
+	install(t, r, pkgVersion(t, "org.example.a", "1.0.0"))
+	staged := filepath.Join(dir, "plugins", "org.example.a", ".staging-01J00000000000000000000000", "dist", "backend.js")
+	if err := os.MkdirAll(filepath.Dir(staged), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(staged, []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Uninstall("org.example.a"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Lstat(staged); err != nil {
+		t.Fatalf("Uninstall removed a staging file: %v", err)
+	}
+	if _, err := os.Lstat(filepath.Join(dir, "plugins", "org.example.a", "1.0.0")); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("recorded version kept: %v", err)
 	}
 }
