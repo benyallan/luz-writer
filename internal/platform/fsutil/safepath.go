@@ -36,8 +36,8 @@ const maxSymlinkHops = 255
 //   - has a segment that Win32 would map to another file (LW-124), on every OS: one ending
 //     in "." or a space (other than "."), one containing ":" (a drive or an NTFS alternate
 //     data stream), or one whose base name (before the first ".", trailing spaces ignored)
-//     is a reserved device name in any case: CON, PRN, AUX, NUL, COM1-9, LPT1-9, CONIN$,
-//     CONOUT$;
+//     is a reserved device name in any case: CON, PRN, AUX, NUL, COM1-9, LPT1-9 (and the
+//     superscript ¹²³ forms), CONIN$, CONOUT$;
 //   - resolves, through symlinks in the part of the path that already exists (including
 //     dangling links and the final component), to a location outside root.
 //
@@ -144,7 +144,9 @@ func windowsAlias(seg string) string {
 // isReservedDeviceName reports whether name is a Windows device name, in any case.
 func isReservedDeviceName(name string) bool {
 	switch strings.ToUpper(name) {
-	case "CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$":
+	case "CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$",
+		// Windows also reserves the superscript digits ¹ ² ³ as port numbers.
+		"COM¹", "COM²", "COM³", "LPT¹", "LPT²", "LPT³":
 		return true
 	}
 	if len(name) == 4 {

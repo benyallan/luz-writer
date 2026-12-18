@@ -270,7 +270,8 @@ func (b *BuildWorkspace) copyAsset(projRoot *os.Root, name string) (err error) {
 }
 
 // WriteFile writes data to name inside the workspace atomically, with mode 0644, creating the
-// parent directories. name is a relative path whose directory is checked with fsutil.SafeJoin
+// parent directories. name is a slash-separated relative path ("a/b.tex", never `a\b.tex`:
+// fsutil rejects backslashes on every OS, LW-124) whose directory is checked with fsutil.SafeJoin
 // against Dir; the file is written with fsutil.AtomicWriteFileInRoot through the workspace root, so it can never land
 // outside Dir; an absolute name, a ".." segment or a symlink leading outside returns an error
 // wrapping fsutil.ErrPathTraversal. A final component that is a symlink is replaced by the new

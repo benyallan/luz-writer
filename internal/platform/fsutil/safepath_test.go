@@ -151,6 +151,8 @@ func TestSafeJoin_RejectsLexicalEscapes(t *testing.T) {
 		{"LPT port with extension", "x/lpt9.log"},
 		{"console input", "CONIN$"},
 		{"console output mixed case", "a/ConOut$.txt"},
+		{"superscript COM port", "com².txt"},
+		{"superscript LPT port", "x/LPT³"},
 		{"backslash inside", `nodes\x.json`},
 		{"backslash only between names", `a\b`},
 	}
