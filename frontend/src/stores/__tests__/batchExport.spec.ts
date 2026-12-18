@@ -8,6 +8,7 @@ import {
   diagnosticNodeId,
   groupBySeverity,
   runProgress,
+  CANCEL_GRACE_MS,
   SETTLE_QUIET_MS,
   useBatchExportStore,
   type Diagnostic,
@@ -209,6 +210,37 @@ describe('state machine driven by export:* events', () => {
     t.emit('export:completed', { buildId: BUILD, profileId: B, outputPath: '/b.pdf', pageCount: 1, durationMs: 1 })
     vi.advanceTimersByTime(SETTLE_QUIET_MS)
     expect(s.status).toBe('completed')
+  })
+
+  it('after Cancel, a batch that sends no terminal events ends cancelled and frees the project switch (LW-217)', async () => {
+    const s = useBatchExportStore()
+    await s.run()
+    t.emit('export:started', { buildId: BUILD, profileId: A })
+    const closes = () => t.calls.filter(([m]) => m === 'ProjectBridge.CloseProject').length
+    await useWorkspaceStore().closeProject()
+    expect(closes()).toBe(0)
+    await s.cancel()
+    // A stray non-terminal event does not disarm the way out.
+    t.emit('export:progress', { buildId: BUILD, profileId: A, stage: 'tex' })
+    vi.advanceTimersByTime(CANCEL_GRACE_MS - 1)
+    expect(s.status).toBe('running')
+    vi.advanceTimersByTime(1)
+    expect(s.status).toBe('cancelled')
+    expect(run(A).status).toBe('cancelled')
+    expect(run(B).status).toBe('cancelled')
+    await useWorkspaceStore().closeProject()
+    expect(closes()).toBe(1)
+  })
+
+  it('a batch that ends normally after Cancel is not overwritten by the grace timer (LW-217)', async () => {
+    const s = useBatchExportStore()
+    await s.run()
+    await s.cancel()
+    t.emit('export:completed', { buildId: BUILD, profileId: A, outputPath: '/abs/a.pdf', pageCount: 1, durationMs: 1 })
+    t.emit('export:completed', { buildId: BUILD, profileId: B, outputPath: '/abs/b.pdf', pageCount: 1, durationMs: 1 })
+    vi.advanceTimersByTime(CANCEL_GRACE_MS)
+    expect(run(A).status).toBe('completed')
+    expect(run(B).status).toBe('completed')
   })
 
   it('Cancel calls CancelActiveBatchExport and ends cancelled', async () => {

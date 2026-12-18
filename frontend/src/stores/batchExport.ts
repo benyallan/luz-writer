@@ -69,6 +69,9 @@ type Topic = 'started' | 'progress' | 'preflight' | 'completed' | 'failed'
 
 /** Quiet time after the last event of a batch before it is reported finished (LW-211). */
 export const SETTLE_QUIET_MS = 400
+/** After Cancel returns (Go waited for the batch), how long the store waits for the batch's
+ *  terminal events before it ends the batch as cancelled by itself (LW-217). */
+export const CANCEL_GRACE_MS = 3000
 
 /** Pipeline stages in order (internal/exporter/pipeline.go). */
 export const STAGES = ['preflight', 'preamble', 'body', 'tex', 'metrics', 'copy'] as const
@@ -150,11 +153,19 @@ export const useBatchExportStore = defineStore('batchExport', () => {
    *  replayed once the id is known, so a foreign build can never claim the batch. */
   let pending: [Topic, { buildId?: string }][] = []
   let settleTimer: ReturnType<typeof setTimeout> | null = null
+  let cancelGraceTimer: ReturnType<typeof setTimeout> | null = null
 
   function clearSettle(): void {
     if (settleTimer !== null) {
       clearTimeout(settleTimer)
       settleTimer = null
+    }
+  }
+
+  function clearCancelGrace(): void {
+    if (cancelGraceTimer !== null) {
+      clearTimeout(cancelGraceTimer)
+      cancelGraceTimer = null
     }
   }
 
@@ -208,6 +219,7 @@ export const useBatchExportStore = defineStore('batchExport', () => {
     const names = new Map(enabledProfiles.value.map((p) => [p.id, p.name]))
     runs.value = ids.map((id) => ({ profileId: id, name: names.get(id) ?? id, status: 'queued', stage: null, outputs: [], error: null }))
     clearSettle()
+    clearCancelGrace()
     if (buildId.value !== null) pastBuildIds.add(buildId.value)
     buildId.value = null
     pending = []
@@ -239,11 +251,29 @@ export const useBatchExportStore = defineStore('batchExport', () => {
   async function cancel(): Promise<void> {
     if (!running.value) return
     cancelRequested.value = true
+    const batch = runs.value
     try {
       await ExportBridge.CancelActiveBatchExport()
     } catch (e) {
       startError.value = toBridgeError(e)
+      return
     }
+    // Go waited for the batch, so its events are on their way. If they never come (a batch
+    // that ended without terminal events), end it here: a running batch blocks switching
+    // project and starting another batch (LW-217).
+    if (runs.value !== batch || !running.value) return
+    clearCancelGrace()
+    cancelGraceTimer = setTimeout(() => {
+      cancelGraceTimer = null
+      if (runs.value !== batch || !running.value) return
+      for (const r of runs.value) {
+        if (!TERMINAL.has(r.status)) {
+          r.status = 'cancelled'
+          r.stage = null
+        }
+      }
+      status.value = 'cancelled'
+    }, CANCEL_GRACE_MS)
   }
 
   /** The run an event belongs to, or undefined when the event is for another build. */
@@ -334,6 +364,7 @@ export const useBatchExportStore = defineStore('batchExport', () => {
   function reset(): void {
     if (running.value) return
     clearSettle()
+    clearCancelGrace()
     if (buildId.value !== null) pastBuildIds.add(buildId.value)
     status.value = 'idle'
     runs.value = []
@@ -349,6 +380,7 @@ export const useBatchExportStore = defineStore('batchExport', () => {
   // Another project: the old one's diagnostics and batch results mean nothing there.
   workspace.onProjectChange(() => {
     clearSettle()
+    clearCancelGrace()
     checkSeq += 1
     checking.value = false
     checkError.value = null

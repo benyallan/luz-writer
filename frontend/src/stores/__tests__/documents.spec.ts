@@ -274,6 +274,42 @@ describe('useDocumentsStore: conflict edges (LW-203)', () => {
     expect(docOf(e.document!)).toEqual(para('typed during reload'))
   })
 
+  it('closing the last pane while a remote reload runs waits for it, then keeps the edits as a conflict (LW-217)', async () => {
+    const s = useDocumentsStore()
+    const e = await ready(s)
+    let resolveLoad: (d: unknown) => void = () => {}
+    t.handlers['DocumentBridge.LoadNodeDocument'] = () => new Promise((r) => (resolveLoad = r))
+    t.emit('document:updated', { nodeId: 'n1', originWindowId: 'w2', revision: 2 }, 'w2')
+    await settle()
+    s.update('n1', para('typed during reload'), 'p')
+    const released = s.release('n1')
+    await settle()
+    expect(t.saves()).toEqual([])
+    resolveLoad(nodeDoc('n1', 'remote 2'))
+    await released
+    await settle()
+    expect(t.saves()).toEqual([])
+    expect(e.conflict).toBe(true)
+    expect(s.get('n1')).toBe(e)
+    expect(docOf(e.document!)).toEqual(para('typed during reload'))
+  })
+
+  it('closing the last pane while a remote reload runs with no edits drops the entry after it (LW-217)', async () => {
+    const s = useDocumentsStore()
+    await ready(s)
+    let resolveLoad: (d: unknown) => void = () => {}
+    t.handlers['DocumentBridge.LoadNodeDocument'] = () => new Promise((r) => (resolveLoad = r))
+    t.emit('document:updated', { nodeId: 'n1', originWindowId: 'w2', revision: 2 }, 'w2')
+    await settle()
+    const released = s.release('n1')
+    await settle()
+    expect(s.get('n1')).toBeDefined()
+    resolveLoad(nodeDoc('n1', 'remote 2'))
+    await released
+    expect(s.get('n1')).toBeUndefined()
+    expect(t.saves()).toEqual([])
+  })
+
   it('closing the last pane of an entry in conflict keeps its edits; reopening shows the conflict', async () => {
     const s = useDocumentsStore()
     const e = await ready(s)

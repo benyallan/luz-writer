@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { setTransport, type BridgeError, type Transport } from '../../bridge'
@@ -140,6 +140,69 @@ describe('useWorkspaceStore: project lifecycle', () => {
     await s.closeProject()
     expect(s.isOpen).toBe(false)
     expect(s.manifest).toBeNull()
+  })
+
+  it('switch guards are skipped while no project is open (LW-217)', async () => {
+    t.handlers['ProjectBridge.OpenProjectInteractive'] = () => manifest('p1')
+    const s = useWorkspaceStore()
+    let asked = 0
+    s.onBeforeProjectSwitch(() => {
+      asked += 1
+      return 'busy'
+    })
+    await s.openProject()
+    expect(asked).toBe(0)
+    expect(s.manifest?.projectId).toBe('p1')
+  })
+
+  it('switch guards run before the create/open dialog and a refusal shows no dialog (LW-217)', async () => {
+    t.handlers['ProjectBridge.OpenProjectInteractive'] = () => manifest('p2')
+    t.handlers['ProjectBridge.CreateProjectInteractive'] = () => manifest('p3')
+    t.handlers['ProjectBridge.CloseProject'] = () => undefined
+    const s = useWorkspaceStore()
+    s.manifest = manifest('p1')
+    const order: string[] = []
+    let reason: string | null = 'An export is running'
+    s.onBeforeProjectSwitch(() => {
+      order.push(`guard:${t.calls.length}`)
+      return reason
+    })
+    await s.openProject()
+    await s.createProject('X')
+    await s.closeProject()
+    expect(t.calls).toEqual([])
+    expect(s.lastError).toEqual({ code: 'ERR_VALIDATION_FAILED', message: 'An export is running' })
+    expect(s.manifest?.projectId).toBe('p1')
+
+    reason = null
+    order.length = 0
+    await s.openProject()
+    expect(order).toEqual(['guard:0'])
+    expect(t.methods()).toEqual(['ProjectBridge.OpenProjectInteractive'])
+    await s.createProject('X')
+    expect(order).toEqual(['guard:0', 'guard:1'])
+    expect(t.methods()).toEqual(['ProjectBridge.OpenProjectInteractive', 'ProjectBridge.CreateProjectInteractive'])
+  })
+
+  it('a throwing project-change hook does not stop the other hooks or the layout reset (LW-217)', () => {
+    const s = useWorkspaceStore()
+    const layout = useLayoutStore()
+    s.manifest = manifest('p1')
+    const err = vi.spyOn(console, 'error').mockImplementation(() => {})
+    let ran = false
+    s.onProjectChange(() => {
+      throw new Error('boom')
+    })
+    s.onProjectChange(() => {
+      ran = true
+    })
+    const before = layout.root
+    t.emit('project:manifest-updated', manifest('p2'))
+    expect(ran).toBe(true)
+    expect(layout.root).not.toBe(before)
+    expect(s.manifest?.projectId).toBe('p2')
+    expect(err).toHaveBeenCalled()
+    err.mockRestore()
   })
 
   it('a cancelled dialog (null) changes nothing', async () => {

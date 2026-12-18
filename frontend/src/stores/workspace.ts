@@ -71,7 +71,14 @@ export const useWorkspaceStore = defineStore('workspace', () => {
     manifestVersion += 1
     manifest.value = next
     if ((next?.projectId ?? null) !== previousId) {
-      for (const hook of [...changeHooks]) hook()
+      // A failing hook must not stop the others, nor the layout reset (LW-217).
+      for (const hook of [...changeHooks]) {
+        try {
+          hook()
+        } catch (e) {
+          console.error('workspace: project change hook failed', e)
+        }
+      }
       layout.setRoot({ type: 'tabGroup', id: DEFAULT_GROUP_ID, tabs: [], activeTabId: null, syncGroupId: null })
     }
   }
