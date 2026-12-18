@@ -1,0 +1,395 @@
+package exporter
+
+import (
+	"archive/zip"
+	"bytes"
+	"context"
+	"encoding/json"
+	"encoding/xml"
+	"errors"
+	"io"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/benyallan/luz-writer/internal/compiler/ast"
+	"github.com/benyallan/luz-writer/internal/domain/workspace"
+	"github.com/benyallan/luz-writer/internal/preflight"
+	wsvc "github.com/benyallan/luz-writer/internal/workspace"
+)
+
+var epNow = time.Date(2026, 12, 18, 9, 30, 0, 0, time.UTC)
+
+// epProject is the pipeline fixture with EPUB-shaped content: node one holds a chapter with an
+// anchor, a TOC section, a PNG and a crossRef to node two; node two holds a chapter and a JPEG.
+func epProject(t *testing.T, files map[string]string) (*wsvc.Service, string) {
+	t.Helper()
+	chapter := func(anchor string) map[string]any {
+		return map[string]any{ast.AttrRole: ast.RoleChapter, ast.AttrIncludeInToc: true, ast.AttrAnchorID: anchor}
+	}
+	img := func(p string) ast.Node {
+		return ast.Node{Type: ast.NodeBookImage, Attrs: map[string]any{"assetPath": p, "caption": "A dot", "widthPercent": 50}}
+	}
+	xref := ast.Mark{Type: ast.MarkCrossRef, Attrs: map[string]any{"targetNodeId": plNodeTwo, "targetAnchorId": "two", "displayMode": "selection"}}
+	docs := map[string]ast.NodeDocument{
+		plNodeOne: docN(plNodeOne, nil,
+			paraN(chapter("one"), txtN("Chapter one")),
+			paraN(map[string]any{ast.AttrRole: ast.RoleSection, ast.AttrIncludeInToc: true, ast.AttrAnchorID: "one-a"}, txtN("Section <A>")),
+			paraN(nil, txtN("See "), txtN("chapter two", xref), txtN(".")),
+			img("assets/fig/one.png"),
+		),
+		plNodeTwo: docN(plNodeTwo, nil,
+			paraN(chapter("two"), txtN("Chapter two")),
+			img("assets/photo.jpg"),
+		),
+		plNodeBlank: docN(plNodeBlank, nil),
+	}
+	pngData := string(tinyPNG(t))
+	all := map[string]string{
+		"assets/fig/one.png": pngData,
+		"assets/photo.jpg":   "\xff\xd8\xff\xe0 fake jpeg",
+		"assets/unused.png":  pngData,
+	}
+	for id, d := range docs {
+		b, err := json.Marshal(d)
+		if err != nil {
+			t.Fatal(err)
+		}
+		all["nodes/"+id+".ast.json"] = string(b)
+	}
+	for k, v := range files {
+		all[k] = v
+	}
+	return plProject(t, all)
+}
+
+func epProfile(compID, pattern string) workspace.ExportProfile {
+	p := plProfile(compID)
+	p.TargetFormat = workspace.FormatEPUB
+	p.OutputPattern = pattern
+	return p
+}
+
+func epPipeline(s *wsvc.Service) Pipeline {
+	return NewEPUBPipeline(EPUBDeps{Workspace: s, Now: func() time.Time { return epNow }})
+}
+
+// epubBook is an opened .epub: entries in archive order and their contents.
+type epubBook struct {
+	names []string
+	files map[string][]byte
+	first *zip.File
+}
+
+func openEPUB(t *testing.T, p string) epubBook {
+	t.Helper()
+	zr, err := zip.OpenReader(p)
+	if err != nil {
+		t.Fatalf("open epub: %v", err)
+	}
+	defer zr.Close()
+	b := epubBook{files: map[string][]byte{}, first: zr.File[0]}
+	for _, f := range zr.File {
+		b.names = append(b.names, f.Name)
+		rc, err := f.Open()
+		if err != nil {
+			t.Fatal(err)
+		}
+		data, err := io.ReadAll(rc)
+		rc.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+		b.files[f.Name] = data
+	}
+	return b
+}
+
+type opfDoc struct {
+	Title    string `xml:"metadata>title"`
+	Ident    string `xml:"metadata>identifier"`
+	Language string `xml:"metadata>language"`
+	Items    []struct {
+		ID         string `xml:"id,attr"`
+		Href       string `xml:"href,attr"`
+		MediaType  string `xml:"media-type,attr"`
+		Properties string `xml:"properties,attr"`
+	} `xml:"manifest>item"`
+	Spine []struct {
+		IDRef string `xml:"idref,attr"`
+	} `xml:"spine>itemref"`
+}
+
+func (b epubBook) opf(t *testing.T) opfDoc {
+	t.Helper()
+	var o opfDoc
+	if err := xml.Unmarshal(b.files["EPUB/content.opf"], &o); err != nil {
+		t.Fatal(err)
+	}
+	return o
+}
+
+func wellFormed(t *testing.T, name string, data []byte) {
+	t.Helper()
+	dec := xml.NewDecoder(bytes.NewReader(data))
+	dec.Strict = true
+	for {
+		if _, err := dec.Token(); err == io.EOF {
+			return
+		} else if err != nil {
+			t.Fatalf("%s is not well-formed: %v\n%s", name, err, data)
+		}
+	}
+}
+
+func TestEPUBPipeline_MergedBook(t *testing.T) {
+	s, dir := epProject(t, nil)
+	var prog progressRec
+	res := epPipeline(s).Run(context.Background(), epProfile(plCompMerged, "exports/{projectSlug}-{profileSlug}.epub"), prog.fn)
+	if res.Err != nil {
+		t.Fatalf("Run: %v (preflight %+v)", res.Err, res.Preflight.Diagnostics)
+	}
+	out := filepath.Join(dir, "exports", "pipeline-book-print.epub")
+	if len(res.Artifacts) != 1 || res.Artifacts[0].OutputPath != out || res.Artifacts[0].PageCount != 0 {
+		t.Fatalf("artifacts = %+v", res.Artifacts)
+	}
+	if got := prog.distinct(); !slices.Equal(got, []string{StagePreflight, StageBody, StageCopy}) {
+		t.Errorf("stages = %v", got)
+	}
+
+	b := openEPUB(t, out)
+	if b.first.Name != "mimetype" || b.first.Method != zip.Store {
+		t.Fatalf("first entry %q method %d", b.first.Name, b.first.Method)
+	}
+	want := []string{"mimetype", "EPUB/sections/sec-01.xhtml", "EPUB/sections/sec-02.xhtml", "EPUB/nav.xhtml",
+		"EPUB/styles/luz.css", "EPUB/assets/fig/one.png", "EPUB/assets/photo.jpg", "EPUB/content.opf", "META-INF/container.xml"}
+	if !slices.Equal(b.names, want) {
+		t.Fatalf("entries = %v\nwant      %v", b.names, want)
+	}
+	for _, name := range []string{"EPUB/sections/sec-01.xhtml", "EPUB/sections/sec-02.xhtml", "EPUB/nav.xhtml", "EPUB/content.opf"} {
+		wellFormed(t, name, b.files[name])
+	}
+
+	o := b.opf(t)
+	if o.Title != "Pipeline Book" || o.Language != "en" || o.Ident != "urn:uuid:01JD000000000000000000000P" {
+		t.Errorf("metadata = %q %q %q", o.Title, o.Language, o.Ident)
+	}
+	types := map[string]string{}
+	ids := map[string]string{}
+	for _, it := range o.Items {
+		types[it.Href] = it.MediaType
+		ids[it.ID] = it.Href
+	}
+	if types["assets/fig/one.png"] != "image/png" || types["assets/photo.jpg"] != "image/jpeg" || types["styles/luz.css"] != "text/css" {
+		t.Errorf("media types = %v", types)
+	}
+	var spine []string
+	for _, ref := range o.Spine {
+		href, ok := ids[ref.IDRef]
+		if !ok {
+			t.Fatalf("spine item %q is not in the manifest", ref.IDRef)
+		}
+		spine = append(spine, href)
+	}
+	if !slices.Equal(spine, []string{"sections/sec-01.xhtml", "sections/sec-02.xhtml"}) {
+		t.Errorf("spine = %v", spine)
+	}
+
+	nav := string(b.files["EPUB/nav.xhtml"])
+	for _, s := range []string{
+		`<a href="sections/sec-01.xhtml">One</a>`,
+		`<a href="sections/sec-01.xhtml#one">Chapter one</a>`,
+		`<a href="sections/sec-01.xhtml#one-a">Section &lt;A&gt;</a>`,
+		`<a href="sections/sec-02.xhtml#two">Chapter two</a>`,
+	} {
+		if !strings.Contains(nav, s) {
+			t.Errorf("nav lacks %s:\n%s", s, nav)
+		}
+	}
+	// Section A nests under chapter one, which nests under node One.
+	if strings.Index(nav, "#one-a") < strings.Index(nav, "#one\"") {
+		t.Errorf("nav order:\n%s", nav)
+	}
+	sec1 := string(b.files["EPUB/sections/sec-01.xhtml"])
+	for _, s := range []string{`href="sec-02.xhtml#two"`, `src="../assets/fig/one.png"`, `href="../styles/luz.css"`, `lang="en"`} {
+		if !strings.Contains(sec1, s) {
+			t.Errorf("sec-01 lacks %s:\n%s", s, sec1)
+		}
+	}
+}
+
+func TestEPUBPipeline_SplitOneBookPerUnit(t *testing.T) {
+	s, dir := epProject(t, nil)
+	res := epPipeline(s).Run(context.Background(), epProfile(plCompSplit, "exports/{profileSlug}/{nodeSlug}.epub"), nil)
+	if res.Err != nil {
+		t.Fatalf("Run: %v", res.Err)
+	}
+	if len(res.Artifacts) != 2 {
+		t.Fatalf("artifacts = %+v", res.Artifacts)
+	}
+	idents := map[string]bool{}
+	for i, slug := range []string{"one", "two"} {
+		a := res.Artifacts[i]
+		if a.NodeSlug != slug || a.OutputPath != filepath.Join(dir, "exports", "print", slug+".epub") {
+			t.Fatalf("artifact %d = %+v", i, a)
+		}
+		b := openEPUB(t, a.OutputPath)
+		o := b.opf(t)
+		idents[o.Ident] = true
+		if !strings.HasSuffix(o.Title, ": "+strings.ToUpper(slug[:1])+slug[1:]) {
+			t.Errorf("title = %q", o.Title)
+		}
+		if _, ok := b.files["EPUB/sections/sec-02.xhtml"]; ok {
+			t.Errorf("%s holds a second section", slug)
+		}
+	}
+	if len(idents) != 2 {
+		t.Errorf("split books share an identifier: %v", idents)
+	}
+	// Book one holds only its own image; the crossRef to node two (another unit) is unlinked.
+	b := openEPUB(t, res.Artifacts[0].OutputPath)
+	if _, ok := b.files["EPUB/assets/photo.jpg"]; ok {
+		t.Error("book one holds book two's image")
+	}
+	if strings.Contains(string(b.files["EPUB/sections/sec-01.xhtml"]), "sec-02.xhtml") {
+		t.Error("crossRef to another unit is linked")
+	}
+}
+
+func TestEPUBPipeline_FailuresWriteNothing(t *testing.T) {
+	cases := []struct {
+		name    string
+		files   map[string]string
+		remove  string
+		profile func() workspace.ExportProfile
+		want    error
+		diag    string
+	}{
+		{"missing image blocks in preflight", nil, "assets/photo.jpg",
+			func() workspace.ExportProfile { return epProfile(plCompMerged, "exports/b.epub") }, ErrPreflightBlocked, "PF-AST-004"},
+		{"unsupported image type", map[string]string{"nodes/" + plNodeTwo + ".ast.json": mustDocJSON(t, docN(plNodeTwo, nil,
+			paraN(map[string]any{ast.AttrAnchorID: "two"}, txtN("Two")),
+			ast.Node{Type: ast.NodeBookImage, Attrs: map[string]any{"assetPath": "assets/fig.pdf"}}))}, "",
+			func() workspace.ExportProfile { return epProfile(plCompMerged, "exports/b.epub") }, ErrUnsupportedImage, ""},
+		{"output without .epub", nil, "",
+			func() workspace.ExportProfile { return epProfile(plCompMerged, "exports/b.pdf") }, ErrInvalidProfile, ""},
+		{"output inside assets", nil, "",
+			func() workspace.ExportProfile { return epProfile(plCompMerged, "assets/b.epub") }, ErrInvalidProfile, ""},
+		{"wrong format", nil, "",
+			func() workspace.ExportProfile { return plProfile(plCompMerged) }, ErrInvalidProfile, ""},
+		{"two units, one output", nil, "",
+			func() workspace.ExportProfile { return epProfile(plCompSplit, "exports/same.epub") }, ErrInvalidProfile, ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			files := tc.files
+			if files == nil {
+				files = map[string]string{}
+			}
+			files["assets/fig.pdf"] = "%PDF-1.4"
+			s, dir := epProject(t, files)
+			if tc.remove != "" {
+				if err := os.Remove(filepath.Join(dir, filepath.FromSlash(tc.remove))); err != nil {
+					t.Fatal(err)
+				}
+			}
+			res := epPipeline(s).Run(context.Background(), tc.profile(), nil)
+			if !errors.Is(res.Err, tc.want) || len(res.Artifacts) != 0 {
+				t.Fatalf("Err = %v, artifacts %+v; want %v", res.Err, res.Artifacts, tc.want)
+			}
+			if tc.diag != "" && !hasDiag(res.Preflight, tc.diag, preflight.SeverityError) {
+				t.Errorf("diagnostics = %+v", res.Preflight.Diagnostics)
+			}
+			if _, err := os.Lstat(filepath.Join(dir, "exports")); err == nil {
+				if left := treeFiles(t, filepath.Join(dir, "exports")); len(left) != 0 {
+					t.Errorf("files left in exports/: %v", left)
+				}
+			} else if !errors.Is(err, fs.ErrNotExist) {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
+func TestEPUBPipeline_BlankUnitIsAWarning(t *testing.T) {
+	s, dir := epProject(t, nil)
+	res := epPipeline(s).Run(context.Background(), epProfile(plCompBlank, "exports/b.epub"), nil)
+	if res.Err != nil || len(res.Artifacts) != 0 {
+		t.Fatalf("Err = %v, artifacts %+v", res.Err, res.Artifacts)
+	}
+	if !hasDiag(res.Preflight, preflight.RunnerCode, preflight.SeverityWarning) {
+		t.Errorf("diagnostics = %+v", res.Preflight.Diagnostics)
+	}
+	if _, err := os.Lstat(filepath.Join(dir, "exports")); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("exports/ created for a blank unit: %v", err)
+	}
+}
+
+func TestEPUBPipeline_IgnoresThePreamble(t *testing.T) {
+	// A custom preamble that would block a TeX export is irrelevant to an EPUB.
+	s, _ := epProject(t, map[string]string{"preambles/custom.tex": "\\directlua{os.exit(1)}\n"})
+	res := epPipeline(s).Run(context.Background(), plCustom(epProfile(plCompMerged, "exports/b.epub")), nil)
+	if res.Err != nil || len(res.Artifacts) != 1 {
+		t.Fatalf("Err = %v, artifacts %+v, diagnostics %+v", res.Err, res.Artifacts, res.Preflight.Diagnostics)
+	}
+}
+
+func TestEPUBPipeline_ReplacesAnEarlierExport(t *testing.T) {
+	s, dir := epProject(t, nil)
+	p := epProfile(plCompMerged, "exports/b.epub")
+	for range 2 {
+		if res := epPipeline(s).Run(context.Background(), p, nil); res.Err != nil {
+			t.Fatal(res.Err)
+		}
+	}
+	if got := treeFiles(t, filepath.Join(dir, "exports")); !slices.Equal(got, []string{"b.epub"}) {
+		t.Errorf("exports/ = %v", got)
+	}
+}
+
+func TestEPUBPipeline_CancelledWritesNothing(t *testing.T) {
+	s, dir := epProject(t, nil)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	res := epPipeline(s).Run(ctx, epProfile(plCompMerged, "exports/b.epub"), nil)
+	if !errors.Is(res.Err, context.Canceled) {
+		t.Fatalf("Err = %v", res.Err)
+	}
+	if _, err := os.Lstat(filepath.Join(dir, "exports")); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("exports/ created: %v", err)
+	}
+}
+
+func mustDocJSON(t *testing.T, d ast.NodeDocument) string {
+	t.Helper()
+	b, err := json.Marshal(d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
+}
+
+func TestEPUBPipeline_TwoUnitsOnOneOutputAreRefused(t *testing.T) {
+	// A split selection listing one node twice yields two units with one slug (LW-128 will
+	// reject such selections); the two books must not overwrite each other.
+	s, dir := epProject(t, nil)
+	twice := func(m workspace.ProjectManifest, id string) ([]wsvc.ResolvedUnit, error) {
+		units, err := wsvc.ResolveComposition(m, id)
+		if err != nil || len(units) == 0 {
+			return units, err
+		}
+		return []wsvc.ResolvedUnit{units[0], units[0]}, nil
+	}
+	pl := NewEPUBPipeline(EPUBDeps{Workspace: s, Compositions: twice, Now: func() time.Time { return epNow }})
+	res := pl.Run(context.Background(), epProfile(plCompSplit, "exports/{nodeSlug}.epub"), nil)
+	if !errors.Is(res.Err, ErrInvalidProfile) || len(res.Artifacts) != 0 {
+		t.Fatalf("Err = %v, artifacts %+v", res.Err, res.Artifacts)
+	}
+	if _, err := os.Lstat(filepath.Join(dir, "exports")); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("exports/ created: %v", err)
+	}
+}

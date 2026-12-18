@@ -1,0 +1,28 @@
+/* Luz Writer base EPUB stylesheet: clean, reader-friendly defaults. */
+@namespace epub "http://www.idpf.org/2007/ops";
+body { margin: 0 5%; line-height: 1.5; font-family: serif; }
+h1, h2, h3, h4, h5, h6 { line-height: 1.2; page-break-after: avoid; break-after: avoid; }
+h1 { font-size: 1.8em; margin: 2em 0 1em; text-align: center; }
+h2 { font-size: 1.4em; margin: 1.5em 0 0.75em; }
+h3 { font-size: 1.2em; margin: 1.25em 0 0.5em; }
+p { margin: 0; text-indent: 1.5em; text-align: justify; }
+h1 + p, h2 + p, h3 + p, h4 + p, hr + p, figure + p, blockquote + p { text-indent: 0; }
+blockquote { margin: 1em 2em; font-style: italic; }
+blockquote p { text-indent: 0; }
+.epigraph { margin: 1.5em 2em 1.5em 30%; font-style: italic; text-align: right; }
+.verse { margin: 1em 2em; text-indent: 0; text-align: left; white-space: pre-wrap; }
+hr.scene-break { border: none; margin: 1.5em 0; text-align: center; }
+hr.scene-break-asterism::after { content: "\2042"; }
+hr.scene-break-line { border-top: 1px solid currentColor; width: 30%; margin-left: 35%; }
+hr.scene-break-blank { height: 1em; }
+figure { margin: 1.5em 0; text-align: center; page-break-inside: avoid; break-inside: avoid; }
+figure img { max-width: 100%; height: auto; }
+figcaption { font-size: 0.9em; font-style: italic; margin-top: 0.5em; }
+table { border-collapse: collapse; margin: 1em auto; }
+th, td { border-top: 1px solid currentColor; border-bottom: 1px solid currentColor; padding: 0.25em 0.75em; }
+th p, td p { text-indent: 0; text-align: left; }
+ul, ol { margin: 0.5em 0 0.5em 1.5em; padding: 0; }
+li p { text-indent: 0; }
+aside[epub|type~="footnote"] { font-size: 0.9em; margin-top: 1em; }
+aside p { text-indent: 0; }
+nav ol { list-style: none; }

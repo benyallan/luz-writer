@@ -64,7 +64,7 @@ func (r *PipelineRegistry) Lookup(format string) (Pipeline, bool) {
 }
 
 // RegisterBuiltinPipelines registers the Core pipelines this package ships: pdf and
-// tex-bundle. The epub pipeline registers itself from internal/exporter/epub (LW-056).
+// tex-bundle. The epub pipeline (NewEPUBPipeline, LW-056) is registered by the app next to them.
 func RegisterBuiltinPipelines(r *PipelineRegistry, pdf PDFDeps, texBundle TexBundleDeps) error {
 	if err := r.Register(workspace.FormatPDF, NewPDFPipeline(pdf)); err != nil {
 		return err
