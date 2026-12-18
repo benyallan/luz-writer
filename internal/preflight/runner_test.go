@@ -177,20 +177,21 @@ func fakeRules(rec *fakeRecorder, sev DiagnosticSeverity) ruleSet {
 		source:    []Rule{mk(engRuleCode), mk(ordRuleCode), mk(synRuleCode), mk(docRuleCode)},
 		assets:    mk(astRuleCode),
 		refs:      mk(refRuleCode),
+		links:     mk(lnkRuleCode),
 		generated: []Rule{mk(engRuleCode), mk(ordRuleCode), mk(synRuleCode)},
 	}
 }
 
 func TestRunner_RuleSelection_ByPreambleSource(t *testing.T) {
 	t.Parallel()
-	all6 := []string{astRuleCode, docRuleCode, engRuleCode, ordRuleCode, refRuleCode, synRuleCode}
+	all7 := []string{astRuleCode, docRuleCode, engRuleCode, lnkRuleCode, ordRuleCode, refRuleCode, synRuleCode}
 	cases := []struct {
 		src  domain.PreambleSourceKind
 		want []string
 	}{
-		{domain.PreambleSourceCustomFile, all6},
-		{domain.PreambleSourceSolver, []string{astRuleCode, refRuleCode}},
-		{domain.PreambleSourcePluginPreset, []string{astRuleCode, refRuleCode}},
+		{domain.PreambleSourceCustomFile, all7},
+		{domain.PreambleSourceSolver, []string{astRuleCode, lnkRuleCode, refRuleCode}},
+		{domain.PreambleSourcePluginPreset, []string{astRuleCode, lnkRuleCode, refRuleCode}},
 	}
 	for _, tc := range cases {
 		t.Run(string(tc.src), func(t *testing.T) {

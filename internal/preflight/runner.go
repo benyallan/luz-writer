@@ -95,6 +95,8 @@ type ruleSet struct {
 	assets Rule
 	// refs (PF-REF-005) runs once per non-empty unit, scoped to that unit.
 	refs Rule
+	// links (PF-LNK-007) runs once on the documents of the composition.
+	links Rule
 	// generated rules run on every generated TeX file. PF-DOC-006 is not
 	// one of them: generated files hold \documentclass and
 	// \begin{document} by design.
@@ -107,6 +109,7 @@ func defaultRules() ruleSet {
 		source:    []Rule{EngineCompatRule{}, PackageOrderRule{}, SyntaxRule{}, DocumentBoundaryRule{}},
 		assets:    AssetRule{},
 		refs:      ReferenceRule{},
+		links:     LinkSchemeRule{},
 		generated: []Rule{EngineCompatRule{}, PackageOrderRule{}, SyntaxRule{}},
 	}
 }
@@ -245,6 +248,7 @@ func (r *Runner) Run(ctx context.Context, profile domain.ExportProfile) (Report,
 	in := src
 	in.Docs = unitDocs(live, byID)
 	out = append(out, r.rules.assets.Check(in)...)
+	out = append(out, r.rules.links.Check(in)...)
 
 	// PF-REF-005 once per unit.
 	for _, u := range live {
