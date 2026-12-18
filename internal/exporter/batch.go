@@ -131,7 +131,9 @@ func (b *BatchExporter) OnBuildCompleted(fn func(BuildCompletedEvent)) {
 // profileIDs is empty, on a pool of min(len(profiles), runtime.NumCPU()) workers.
 //
 // It returns the batch id (the buildId of every event of this batch) and one ProfileResult
-// per profile, in input order whatever the completion order. Profiles are independent: one
+// per profile, in input order whatever the completion order. A profile id given more than
+// once runs once, at its first position (LW-187): two runs of one profile would race on the
+// same output files. Profiles are independent: one
 // failure never stops the others. When ctx is cancelled, profiles not yet started are not
 // run: their Err wraps ctx.Err(). Every failure is also published on export:failed.
 func (b *BatchExporter) RunBatch(ctx context.Context, profileIDs []string) (batchID string, results []ProfileResult) {
@@ -196,7 +198,12 @@ func (b *BatchExporter) selectProfiles(profileIDs []string) (profiles []workspac
 	}
 	if err != nil {
 		err = fmt.Errorf("%w: %w", ErrBatchProject, err)
+		seen := make(map[string]bool, len(profileIDs))
 		for _, id := range profileIDs {
+			if seen[id] {
+				continue
+			}
+			seen[id] = true
 			profiles = append(profiles, workspace.ExportProfile{ID: id})
 			errs = append(errs, err)
 		}
@@ -219,7 +226,12 @@ func (b *BatchExporter) selectProfiles(profileIDs []string) (profiles []workspac
 			byID[p.ID] = p
 		}
 	}
+	seen := make(map[string]bool, len(profileIDs))
 	for _, id := range profileIDs {
+		if seen[id] {
+			continue
+		}
+		seen[id] = true
 		p, ok := byID[id]
 		if !ok {
 			profiles = append(profiles, workspace.ExportProfile{ID: id})
