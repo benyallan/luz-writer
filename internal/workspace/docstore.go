@@ -66,7 +66,10 @@ var ErrRevisionConflict = errors.New("workspace: node revision conflict")
 // unchanged.
 //
 // Revisions are kept in memory, per node, for the lifetime of the store: they start at 0 and
-// every successful Save increments them by one. They are not persisted. Publishing
+// every successful write (Save, SaveIfRevision, Update, Replace) and every Delete increments them
+// by one. Delete counts so that a node deleted and later restored under the same id never
+// returns to a revision a client may still hold from its earlier life (no ABA, LW-193); the
+// entry of a deleted node is kept for that. They are not persisted. Publishing
 // document:updated with the revision is the bridge's job (LW-078), not the store's.
 type DocStore struct {
 	root  string
@@ -116,6 +119,33 @@ func (s *DocStore) Load(nodeID string) (ast.NodeDocument, error) {
 	return decodeNode(nodeID, data)
 }
 
+// LoadWithRevision is Load that also returns the node's revision, read under the same shared
+// lock as the file (LW-193): no write can land between the two, so the revision is exactly the
+// one of the returned document, and the caller can pass it to SaveIfRevision without the
+// "read Revision before Load" rule. Errors are those of Load.
+func (s *DocStore) LoadWithRevision(nodeID string) (*ast.NodeDocument, uint64, error) {
+	if err := checkNodeID(nodeID); err != nil {
+		return nil, 0, err
+	}
+
+	unlock := s.locks.RLock(nodeID)
+	data, err := s.readNode(nodeID)
+	rev := s.Revision(nodeID)
+	unlock()
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			s.locks.Forget(nodeID)
+		}
+		return nil, 0, missingOr(nodeID, "read", err)
+	}
+
+	doc, err := decodeNode(nodeID, data)
+	if err != nil {
+		return nil, 0, err
+	}
+	return &doc, rev, nil
+}
+
 // decodeNode decodes the bytes of nodes/<nodeID>.ast.json and checks the stored nodeId.
 func decodeNode(nodeID string, data []byte) (ast.NodeDocument, error) {
 	var doc ast.NodeDocument
@@ -147,11 +177,10 @@ func (s *DocStore) Save(doc ast.NodeDocument) (revision uint64, err error) {
 }
 
 // SaveIfRevision saves doc like Save, but only if nodeID's current revision still equals
-// expectedRevision, the revision of the document the caller edited: the revision returned by the
-// caller's previous save of the node, or Revision read BEFORE the Load the edit started from. (Read
-// after Load, Revision may already count a save the loaded document does not contain, and the
-// check would then pass on a stale document; read before, such a save only causes a spurious
-// conflict and a retry.) The check and the write run under
+// expectedRevision, the revision of the document the caller edited: the revision returned by
+// LoadWithRevision or by the caller's previous save of the node. (With plain Load, read Revision
+// BEFORE the Load: read after, it may already count a save the loaded document does not
+// contain, and the check would then pass on a stale document.) The check and the write run under
 // one exclusive lock on nodeID, so no other save can land between them. On success the node's new
 // revision is expectedRevision+1.
 //
@@ -159,8 +188,11 @@ func (s *DocStore) Save(doc ast.NodeDocument) (revision uint64, err error) {
 // ErrNodeIDMismatch when doc.NodeID is not nodeID; and an error wrapping ast.ErrValidationFailed,
 // checked before any lock is taken, when doc is invalid. A nil doc is invalid.
 //
-// Revisions live in memory and restart at 0 when a node is deleted, so a revision only identifies
-// a document within one store and one life of the node.
+// doc is copied once on entry (LW-193): the copy is what is validated and written, so a caller
+// changing *doc meanwhile cannot get unvalidated content written.
+//
+// Revisions live in memory, so a revision only identifies a document within one store. A Delete
+// bumps the revision, so a revision from before a delete never matches after a restore.
 func (s *DocStore) SaveIfRevision(nodeID string, doc *ast.NodeDocument, expectedRevision uint64) error {
 	if err := checkNodeID(nodeID); err != nil {
 		return err
@@ -168,10 +200,14 @@ func (s *DocStore) SaveIfRevision(nodeID string, doc *ast.NodeDocument, expected
 	if doc == nil {
 		return fmt.Errorf("workspace: save node %s: nil document: %w", nodeID, ast.ErrValidationFailed)
 	}
-	if doc.NodeID != nodeID {
-		return fmt.Errorf("workspace: save node %s holding nodeId %q: %w", nodeID, doc.NodeID, ErrNodeIDMismatch)
+	own, err := cloneDocument(*doc)
+	if err != nil {
+		return fmt.Errorf("workspace: save node %s: %w", nodeID, errors.Join(ast.ErrValidationFailed, err))
 	}
-	if err := ast.Validate(*doc, s.roles); err != nil {
+	if own.NodeID != nodeID {
+		return fmt.Errorf("workspace: save node %s holding nodeId %q: %w", nodeID, own.NodeID, ErrNodeIDMismatch)
+	}
+	if err := ast.Validate(own, s.roles); err != nil {
 		return fmt.Errorf("workspace: save node %s: %w", nodeID, err)
 	}
 
@@ -182,8 +218,57 @@ func (s *DocStore) SaveIfRevision(nodeID string, doc *ast.NodeDocument, expected
 		return fmt.Errorf("workspace: save node %s: at revision %d, caller expected %d: %w",
 			nodeID, current, expectedRevision, ErrRevisionConflict)
 	}
-	_, err := s.writeLocked(*doc)
+	_, err = s.writeLocked(own)
 	return err
+}
+
+// Replace overwrites nodes/<doc.NodeID>.ast.json with doc, which must be valid, under an
+// exclusive lock on that node, and returns the node's new revision (LW-193). Unlike Update it
+// does not read or decode the stored file, so it can overwrite a corrupt one; unlike Save it
+// never creates a file: a missing node fails with ErrNodeFileMissing, so a write racing with
+// Delete cannot resurrect the node. doc is copied once on entry and the copy is validated and
+// written. Errors otherwise as Save.
+func (s *DocStore) Replace(doc ast.NodeDocument) (uint64, error) {
+	if err := checkNodeID(doc.NodeID); err != nil {
+		return 0, err
+	}
+	nodeID := doc.NodeID
+	own, err := cloneDocument(doc)
+	if err != nil {
+		return 0, fmt.Errorf("workspace: replace node %s: %w", nodeID, errors.Join(ast.ErrValidationFailed, err))
+	}
+	if err := ast.Validate(own, s.roles); err != nil {
+		return 0, fmt.Errorf("workspace: replace node %s: %w", nodeID, err)
+	}
+
+	unlock := s.locks.Lock(nodeID)
+	defer unlock()
+
+	path, err := s.nodePath(nodeID)
+	if err != nil {
+		return 0, err
+	}
+	if _, err := os.Lstat(path); err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			s.locks.Forget(nodeID)
+		}
+		return 0, missingOr(nodeID, "replace", err)
+	}
+	return s.writeLocked(own)
+}
+
+// cloneDocument returns a deep copy of doc that shares no memory with it, through its JSON form
+// (the form that is written), so validating and writing the copy writes what was validated.
+func cloneDocument(doc ast.NodeDocument) (ast.NodeDocument, error) {
+	data, err := json.Marshal(doc)
+	if err != nil {
+		return ast.NodeDocument{}, err
+	}
+	var out ast.NodeDocument
+	if err := json.Unmarshal(data, &out); err != nil {
+		return ast.NodeDocument{}, err
+	}
+	return out, nil
 }
 
 // Update runs a read-modify-write of nodeID under one exclusive lock on that node: it reads and
@@ -203,14 +288,14 @@ func (s *DocStore) SaveIfRevision(nodeID string, doc *ast.NodeDocument, expected
 // Update fails like Load when nodeID is not a ULID, the file is missing or corrupt, or the
 // stored nodeId differs. A missing file is not created: use Create first.
 func (s *DocStore) Update(nodeID string, fn func(*ast.NodeDocument) error) (*ast.NodeDocument, error) {
-	doc, _, err := s.update(nodeID, fn)
+	doc, _, err := s.UpdateWithRevision(nodeID, fn)
 	return doc, err
 }
 
-// update is Update that also returns the node's new revision, read under the same lock, so
-// in-package callers (ProposalService) can publish document:updated with the exact revision of
-// their write.
-func (s *DocStore) update(nodeID string, fn func(*ast.NodeDocument) error) (*ast.NodeDocument, uint64, error) {
+// UpdateWithRevision is Update that also returns the node's new revision, taken under the same
+// lock as the write (LW-193), so callers can publish document:updated with the exact revision of
+// their write without calling Revision from fn.
+func (s *DocStore) UpdateWithRevision(nodeID string, fn func(*ast.NodeDocument) error) (*ast.NodeDocument, uint64, error) {
 	if err := checkNodeID(nodeID); err != nil {
 		return nil, 0, err
 	}
@@ -301,8 +386,8 @@ func (s *DocStore) Create(nodeID string) error {
 	return nil
 }
 
-// Delete removes nodes/<nodeID>.ast.json under an exclusive lock on nodeID, drops the node's
-// revision and then forgets the node's lock entry (the registry defers the removal until the last
+// Delete removes nodes/<nodeID>.ast.json under an exclusive lock on nodeID, bumps the node's
+// revision (so a client's revision from before the delete never matches again) and then forgets the node's lock entry (the registry defers the removal until the last
 // holder or waiter releases it). It returns an error wrapping ErrNodeFileMissing when the file
 // does not exist.
 func (s *DocStore) Delete(nodeID string) error {
@@ -324,16 +409,17 @@ func (s *DocStore) Delete(nodeID string) error {
 		return missingOr(nodeID, "delete", err)
 	}
 
+	// Bump, not drop: see DocStore (no revision ABA after a restore).
 	s.mu.Lock()
-	delete(s.revisions, nodeID)
+	s.revisions[nodeID]++
 	s.mu.Unlock()
 
 	s.locks.Forget(nodeID)
 	return nil
 }
 
-// Revision returns the number of successful saves of nodeID since the store was created (or since
-// the node was last deleted). Unknown ids report 0.
+// Revision returns the number of successful writes and deletes of nodeID since the store was
+// created. Unknown ids report 0.
 func (s *DocStore) Revision(nodeID string) uint64 {
 	s.mu.Lock()
 	defer s.mu.Unlock()
