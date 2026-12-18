@@ -202,6 +202,12 @@ func New(opts Options) (*App, error) {
 		picker = bridge.DirectoryPickerFunc(a.pickDirectory)
 	}
 	a.Project = bridge.NewProjectBridge(ws, hub, picker)
+	// LW-216: closing, opening or creating a project first cancels a running batch export.
+	bridge.SetBeforeProjectSwitch(a.Project, func() {
+		if err := export.CancelActiveBatchExport(); err != nil {
+			slog.Warn("app: cancel batch export on project switch", "error", err)
+		}
+	})
 	return a, nil
 }
 

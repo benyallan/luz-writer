@@ -31,6 +31,24 @@ type ProjectBridge struct {
 	picker DirectoryPicker
 	// closeWS closes the workspace project: ws.Close, replaced in tests to inject a failure.
 	closeWS func() error
+	// beforeSwitch stops work tied to the active project before it is closed or replaced
+	// (SetBeforeProjectSwitch, LW-216). Nil means nothing to stop.
+	beforeSwitch func()
+}
+
+// SetBeforeProjectSwitch makes b call f before CloseProject, OpenProject and CreateProject
+// (and their interactive forms, once a folder is chosen) touch the active project. The app
+// wires it to ExportBridge.CancelActiveBatchExport, so a batch export never keeps running
+// against a project that was closed or replaced (LW-216). f must return once that work has
+// stopped, or after a bounded wait. It is a function, not a method, so Wails does not bind it.
+func SetBeforeProjectSwitch(b *ProjectBridge, f func()) {
+	b.beforeSwitch = f
+}
+
+func (b *ProjectBridge) stopProjectWork() {
+	if b.beforeSwitch != nil {
+		b.beforeSwitch()
+	}
 }
 
 // DirectoryPicker shows the native folder dialog with the given title and returns the chosen
@@ -138,6 +156,7 @@ func (b *ProjectBridge) pick(title string) (string, error) {
 // Errors: a dirPath that exists and is not an empty directory is ERR_VALIDATION_FAILED; on any
 // error the previously active project stays open.
 func (b *ProjectBridge) CreateProject(dirPath, title, defaultLang string) (*workspace.ProjectManifest, error) {
+	b.stopProjectWork()
 	m, err := b.ws.Create(dirPath, title, defaultLang)
 	if err != nil {
 		return nil, MapError(err)
@@ -147,7 +166,8 @@ func (b *ProjectBridge) CreateProject(dirPath, title, defaultLang string) (*work
 }
 
 // OpenProject opens the project in dirPath and makes it the active project, closing the
-// previous one (workspace.Service.Open). It returns the manifest and publishes
+// previous one (workspace.Service.Open). Work tied to the active project (a running batch
+// export) is stopped first, even if the open then fails (SetBeforeProjectSwitch). It returns the manifest and publishes
 // project:manifest-updated with it.
 //
 // Errors: a directory that is missing or is not a valid project (no or invalid
@@ -155,6 +175,7 @@ func (b *ProjectBridge) CreateProject(dirPath, title, defaultLang string) (*work
 // active project then stays open, unless dirPath is that project itself (see
 // workspace.Service.Open).
 func (b *ProjectBridge) OpenProject(dirPath string) (*workspace.ProjectManifest, error) {
+	b.stopProjectWork()
 	m, err := b.ws.Open(dirPath)
 	if err != nil {
 		// A failed re-open of the active directory leaves no project open.
@@ -177,10 +198,12 @@ func (b *ProjectBridge) activated(m *workspace.ProjectManifest) {
 }
 
 // CloseProject closes the active project. With no project open it is a no-op and returns nil.
+// Work tied to the project (a running batch export) is stopped first (SetBeforeProjectSwitch).
 //
 // The project root stops being redacted from error messages only after a successful close: when
 // the close fails, the root stays redacted, so neither the failure nor a later error leaks it.
 func (b *ProjectBridge) CloseProject() error {
+	b.stopProjectWork()
 	if err := b.closeWS(); err != nil {
 		return MapError(err)
 	}

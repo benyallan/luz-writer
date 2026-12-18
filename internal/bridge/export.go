@@ -63,6 +63,9 @@ const DefaultCancelWait = 10 * time.Second
 // cancelledMessage is the message of the export:failed error of a cancelled profile.
 const cancelledMessage = "the export was cancelled"
 
+// preflightCancelledMessage is the message of a preflight cancelled by app shutdown.
+const preflightCancelledMessage = "the preflight was cancelled"
+
 // ExportBridge is the Wails-bound export service (references/06 §ExportBridge): export
 // profiles, preflight, and one background batch export at a time.
 //
@@ -309,7 +312,12 @@ func (b *ExportBridge) preflight(ctx context.Context, p domain.ExportProfile) ([
 	}
 	rep, err := b.deps.Preflight.Run(ctx, p)
 	if err != nil {
-		return nil, MapExportError(err)
+		err = MapExportError(err)
+		var be *BridgeError
+		if errors.As(err, &be) && be.Message == cancelledMessage {
+			return nil, &BridgeError{Code: be.Code, Message: preflightCancelledMessage, Details: be.Details}
+		}
+		return nil, err
 	}
 	diags := rep.Diagnostics
 	if diags == nil {
@@ -347,7 +355,8 @@ func (b *ExportBridge) RunBatchExport(profileIDs []string) (string, error) {
 	}
 
 	id := b.newID()
-	ctx, cancel := context.WithCancel(context.Background())
+	// From the app context: shutdown cancels the batch even without CancelActiveBatchExport.
+	ctx, cancel := context.WithCancel(b.appContext())
 	a := &activeBatch{id: id, cancel: cancel, done: make(chan struct{})}
 	b.active = a
 	b.pendingID = id
