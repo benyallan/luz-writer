@@ -105,7 +105,7 @@ func (w *Writer) AddFile(href string, mediaType string, data []byte, props strin
 	var parents []string
 	for i := strings.IndexByte(key, '/'); i >= 0; i = nextSlash(key, i) {
 		if w.files[key[:i]] {
-			return fmt.Errorf("%w: %q is inside %q, which is a file", ErrInvalidHref, href, href[:i])
+			return fmt.Errorf("%w: %q is inside %q, which is a file", ErrInvalidHref, href, key[:i])
 		}
 		parents = append(parents, key[:i])
 	}
@@ -173,13 +173,17 @@ func nextSlash(s string, i int) int {
 	return i + 1 + j
 }
 
-// maxHrefBytes is the OCF limit on a path name.
-const maxHrefBytes = 65535
+// OCF limits: a whole path name, and each of its segments.
+const (
+	maxHrefBytes    = 65535
+	maxSegmentBytes = 255
+)
 
 // checkHref accepts a clean, relative, forward-slash path inside EPUB/ that is not the package
 // document itself (in any case) and follows the OCF 3.2 file-name rules: valid UTF-8, at most
-// 65535 bytes, no segment empty or ending in ".", and none of " * : < > ? \ | #, controls (C0,
-// DEL, C1), private-use characters, non-characters or tag characters. A ":" would also make the
+// 65535 bytes, segments of at most 255 bytes, none empty or ending in ".", and none of " * : < > ? \ | #, controls (C0,
+// DEL, C1), private-use characters, non-characters, specials (U+FFF0-FFFF) or the tags and
+// variation selectors supplement (U+E0000-E0FFF). A ":" would also make the
 // first segment read as a URL scheme in content.opf.
 //
 // OCF also asks names to be unique after Unicode normalisation (NFC); that needs
@@ -202,6 +206,9 @@ func checkHref(href string) error {
 		return bad("names the package document")
 	}
 	for _, seg := range strings.Split(href, "/") {
+		if len(seg) > maxSegmentBytes {
+			return bad("has a segment longer than 255 bytes")
+		}
 		if seg == "" || strings.HasSuffix(seg, ".") {
 			return bad("has a segment that is empty or ends in \".\"")
 		}
@@ -222,7 +229,8 @@ func forbiddenOCFRune(r rune) bool {
 		r <= 0x1F, r == 0x7F, r >= 0x80 && r <= 0x9F, // C0, DEL, C1
 		r >= 0xE000 && r <= 0xF8FF, r >= 0xF0000, // private use (BMP and planes 15-16)
 		r >= 0xFDD0 && r <= 0xFDEF, r&0xFFFE == 0xFFFE, // non-characters
-		r >= 0xE0000 && r <= 0xE007F: // tags
+		r >= 0xFFF0 && r <= 0xFFFF,   // specials, including U+FFFD
+		r >= 0xE0000 && r <= 0xE0FFF: // tags and variation selectors supplement
 		return true
 	}
 	return false
