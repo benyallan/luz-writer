@@ -13,7 +13,9 @@ const props = defineProps<{
   depth: number
 }>()
 
-const ctx = inject(TREE_CONTEXT) as TreeContext
+const injected = inject(TREE_CONTEXT, null)
+if (!injected) throw new Error('TreeNodeItem must be rendered inside ProjectTree (no tree context provided)')
+const ctx: TreeContext = injected
 
 const expanded = computed<boolean>(() => !ctx.collapsed.value.has(props.node.id))
 const hasChildren = computed<boolean>(() => props.node.children.length > 0)
@@ -21,6 +23,24 @@ const renaming = computed<boolean>(() => ctx.renamingId.value === props.node.id)
 const confirmingDelete = computed<boolean>(() => ctx.pendingDeleteId.value === props.node.id)
 const deletable = computed<boolean>(() => ctx.canDelete(props.node))
 const dropInside = ref(false)
+/** dragenter/dragleave fire for every child element the pointer crosses: count them, so the
+ *  highlight only goes off when the pointer really leaves the row (LW-202). */
+let dragDepth = 0
+
+function onRowDragEnter(): void {
+  dragDepth += 1
+  dropInside.value = true
+}
+
+function onRowDragLeave(): void {
+  dragDepth = Math.max(0, dragDepth - 1)
+  if (dragDepth === 0) dropInside.value = false
+}
+
+function clearDropHighlight(): void {
+  dragDepth = 0
+  dropInside.value = false
+}
 
 const draft = ref('')
 const input = ref<HTMLInputElement | null>(null)
@@ -89,7 +109,7 @@ function dropBefore(): void {
 }
 
 function dropAsChild(): void {
-  dropInside.value = false
+  clearDropHighlight()
   ctx.drop(props.node.id, props.node.children.length)
 }
 </script>
@@ -124,9 +144,10 @@ function dropAsChild(): void {
       @dblclick="ctx.activate(node)"
       @keydown="onKey"
       @dragstart="onDragStart"
-      @dragend="ctx.dragEnd()"
+      @dragend="clearDropHighlight(); ctx.dragEnd()"
+      @dragenter.prevent="onRowDragEnter"
       @dragover.prevent="dropInside = true"
-      @dragleave="dropInside = false"
+      @dragleave="onRowDragLeave"
       @drop.prevent="dropAsChild"
     >
       <button

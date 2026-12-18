@@ -7,6 +7,7 @@ import { useWorkspaceStore } from '../../../stores/workspace'
 import { useLayoutStore } from '../../../stores/layout'
 import { findGroup } from '../../../layout/ops'
 import ProjectTree, { countContent, locate, resolveMove } from '../ProjectTree.vue'
+import TreeNodeItem from '../TreeNodeItem.vue'
 
 function node(id: string, children: NodeItem[] = [], extra: Partial<NodeItem> = {}): NodeItem {
   return { id, title: `T ${id}`, slug: id, hasContent: true, excludeFromDefaultBuild: false, children, ...extra }
@@ -287,6 +288,43 @@ describe('ProjectTree', () => {
     await row('a').trigger('dragend')
     await row('b').trigger('drop')
     expect(t.calls).toEqual([])
+  })
+
+  it('keeps the drop-inside highlight while the pointer crosses child elements (LW-202)', async () => {
+    mountTree()
+    await row('a1').trigger('dragstart')
+    const target = row('g')
+    const child = target.get('.luz-tree-node__twisty')
+    const lit = () => target.classes('luz-tree-node__row--drop')
+    await target.trigger('dragenter')
+    expect(lit()).toBe(true)
+    // Into a child element: enter(child) then leave(row) from the row's point of view.
+    await child.trigger('dragenter')
+    await target.trigger('dragleave')
+    expect(lit()).toBe(true)
+    // Back from the child to the row (enter(row), then leave(child)), then out of the row.
+    await target.trigger('dragenter')
+    await child.trigger('dragleave')
+    expect(lit()).toBe(true)
+    await target.trigger('dragleave')
+    expect(lit()).toBe(false)
+    // A drop clears it, and the next drag starts from zero.
+    await target.trigger('dragenter')
+    await target.trigger('drop')
+    expect(lit()).toBe(false)
+    await target.trigger('dragenter')
+    await target.trigger('dragleave')
+    expect(lit()).toBe(false)
+  })
+
+  it('TreeNodeItem outside ProjectTree fails with a clear error (LW-202)', () => {
+    const errors: unknown[] = []
+    expect(() =>
+      mount(TreeNodeItem, {
+        props: { node: sampleTree()[0]!, parentId: '', index: 0, depth: 0 },
+        global: { config: { errorHandler: (e) => { errors.push(e); throw e } } },
+      }),
+    ).toThrow('TreeNodeItem must be rendered inside ProjectTree')
   })
 
   it('has no hasContent toggle (G-04)', () => {
