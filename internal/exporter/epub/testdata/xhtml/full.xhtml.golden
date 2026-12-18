@@ -31,6 +31,7 @@
 <li><p>three</p>
 </li>
 </ol>
+<h2 id="sec-l4">Section heading at level 4</h2>
 <h3 class="epigraph">Epigraph heading</h3>
 <h2 data-role="org.example.title">Plugin heading</h2>
 <p id="fn-1" class="verse"><span id="v1">line one</span><br/>line two<sup><a epub:type="noteref" id="_fnref-3" href="#_fn-3">3</a></sup><a href="sec-02.xhtml#intro"> both</a></p>

@@ -97,6 +97,7 @@ const fullDoc = `[
  {"type":"bookImage","attrs":{"assetPath":"assets/plain.jpg","caption":null,"widthPercent":null,"anchorId":null}},
  {"type":"bulletList","content":[{"type":"listItem","content":[{"type":"paragraph","content":[{"type":"text","text":"dot"}]}]}]},
  {"type":"orderedList","attrs":{"start":3},"content":[{"type":"listItem","content":[{"type":"paragraph","content":[{"type":"text","text":"three"}]}]}]},
+ {"type":"heading","attrs":{"role":"section","level":4,"anchorId":"sec-l4"},"content":[{"type":"text","text":"Section heading at level 4"}]},
  {"type":"heading","attrs":{"role":"epigraph","level":3},"content":[{"type":"text","text":"Epigraph heading"}]},
  {"type":"heading","attrs":{"role":"org.example.title","level":2},"content":[{"type":"text","text":"Plugin heading"}]},
  {"type":"paragraph","attrs":{"role":"verse","anchorId":"fn-1"},"content":[
