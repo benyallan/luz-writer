@@ -1,5 +1,6 @@
 import { Editor, getSchema, type JSONContent } from '@tiptap/core'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { missingFrom, spec02Doc } from './spec02Fixture'
 import {
   CLOSED_SCHEMA_MARKS,
   createSchemaExtensions,
@@ -164,6 +165,25 @@ describe('closed schema marks', () => {
   })
 })
 
+describe('shared spec02 example (LW-197)', () => {
+  it('keeps every mark of the Go fixture, combined marks included', () => {
+    const doc = spec02Doc()
+    expect(missingFrom(makeEditor(structuredClone(doc)).getJSON(), doc)).toEqual([])
+  })
+})
+
+describe('code combines with other marks (LW-197)', () => {
+  it('applies bold and code together from commands, in either order', () => {
+    for (const order of [['toggleBold', 'toggleCode'], ['toggleCode', 'toggleBold']] as const) {
+      const editor = makeEditor(docOf({ type: 'text', text: 'mixed' }))
+      editor.commands.setTextSelection({ from: 1, to: 6 })
+      for (const cmd of order) expect(editor.commands[cmd]()).toBe(true)
+      const marks = (editor.getJSON().content?.[0]?.content?.[0]?.marks ?? []).map((m) => m.type).sort()
+      expect(marks).toEqual(['bold', 'code'])
+    }
+  })
+})
+
 describe('crossRef Ctrl/Cmd+Click navigation', () => {
   const ref = { type: 'crossRef', attrs: { targetNodeId: NODE_ID, targetAnchorId: 'cap-01', displayMode: 'selection' } }
 
@@ -237,6 +257,31 @@ describe('externalLink opening', () => {
     const { doc, inside } = refDoc([link('https://example.com')])
     expect(click(makeEditor(doc, { onOpenExternal }), inside).handled).toBe(false)
     expect(onOpenExternal).not.toHaveBeenCalled()
+  })
+
+  it('stops a middle-click (auxclick) from opening a link of the document (LW-197)', () => {
+    const { doc } = refDoc([link('https://example.com')])
+    const anchor = makeEditor(doc).view.dom.querySelector('a')
+    const event = new MouseEvent('auxclick', { bubbles: true, cancelable: true, button: 1 })
+    anchor?.dispatchEvent(event)
+    expect(event.defaultPrevented).toBe(true)
+  })
+
+  it.each(['javascript:alert(1)', 'file:///etc/passwd', 'JaVaScRiPt:x', 'data:text/html,x', 'java\tscript:x', 'mailto:', 'relative/path'])(
+    'pasted HTML with href %j keeps the text without a link (D-17)',
+    (href) => {
+      const a = document.createElement('a')
+      a.setAttribute('href', href)
+      a.textContent = 'click me'
+      const json = makeEditor(`<p>${a.outerHTML}</p>`).getJSON()
+      expect(JSON.stringify(json)).not.toContain('externalLink')
+      expect(JSON.stringify(json)).toContain('click me')
+    },
+  )
+
+  it.each(['https://example.com/x', ' HTTP://EXAMPLE.COM ', 'mailto:a@b.c'])('pasted HTML with href %j becomes a link', (href) => {
+    const json = makeEditor(`<p><a href="${href}">ok</a></p>`).getJSON()
+    expect(JSON.stringify(json)).toContain('"externalLink"')
   })
 
   it('stops the webview from following a link of the document', () => {

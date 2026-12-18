@@ -25,6 +25,21 @@ export function isOpenableUrl(url: string): boolean {
 }
 
 /**
+ * Mirror of Go's linkURLProblem (internal/compiler/ast/validate.go, D-17): whether url may be
+ * stored in an externalLink. The scheme, read after trimming whitespace (and U+FEFF), must be
+ * http, https or mailto in any letter case, with a target after it; control characters are
+ * refused anywhere.
+ */
+export function isAllowedLinkUrl(url: string): boolean {
+  const t = url.replace(/^[\s\uFEFF]+|[\s\uFEFF]+$/g, '')
+  // eslint-disable-next-line no-control-regex
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(t)) return false
+  const m = /^([A-Za-z][A-Za-z0-9+.-]*):(.*)$/s.exec(t)
+  if (!m || m[2] === '') return false
+  return ['http', 'https', 'mailto'].includes((m[1] ?? '').toLowerCase())
+}
+
+/**
  * externalLink{url, title} (02-ast.min.md §INLINE MARKS). The link never opens
  * inside the webview: a plain click only places the cursor, and Ctrl/Cmd+Click
  * hands an http(s) URL to onOpenExternal. Not inclusive, like crossRef.
@@ -53,7 +68,8 @@ export const ExternalLink = Mark.create<ExternalLinkOptions>({
   },
 
   parseHTML() {
-    return [{ tag: 'a[href]' }]
+    // Pasted HTML may carry any href: only D-17 schemes become a link, the rest stays plain text.
+    return [{ tag: 'a[href]', getAttrs: (el) => (isAllowedLinkUrl(el.getAttribute('href') ?? '') ? null : false) }]
   },
 
   renderHTML({ HTMLAttributes }) {
@@ -82,6 +98,12 @@ export const ExternalLink = Mark.create<ExternalLinkOptions>({
           handleDOMEvents: {
             // The webview must never follow a link of the document itself.
             click(_view, event) {
+              const target = event.target
+              if (target instanceof Element && target.closest('a')) event.preventDefault()
+              return false
+            },
+            // Middle-click (open in a new window) neither (LW-197).
+            auxclick(_view, event) {
               const target = event.target
               if (target instanceof Element && target.closest('a')) event.preventDefault()
               return false

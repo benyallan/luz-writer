@@ -1,4 +1,5 @@
 import type { Extensions } from '@tiptap/core'
+import Code from '@tiptap/extension-code'
 import StarterKit from '@tiptap/starter-kit'
 import { Subscript, Superscript, Underline } from './marks/coreMarks'
 import { CrossRef, type CrossRefNavigation } from './marks/crossRef'
@@ -66,10 +67,15 @@ export interface SchemaOptions {
  * the history, dropcursor and gapcursor behaviours; its codeBlock and
  * horizontalRule nodes are outside the closed schema and disabled. The other
  * six marks of the closed schema are Luz extensions.
+ *
+ * StarterKit's `code` excludes every other mark (`excludes: '_'`); the closed
+ * schema lets code combine with any mark (a document may hold bold+code), so it
+ * is replaced by a `code` that excludes nothing (LW-197).
  */
 export function createSchemaExtensions(options: SchemaOptions = {}): Extensions {
   return [
-    StarterKit.configure({ codeBlock: false, horizontalRule: false }),
+    StarterKit.configure({ codeBlock: false, horizontalRule: false, code: false }),
+    Code.extend({ excludes: '' }),
     BlockAttrsExtension,
     PluginDataExtension,
     SemanticContainer,
@@ -100,4 +106,4 @@ export type { SceneBreakOrnament } from './nodes/sceneBreak'
 export { SCENE_BREAK_ORNAMENTS } from './nodes/sceneBreak'
 export { CROSS_REF_DISPLAY_MODES } from './marks/crossRef'
 export type { CrossRefDisplayMode, CrossRefNavigation } from './marks/crossRef'
-export { isOpenableUrl } from './marks/externalLink'
+export { isAllowedLinkUrl, isOpenableUrl } from './marks/externalLink'
