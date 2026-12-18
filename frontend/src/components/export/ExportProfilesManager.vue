@@ -212,6 +212,7 @@ function openPreamble(p: ExportProfile): void {
           :compositions="store.compositions"
           :problems="store.problems.get(selected.id) ?? {}"
           :taken-slugs="store.takenSlugs(selected)"
+          :saved-slug="store.savedSlug(selected.id)"
           @update:model-value="onEdit"
           @open-preamble="openPreamble(selected)"
         />

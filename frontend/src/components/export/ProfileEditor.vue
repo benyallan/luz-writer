@@ -20,6 +20,8 @@ const props = defineProps<{
   compositions: readonly BuildComposition[]
   problems: Record<string, string>
   takenSlugs: ReadonlySet<string>
+  /** The slug saved in the project; undefined for a profile not saved yet. */
+  savedSlug?: string | undefined
 }>()
 const emit = defineEmits<{ 'update:modelValue': [value: ExportProfile]; 'open-preamble': [] }>()
 
@@ -30,10 +32,13 @@ function patch(next: Partial<ExportProfile>): void {
   emit('update:modelValue', { ...p.value, ...next })
 }
 
-/** Slug follows the name until the author edits it by hand. */
+/**
+ * The slug follows the name only for a profile not saved yet, until the author edits the slug by
+ * hand: renaming a saved profile keeps its slug, so its output file name does not change.
+ */
 const slugTouched = ref(false)
 function onName(name: string): void {
-  if (slugTouched.value) patch({ name })
+  if (slugTouched.value || props.savedSlug !== undefined) patch({ name })
   else patch({ name, slug: uniqueSlug(slugify(name), props.takenSlugs) })
 }
 function onSlug(slug: string): void {

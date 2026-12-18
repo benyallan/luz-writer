@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { createPinia, setActivePinia } from 'pinia'
 import { nextTick } from 'vue'
@@ -79,6 +81,16 @@ describe('slugs (D-12 mirror of Go workspace.Slugify / UniqueSlug)', () => {
     expect(slugify(title)).toBe(slug)
   })
 
+  // The cases Go's Slugify gives, from the file its parity test keeps current (LW-208):
+  // internal/domain/workspace/testdata/slugify_parity.json.
+  const parity = JSON.parse(
+    readFileSync(resolve(import.meta.dirname, '../../../../internal/domain/workspace/testdata/slugify_parity.json'), 'utf8'),
+  ) as { title: string; slug: string }[]
+  it('has the Go parity cases', () => expect(parity.length).toBeGreaterThan(30))
+  it.each(parity.map((c) => [c.title, c.slug]))('matches Go: slugify(%j) = %j', (title, slug) => {
+    expect(slugify(title)).toBe(slug)
+  })
+
   it('uniqueSlug adds -2, -3 and keeps within 64 chars', () => {
     expect(uniqueSlug('print', new Set())).toBe('print')
     expect(uniqueSlug('print', new Set(['print', 'print-2']))).toBe('print-3')
@@ -92,6 +104,13 @@ describe('profileProblems', () => {
   it('accepts the Go default profile', () => {
     const p = profile()
     expect(profileProblems(p, [p], modes)).toEqual({})
+  })
+
+  it('hints a slug longer than 64 characters (LW-208)', () => {
+    const p = profile({ slug: 'a'.repeat(65) })
+    expect(profileProblems(p, [p], modes).slug).toBe('Use at most 64 characters (now 65).')
+    const ok = profile({ slug: 'a'.repeat(64) })
+    expect(profileProblems(ok, [ok], modes).slug).toBeUndefined()
   })
 
   it('hints a duplicate slug and bad slugs', () => {

@@ -85,7 +85,9 @@ describe('ExportProfilesManager', () => {
     const w = await mountManager()
     expect(items(w)).toEqual(['Print'])
     await w.get('[data-testid="luz-profile-name"]').setValue('Impressão A5')
-    expect(w.get('[data-testid="luz-profile-slug"]').element).toHaveProperty('value', 'impressao-a5')
+    // A saved profile keeps its slug, so its output file name does not change (LW-208).
+    expect(w.get('[data-testid="luz-profile-slug"]').element).toHaveProperty('value', 'print')
+    await w.get('[data-testid="luz-profile-slug"]').setValue('impressao-a5')
     await w.get('[data-testid="luz-profile-trimWidthMm"]').setValue('140')
     await w.get('[data-testid="luz-profile-trimWidthMm"]').trigger('change')
     await w.get('[data-testid="luz-export-save"]').trigger('click')
@@ -104,6 +106,23 @@ describe('ExportProfilesManager', () => {
     await w.get('[data-testid="luz-export-delete"]').trigger('click')
     await w.get('[data-testid="luz-export-delete"]').trigger('click')
     expect(items(w)).toEqual(['Print', 'New PDF'])
+  })
+
+  it('derives the slug from the name only for a profile not saved yet (LW-208)', async () => {
+    const w = await mountManager()
+    await w.get('[data-testid="luz-export-add"]').trigger('click')
+    await w.get('[data-testid="luz-profile-name"]').setValue('Þór Ebook')
+    expect(w.get('[data-testid="luz-profile-slug"]').element).toHaveProperty('value', 'thor-ebook')
+    await w.get('[data-testid="luz-profile-slug"]').setValue('mine')
+    await w.get('[data-testid="luz-profile-name"]').setValue('Other')
+    expect(w.get('[data-testid="luz-profile-slug"]').element).toHaveProperty('value', 'mine')
+  })
+
+  it('hints a slug over 64 characters before Go rejects it (LW-208)', async () => {
+    const w = await mountManager()
+    await w.get('[data-testid="luz-profile-slug"]').setValue('a'.repeat(65))
+    expect(w.get('[data-testid="luz-profile-slug-hint"]').text()).toContain('at most 64')
+    expect(w.get('[data-testid="luz-export-save"]').attributes('disabled')).toBeDefined()
   })
 
   it('shows a duplicate slug hint and blocks Save', async () => {

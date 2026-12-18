@@ -65,20 +65,69 @@ export const DEFAULT_GEOMETRY: PageGeometry = {
 
 const MAX_SLUG = 64
 
-/** Mirror of Go's workspace.Slugify (D-12): ASCII-folded, lowercase kebab, max 64, "untitled". */
+export const MAX_SLUG_LENGTH = MAX_SLUG
+
+const fold = (chars: string, to: string): [string, string][] => [...chars].map((c) => [c, to])
+
+/**
+ * Go's latinFold (internal/domain/workspace/slug.go): the lowercase letters of Latin-1
+ * Supplement and Latin Extended-A and their ASCII forms. Anything else that is not [a-z0-9]
+ * separates words; there is no Unicode normalisation (ﬁ, ², fullwidth letters separate too).
+ */
+const LATIN_FOLD: ReadonlyMap<string, string> = new Map([
+  ...fold('àáâãäåāăą', 'a'),
+  ...fold('æ', 'ae'),
+  ...fold('çćĉċč', 'c'),
+  ...fold('ďđð', 'd'),
+  ...fold('èéêëēĕėęě', 'e'),
+  ...fold('ĝğġģ', 'g'),
+  ...fold('ĥħ', 'h'),
+  ...fold('ìíîïĩīĭįı', 'i'),
+  ...fold('ĳ', 'ij'),
+  ...fold('ĵ', 'j'),
+  ...fold('ķĸ', 'k'),
+  ...fold('ĺļľŀł', 'l'),
+  ...fold('ñńņňŉŋ', 'n'),
+  ...fold('òóôõöøōŏő', 'o'),
+  ...fold('œ', 'oe'),
+  ...fold('ŕŗř', 'r'),
+  ...fold('śŝşšſ', 's'),
+  ...fold('ß', 'ss'),
+  ...fold('ţťŧ', 't'),
+  ...fold('þ', 'th'),
+  ...fold('ùúûüũūŭůűų', 'u'),
+  ...fold('ŵ', 'w'),
+  ...fold('ýÿŷ', 'y'),
+  ...fold('źżž', 'z'),
+])
+
+/** Go's foldRune for one lowercase code point: itself for [a-z0-9], LATIN_FOLD, or "" (a separator). */
+function foldChar(c: string): string {
+  return /^[a-z0-9]$/.test(c) ? c : (LATIN_FOLD.get(c) ?? '')
+}
+
+/**
+ * Mirror of Go's workspace.Slugify (D-12), code point by code point: combining marks fold to
+ * nothing, each lowercased letter goes through Go's fold table, every run of other characters
+ * becomes one dash; leading and trailing dashes go, the result is cut to 64, "untitled" if empty.
+ */
 export function slugify(title: string): string {
-  const folded = title
-    .normalize('NFKD')
-    .replace(/\p{Mn}/gu, '')
-    .toLowerCase()
-    .replace(/ß/g, 'ss')
-    .replace(/æ/g, 'ae')
-    .replace(/œ/g, 'oe')
-    .replace(/ø/g, 'o')
-    .replace(/đ/g, 'd')
-    .replace(/ł/g, 'l')
-  const s = folded.replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '')
-  const cut = s.slice(0, MAX_SLUG).replace(/-+$/g, '')
+  let out = ''
+  let pendingDash = false
+  for (const ch of title) {
+    if (/\p{Mn}/u.test(ch)) continue
+    // Go lowercases one rune to one rune; JS may give more (İ -> i + U+0307): marks drop out.
+    let folded = ''
+    for (const l of ch.toLowerCase()) if (!/\p{Mn}/u.test(l)) folded += foldChar(l)
+    if (folded === '') {
+      pendingDash = true
+      continue
+    }
+    if (pendingDash && out !== '') out += '-'
+    pendingDash = false
+    out += folded
+  }
+  const cut = out.slice(0, MAX_SLUG).replace(/^-+|-+$/g, '')
   return cut || 'untitled'
 }
 
@@ -110,6 +159,7 @@ export function profileProblems(
   if (p.name.trim() === '') out.name = 'Give the profile a name.'
   if (p.slug === '') out.slug = 'The short name cannot be empty.'
   else if (!/^[a-z0-9]+(-[a-z0-9]+)*$/.test(p.slug)) out.slug = 'Use lowercase letters, digits and dashes.'
+  else if (p.slug.length > MAX_SLUG) out.slug = `Use at most ${MAX_SLUG} characters (now ${p.slug.length}).`
   else if (all.some((o) => o !== p && o.slug === p.slug)) out.slug = `"${p.slug}" is already used by another profile.`
   const mode = compositionModes.get(p.compositionId)
   if (mode === undefined) out.compositionId = 'Choose a composition.'
@@ -175,6 +225,11 @@ export const useExportProfilesStore = defineStore('exportProfiles', () => {
   const problems = computed(() => new Map(draft.value.map((p) => [p.id, profileProblems(p, draft.value, compositionModes.value)])))
   const invalidCount = computed(() => [...problems.value.values()].filter((p) => Object.keys(p).length > 0).length)
   const canSave = computed(() => dirty.value && !saving.value && invalidCount.value === 0)
+
+  /** The slug of profile id as saved in the project, or undefined when it was never saved. */
+  function savedSlug(id: string): string | undefined {
+    return saved.value.find((p) => p.id === id)?.slug
+  }
 
   function get(id: string): ExportProfile | undefined {
     return draft.value.find((p) => p.id === id)
@@ -259,5 +314,5 @@ export const useExportProfilesStore = defineStore('exportProfiles', () => {
     }
   }
 
-  return { draft, dirty, saving, error, compositions, compositionModes, problems, invalidCount, canSave, get, create, duplicate, remove, update, save, revert, takenSlugs }
+  return { draft, dirty, saving, error, compositions, compositionModes, problems, invalidCount, canSave, get, savedSlug, create, duplicate, remove, update, save, revert, takenSlugs }
 })
