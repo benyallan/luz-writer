@@ -1,0 +1,478 @@
+package plugins
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path"
+	"path/filepath"
+	"slices"
+	"sort"
+	"sync"
+
+	"github.com/oklog/ulid/v2"
+	"golang.org/x/mod/semver"
+
+	"github.com/benyallan/luz-writer/internal/platform/fsutil"
+)
+
+// Registry errors.
+var (
+	// ErrPluginNotFound: no installed plugin has the given id.
+	ErrPluginNotFound = errors.New("plugins: plugin not installed")
+	// ErrPluginDowngrade: Install was given an older version than the one
+	// installed. Uninstall first to go back.
+	ErrPluginDowngrade = errors.New("plugins: a newer version is already installed")
+	// ErrRegistryState: plugins.json could not be read or has an unknown
+	// schemaVersion.
+	ErrRegistryState = errors.New("plugins: invalid registry state")
+)
+
+// Registry layout below the data directory.
+const (
+	pluginsDir        = "plugins"
+	stateFile         = "plugins/plugins.json"
+	stateSchema       = "1.0.0"
+	stagingPrefix     = ".staging-"
+	pluginDirPerm     = 0o755
+	maxStateFileBytes = 4 << 20
+)
+
+// InstalledPluginInfo describes one installed plugin. Permissions are the
+// ones its manifest declares; ApprovedPermissions are the ones the user
+// approved by enabling it. Source is the ID of the source it came from.
+type InstalledPluginInfo struct {
+	ID                  string             `json:"id"`
+	Name                string             `json:"name"`
+	Version             string             `json:"version"`
+	Publisher           string             `json:"publisher"`
+	Enabled             bool               `json:"enabled"`
+	Permissions         []PluginPermission `json:"permissions"`
+	ApprovedPermissions []PluginPermission `json:"approvedPermissions"`
+	Source              string             `json:"source"`
+}
+
+// stateRecord is one plugin in plugins.json. The manifest itself is read
+// back from <id>/<version>/plugin.json.
+type stateRecord struct {
+	ID                  string             `json:"id"`
+	Version             string             `json:"version"`
+	Enabled             bool               `json:"enabled"`
+	ApprovedPermissions []PluginPermission `json:"approvedPermissions"`
+	Source              string             `json:"source"`
+}
+
+type stateDoc struct {
+	SchemaVersion string        `json:"schemaVersion"`
+	Plugins       []stateRecord `json:"plugins"`
+}
+
+type installed struct {
+	rec      stateRecord
+	manifest PluginManifest
+}
+
+// Registry installs, lists, enables, disables and uninstalls plugins kept in
+// <dataDir>/plugins (references/05 §SOURCES):
+//
+//	<dataDir>/plugins/plugins.json        state, written atomically
+//	<dataDir>/plugins/<id>/<version>/     the extracted, verified package
+//
+// Every file-system call goes through an *os.Root opened on dataDir, and the
+// plugins/<id> chain is checked to contain no symlink before a package is
+// extracted. A Registry is safe for concurrent use.
+type Registry struct {
+	dataDir string
+	trust   TrustStore
+
+	mu      sync.RWMutex
+	plugins map[string]*installed
+}
+
+// NewRegistry opens the registry in dataDir, creating <dataDir>/plugins when
+// missing, and loads plugins.json. A plugin listed there whose plugin.json
+// is missing or invalid is dropped (and leaves plugins.json at the next
+// change). Leftover staging directories of an interrupted Install are
+// removed. A plugins.json that cannot be decoded wraps ErrRegistryState.
+func NewRegistry(dataDir string, trust TrustStore) (*Registry, error) {
+	if trust == nil {
+		return nil, errors.New("plugins: NewRegistry: nil TrustStore")
+	}
+	r := &Registry{dataDir: dataDir, trust: trust, plugins: map[string]*installed{}}
+	root, err := r.openRoot()
+	if err != nil {
+		return nil, err
+	}
+	defer root.Close()
+
+	raw, err := readRootFile(root, stateFile)
+	if errors.Is(err, fs.ErrNotExist) {
+		return r, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("%w: %w", ErrRegistryState, err)
+	}
+	var doc stateDoc
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		return nil, fmt.Errorf("%w: %w", ErrRegistryState, err)
+	}
+	if doc.SchemaVersion != stateSchema {
+		return nil, fmt.Errorf("%w: schemaVersion %q, want %q", ErrRegistryState, doc.SchemaVersion, stateSchema)
+	}
+	for _, rec := range doc.Plugins {
+		if !validPluginID(rec.ID) || r.plugins[rec.ID] != nil || !semverRe.MatchString(rec.Version) {
+			continue
+		}
+		mb, err := readRootFile(root, path.Join(pluginsDir, rec.ID, rec.Version, ManifestFile))
+		if err != nil {
+			continue
+		}
+		m, err := ParseManifest(mb)
+		if err != nil || m.ID != rec.ID || m.Version != rec.Version {
+			continue
+		}
+		rec.ApprovedPermissions = keepDeclared(rec.ApprovedPermissions, m.Permissions)
+		r.plugins[rec.ID] = &installed{rec: rec, manifest: m}
+	}
+	for id := range r.plugins {
+		removeStaging(root, id)
+	}
+	return r, nil
+}
+
+// Install fetches ref from src, verifies the package with ReadPackage and
+// installs it disabled, with no approved permissions.
+//
+//   - The same id and version already installed: nothing changes and the
+//     current info is returned.
+//   - A newer version: it is extracted next to the old one, recorded, and
+//     the old version directory is removed. Approvals the new version still
+//     declares are kept; the plugin stays enabled only when it asks for no
+//     permission the user has not approved.
+//   - An older version: ErrPluginDowngrade.
+//
+// Every package rejection wraps ErrPluginSignature (bridges map it to
+// ERR_PLUGIN_SIGNATURE) and leaves the registry unchanged.
+func (r *Registry) Install(ctx context.Context, src PluginSourceProvider, ref string) (InstalledPluginInfo, error) {
+	if src == nil {
+		return InstalledPluginInfo{}, fmt.Errorf("%w: nil source", ErrInvalidSource)
+	}
+	p, err := src.Fetch(ctx, ref)
+	if err != nil {
+		return InstalledPluginInfo{}, err
+	}
+	if err := ctx.Err(); err != nil {
+		return InstalledPluginInfo{}, err
+	}
+	pkg, err := ReadPackage(p, r.trust)
+	if err != nil {
+		return InstalledPluginInfo{}, err
+	}
+	m := pkg.Manifest
+
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	old := r.plugins[m.ID]
+	if old != nil {
+		switch c := compareVersions(m.Version, old.rec.Version); {
+		case c == 0:
+			return old.info(), nil
+		case c < 0:
+			return InstalledPluginInfo{}, fmt.Errorf("%w: %s %s is installed, got %s", ErrPluginDowngrade, m.ID, old.rec.Version, m.Version)
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		return InstalledPluginInfo{}, err
+	}
+
+	root, err := r.openRoot()
+	if err != nil {
+		return InstalledPluginInfo{}, err
+	}
+	defer root.Close()
+
+	idDir := path.Join(pluginsDir, m.ID)
+	if err := mkdirNoSymlink(root, idDir); err != nil {
+		return InstalledPluginInfo{}, err
+	}
+	verDir := path.Join(idDir, m.Version)
+	// A directory left by an install that never reached plugins.json.
+	if err := root.RemoveAll(verDir); err != nil {
+		return InstalledPluginInfo{}, fmt.Errorf("plugins: install %s: %w", m.ID, err)
+	}
+	staging := path.Join(idDir, stagingPrefix+ulid.Make().String())
+	if err := pkg.ExtractTo(filepath.Join(r.dataDir, filepath.FromSlash(staging))); err != nil {
+		_ = root.RemoveAll(staging)
+		return InstalledPluginInfo{}, err
+	}
+	if err := root.Rename(staging, verDir); err != nil {
+		_ = root.RemoveAll(staging)
+		return InstalledPluginInfo{}, fmt.Errorf("plugins: install %s: %w", m.ID, err)
+	}
+
+	rec := stateRecord{ID: m.ID, Version: m.Version, Source: src.ID(), ApprovedPermissions: []PluginPermission{}}
+	if old != nil {
+		rec.ApprovedPermissions = keepDeclared(old.rec.ApprovedPermissions, m.Permissions)
+		rec.Enabled = old.rec.Enabled && len(rec.ApprovedPermissions) == len(m.Permissions)
+	}
+	next := &installed{rec: rec, manifest: m}
+	r.plugins[m.ID] = next
+	if err := r.save(root); err != nil {
+		if old != nil {
+			r.plugins[m.ID] = old
+		} else {
+			delete(r.plugins, m.ID)
+		}
+		_ = root.RemoveAll(verDir)
+		return InstalledPluginInfo{}, err
+	}
+	if old != nil {
+		_ = root.RemoveAll(path.Join(idDir, old.rec.Version))
+	}
+	return next.info(), nil
+}
+
+// List returns every installed plugin, sorted by ID.
+func (r *Registry) List() []InstalledPluginInfo {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	out := make([]InstalledPluginInfo, 0, len(r.plugins))
+	for _, p := range r.plugins {
+		out = append(out, p.info())
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
+	return out
+}
+
+// SetEnabled enables or disables a plugin and persists it. Enabling is the
+// user's approval of every permission the manifest declares (references/05
+// §SANDBOX APPROVAL), so they become ApprovedPermissions; disabling keeps
+// the approvals. An unknown id returns ErrPluginNotFound.
+func (r *Registry) SetEnabled(id string, on bool) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	p := r.plugins[id]
+	if p == nil {
+		return fmt.Errorf("%w: %q", ErrPluginNotFound, id)
+	}
+	root, err := r.openRoot()
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+
+	prev := p.rec
+	p.rec.Enabled = on
+	if on {
+		p.rec.ApprovedPermissions = slices.Clone(p.manifest.Permissions)
+	}
+	if err := r.save(root); err != nil {
+		p.rec = prev
+		return err
+	}
+	return nil
+}
+
+// Uninstall removes a plugin from plugins.json and deletes its directory.
+// An unknown id returns ErrPluginNotFound.
+func (r *Registry) Uninstall(id string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	p := r.plugins[id]
+	if p == nil {
+		return fmt.Errorf("%w: %q", ErrPluginNotFound, id)
+	}
+	root, err := r.openRoot()
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+
+	delete(r.plugins, id)
+	if err := r.save(root); err != nil {
+		r.plugins[id] = p
+		return err
+	}
+	if err := root.RemoveAll(path.Join(pluginsDir, id)); err != nil {
+		return fmt.Errorf("plugins: uninstall %s: %w", id, err)
+	}
+	return nil
+}
+
+// ActiveManifests returns the manifests of the enabled plugins, sorted by
+// ID. Each is a deep copy.
+func (r *Registry) ActiveManifests() []PluginManifest {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	ids := make([]string, 0, len(r.plugins))
+	for id, p := range r.plugins {
+		if p.rec.Enabled {
+			ids = append(ids, id)
+		}
+	}
+	slices.Sort(ids)
+	out := make([]PluginManifest, 0, len(ids))
+	for _, id := range ids {
+		out = append(out, cloneManifest(r.plugins[id].manifest))
+	}
+	return out
+}
+
+func (p *installed) info() InstalledPluginInfo {
+	return InstalledPluginInfo{
+		ID:                  p.rec.ID,
+		Name:                p.manifest.Name,
+		Version:             p.rec.Version,
+		Publisher:           p.manifest.Publisher.Name,
+		Enabled:             p.rec.Enabled,
+		Permissions:         append([]PluginPermission{}, p.manifest.Permissions...),
+		ApprovedPermissions: append([]PluginPermission{}, p.rec.ApprovedPermissions...),
+		Source:              p.rec.Source,
+	}
+}
+
+// save writes plugins.json atomically. The caller holds r.mu.
+func (r *Registry) save(root *os.Root) error {
+	doc := stateDoc{SchemaVersion: stateSchema, Plugins: make([]stateRecord, 0, len(r.plugins))}
+	for _, p := range r.plugins {
+		rec := p.rec
+		if rec.ApprovedPermissions == nil {
+			rec.ApprovedPermissions = []PluginPermission{}
+		}
+		doc.Plugins = append(doc.Plugins, rec)
+	}
+	sort.Slice(doc.Plugins, func(i, j int) bool { return doc.Plugins[i].ID < doc.Plugins[j].ID })
+	if err := fsutil.WriteJSONAtomicInRoot(root, stateFile, doc); err != nil {
+		return fmt.Errorf("plugins: save state: %w", err)
+	}
+	return nil
+}
+
+// openRoot opens dataDir as a root and makes sure plugins/ exists and is a
+// real directory.
+func (r *Registry) openRoot() (*os.Root, error) {
+	if err := os.MkdirAll(r.dataDir, pluginDirPerm); err != nil {
+		return nil, fmt.Errorf("plugins: data dir: %w", err)
+	}
+	root, err := os.OpenRoot(r.dataDir)
+	if err != nil {
+		return nil, fmt.Errorf("plugins: data dir: %w", err)
+	}
+	if err := mkdirNoSymlink(root, pluginsDir); err != nil {
+		root.Close()
+		return nil, err
+	}
+	return root, nil
+}
+
+// mkdirNoSymlink creates every directory of the slash path rel inside root
+// and fails when any of them is not a real directory (a symlink included),
+// so ExtractTo, which works on an OS path, cannot be redirected.
+func mkdirNoSymlink(root *os.Root, rel string) error {
+	cur := ""
+	for _, seg := range splitSlash(rel) {
+		cur = path.Join(cur, seg)
+		err := root.Mkdir(cur, pluginDirPerm)
+		if err != nil && !errors.Is(err, fs.ErrExist) {
+			return fmt.Errorf("plugins: create %s: %w", cur, err)
+		}
+		fi, err := root.Lstat(cur)
+		if err != nil {
+			return fmt.Errorf("plugins: create %s: %w", cur, err)
+		}
+		if !fi.IsDir() {
+			return fmt.Errorf("plugins: %s is not a directory: %w", cur, fsutil.ErrPathTraversal)
+		}
+	}
+	return nil
+}
+
+func splitSlash(s string) []string {
+	var out []string
+	for s != "" {
+		i := 0
+		for i < len(s) && s[i] != '/' {
+			i++
+		}
+		if i > 0 {
+			out = append(out, s[:i])
+		}
+		if i == len(s) {
+			break
+		}
+		s = s[i+1:]
+	}
+	return out
+}
+
+// removeStaging deletes staging directories left in plugins/<id>.
+func removeStaging(root *os.Root, id string) {
+	dir := path.Join(pluginsDir, id)
+	f, err := root.Open(dir)
+	if err != nil {
+		return
+	}
+	names, _ := f.Readdirnames(-1)
+	f.Close()
+	for _, n := range names {
+		if len(n) > len(stagingPrefix) && n[:len(stagingPrefix)] == stagingPrefix {
+			_ = root.RemoveAll(path.Join(dir, n))
+		}
+	}
+}
+
+// readRootFile reads a regular file of at most maxStateFileBytes through
+// root.
+func readRootFile(root *os.Root, rel string) ([]byte, error) {
+	f, err := root.Open(rel)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	fi, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if !fi.Mode().IsRegular() || fi.Size() > maxStateFileBytes {
+		return nil, fmt.Errorf("%s: not a regular file of at most %d bytes", rel, maxStateFileBytes)
+	}
+	b := make([]byte, fi.Size())
+	if _, err := f.ReadAt(b, 0); err != nil && fi.Size() > 0 {
+		return nil, err
+	}
+	return b, nil
+}
+
+// keepDeclared returns the approved permissions the manifest still declares,
+// in declaration order.
+func keepDeclared(approved, declared []PluginPermission) []PluginPermission {
+	out := []PluginPermission{}
+	for _, p := range declared {
+		if slices.Contains(approved, p) {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+// compareVersions compares two SemVer 2.0.0 versions (build metadata
+// ignored).
+func compareVersions(a, b string) int {
+	return semver.Compare("v"+a, "v"+b)
+}
+
+func cloneManifest(m PluginManifest) PluginManifest {
+	b, err := json.Marshal(m)
+	if err != nil {
+		return m
+	}
+	var out PluginManifest
+	if err := json.Unmarshal(b, &out); err != nil {
+		return m
+	}
+	return out
+}
