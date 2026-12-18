@@ -174,8 +174,35 @@ describe('CompositionsEditor', () => {
     const TWICE: BuildComposition = { ...ALL, mode: 'split_per_node', selection: { strategy: 'explicit', nodeIds: ['b', 'b'], respectExcludeFlag: true } }
     mountEditor(manifest([TWICE]))
     expect(w.findAll('[data-testid="luz-composition-unit"]')).toHaveLength(2)
+    // Vue checks keys when it patches a keyed list, so re-render it (merged, then split again).
+    await w.get('[data-testid="luz-composition-mode-merged"]').trigger('change')
+    await w.get('[data-testid="luz-composition-mode-split_per_node"]').trigger('change')
+    expect(w.findAll('[data-testid="luz-composition-unit"]')).toHaveLength(2)
     expect(warn.mock.calls.some((c) => String(c[0]).includes('Duplicate keys'))).toBe(false)
     warn.mockRestore()
+  })
+
+  it('keeps an edit made while a save runs unsaved (LW-215)', async () => {
+    let finish!: () => void
+    t.call = <T>(method: string, args: unknown[]): Promise<T> => {
+      t.calls.push([method, args])
+      return new Promise<T>((r) => { finish = () => r(undefined as T) })
+    }
+    mountEditor()
+    await w.get('[data-testid="luz-composition-name"]').setValue('First')
+    await save().trigger('click')
+    await w.get('[data-testid="luz-composition-name"]').setValue('Second')
+    finish()
+    await flushPromises()
+    expect(t.saves()[0]![0]!.name).toBe('First')
+    expect(w.find('[data-testid="luz-compositions-dirty"]').exists()).toBe(true)
+    expect(save().attributes('disabled')).toBeUndefined()
+    await save().trigger('click')
+    finish()
+    await flushPromises()
+    expect(t.saves()).toHaveLength(2)
+    expect(t.saves()[1]![0]!.name).toBe('Second')
+    expect(w.find('[data-testid="luz-compositions-dirty"]').exists()).toBe(false)
   })
 
   it('keeps the saved list on screen until the manifest catches up', async () => {
