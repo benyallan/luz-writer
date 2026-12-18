@@ -628,3 +628,42 @@ func TestRunBatch_NoArtifactEndsWithFailed(t *testing.T) {
 		t.Fatalf("failed payload error = %#v", fp.Error)
 	}
 }
+
+// LW-187: a profile id given more than once runs once, at its first position, so two runs never
+// race on the same output files; unknown ids and a missing project are deduped the same way.
+func TestRunBatch_RepeatedIDRunsOnce(t *testing.T) {
+	hub := &recordingHub{}
+	var mu sync.Mutex
+	runs := map[string]int{}
+	pl := funcPipeline(func(_ context.Context, p workspace.ExportProfile, _ func(string, int)) ProfileResult {
+		mu.Lock()
+		runs[p.ID]++
+		mu.Unlock()
+		return okResult(p, 1)
+	})
+	b := newTestBatch(t, manifestWith(profile("A", "pdf", true), profile("B", "pdf", true)), hub, 4, map[string]Pipeline{"pdf": pl})
+	_, rs := b.RunBatch(context.Background(), []string{"B", "A", "B", "missing", "A", "missing"})
+	if got := resultIDs(rs); !slices.Equal(got, []string{"B", "A", "missing"}) {
+		t.Fatalf("results = %v, want [B A missing]", got)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if runs["A"] != 1 || runs["B"] != 1 {
+		t.Fatalf("runs = %v, want each profile once", runs)
+	}
+	for _, id := range []string{"A", "B"} {
+		got := hub.topicsFor(id)
+		if n := len(slices.DeleteFunc(slices.Clone(got), func(t string) bool { return t != events.TopicExportStarted })); n != 1 {
+			t.Fatalf("%s started more than once: %v", id, got)
+		}
+	}
+	if got := hub.topicsFor("missing"); !slices.Equal(got, []string{events.TopicExportFailed}) {
+		t.Fatalf("missing topics = %v, want one export:failed", got)
+	}
+
+	b = newTestBatch(t, fakeManifest{err: errors.New("no project open")}, hub, 4, map[string]Pipeline{"pdf": pl})
+	_, rs = b.RunBatch(context.Background(), []string{"A", "A"})
+	if len(rs) != 1 {
+		t.Fatalf("without a project: %d results, want 1", len(rs))
+	}
+}
