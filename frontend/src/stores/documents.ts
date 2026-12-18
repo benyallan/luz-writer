@@ -29,6 +29,8 @@ import { useWorkspaceStore } from './workspace'
 
 /** Debounce between the last edit of a burst and its save. */
 export const SAVE_DELAY_MS = 400
+/** How long saving waits for a running remote reload to decide before giving up (LW-227). */
+export const RELOAD_WAIT_MS = 5000
 
 /** TipTap/ProseMirror JSON of a node's `doc` (02-ast §FILE: Block is TipTap JSON). */
 export interface DocJSON {
@@ -207,10 +209,9 @@ export const useDocumentsStore = defineStore('documents', () => {
     if (i.refs > 0) return
     // A remote reload decides first: it replaces the document or raises a conflict. Saving the
     // held-back edits before that would write over the remote version (LW-217).
-    while (i.reloading && i.loading) {
-      await i.loading
-      if (i.refs > 0) return
-    }
+    // A reload that does not end in time keeps the entry (and its edits) instead (LW-227).
+    if (!(await reloadSettled(i))) return
+    if (i.refs > 0) return
     const entry = entries.get(nodeId)
     if (entry && !entry.conflict) await flush(nodeId)
     else await i.inflight
@@ -306,8 +307,34 @@ export const useDocumentsStore = defineStore('documents', () => {
   }
 
   /** Saves every entry with pending edits. */
+  /**
+   * Waits, at most RELOAD_WAIT_MS, until no remote reload of the node runs; false when one is
+   * still running then. Saving held-back edits before a reload decides (replace, or conflict)
+   * would write them over the remote version (LW-217, LW-227).
+   */
+  async function reloadSettled(i: Internal): Promise<boolean> {
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const timeout = new Promise<'timeout'>((resolve) => {
+      timer = setTimeout(() => resolve('timeout'), RELOAD_WAIT_MS)
+    })
+    try {
+      while (i.reloading && i.loading) {
+        if ((await Promise.race([i.loading, timeout])) === 'timeout') return false
+      }
+      return true
+    } finally {
+      clearTimeout(timer)
+    }
+  }
+
+  /** Saves every entry with pending edits, each once its running remote reload has decided;
+   *  an entry whose reload is still running after RELOAD_WAIT_MS is left unsaved. */
   async function flushAll(): Promise<void> {
-    await Promise.all([...entries.keys()].map((id) => flush(id)))
+    await Promise.all([...entries.keys()].map(async (id) => {
+      const i = internals.get(id)
+      if (i && !(await reloadSettled(i))) return
+      await flush(id)
+    }))
   }
 
   function get(nodeId: string): DocumentEntry | undefined {
@@ -320,6 +347,11 @@ export const useDocumentsStore = defineStore('documents', () => {
   // edits in conflict cannot be saved nor dropped silently, so they veto the switch.
   workspace.onBeforeProjectSwitch(async () => {
     await flushAll()
+    const reloading = [...entries.values()].filter((e) => e.dirty && internals.get(e.nodeId)?.reloading)
+    if (reloading.length > 0) {
+      const titles = reloading.map((e) => `“${nodeTitle(e.nodeId)}”`).join(', ')
+      return `${titles} is still reloading a change from another window: try again in a moment.`
+    }
     const blocked = [...entries.values()].filter((e) => e.conflict && e.dirty)
     if (blocked.length === 0) return null
     const titles = blocked.map((e) => `“${nodeTitle(e.nodeId)}”`).join(', ')
