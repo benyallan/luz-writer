@@ -271,9 +271,14 @@ func (b *TypographyBridge) checkCustomPreamble(root, rel string) (string, error)
 		if errors.Is(err, fsutil.ErrPathTraversal) {
 			return "must be a project-relative path inside the project", nil
 		}
-		return "", err
+		// Any other failure comes from the path itself (a part of it is a file, not a folder;
+		// a symlink loop): the user can fix it, so it is a field problem, not ERR_INTERNAL
+		// (LW-189). The underlying error holds the absolute path: it is not shown.
+		return "cannot be resolved inside the project: a part of the path is a file, not a folder, or a link that cannot be followed", nil
 	}
 	base := rel[strings.LastIndexAny(rel, `/\`)+1:]
+	// The extension check is case-sensitive on purpose (LW-189): D-39 says "ending in .tex",
+	// so "preamble.TEX" is refused with this message and the user renames it.
 	if !strings.HasSuffix(base, customPreambleExt) || base == customPreambleExt {
 		return "must name a " + customPreambleExt + " file", nil
 	}
