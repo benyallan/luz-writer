@@ -114,7 +114,7 @@ func (s *ProposalService) Add(nodeID string, p AnnotationProposal) error {
 // ast.ErrStaleAnchorText and leaves the file untouched; the proposal stays pending. An unknown id
 // returns ErrProposalNotFound and an accepted or rejected one ErrProposalResolved.
 func (s *ProposalService) Resolve(nodeID, proposalID string, accept bool, origin string) (*ast.NodeDocument, error) {
-	doc, rev, err := s.store.update(nodeID, func(doc *ast.NodeDocument) error {
+	doc, rev, err := s.store.UpdateWithRevision(nodeID, func(doc *ast.NodeDocument) error {
 		idx := -1
 		for i, a := range doc.Annotations {
 			if a.ID == proposalID && a.Kind == ast.KindSuggestion {

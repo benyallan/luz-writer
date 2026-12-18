@@ -344,7 +344,7 @@ func TestDocStore_MissingFile(t *testing.T) {
 	}
 }
 
-func TestDocStore_DeleteRemovesFileRevisionAndLockEntry(t *testing.T) {
+func TestDocStore_DeleteRemovesFileBumpsRevisionAndForgetsLock(t *testing.T) {
 	t.Parallel()
 	s, locks, root := newTestDocStore(t, nil)
 
@@ -364,8 +364,9 @@ func TestDocStore_DeleteRemovesFileRevisionAndLockEntry(t *testing.T) {
 	if _, err := s.Load(dsNodeA); !errors.Is(err, ErrNodeFileMissing) {
 		t.Fatalf("Load after Delete: err = %v, want ErrNodeFileMissing", err)
 	}
-	if r := s.Revision(dsNodeA); r != 0 {
-		t.Fatalf("Revision after Delete = %d, want 0", r)
+	// LW-193: Delete bumps the revision (1 save + 1 delete) instead of dropping it.
+	if r := s.Revision(dsNodeA); r != 2 {
+		t.Fatalf("Revision after Delete = %d, want 2", r)
 	}
 	if r := s.Revision(dsNodeB); r != 1 {
 		t.Fatalf("Delete of A changed B's revision to %d", r)
@@ -941,4 +942,247 @@ func TestDocStore_ConcurrentUpdatesAndSavesLoseNoUpdate(t *testing.T) {
 		t.Fatalf("final revision = %d, want %d", r, want)
 	}
 	assertNoTempFiles(t, root)
+}
+
+// LW-193 item 1: LoadWithRevision returns a document and the revision of exactly that document,
+// even while saves land. Each save i writes text "i" and becomes revision i.
+func TestDocStore_LoadWithRevisionPairsDocumentAndRevision(t *testing.T) {
+	t.Parallel()
+	s, _, _ := newTestDocStore(t, nil)
+	if _, err := s.Save(docWithText(dsNodeA, "1")); err != nil {
+		t.Fatal(err)
+	}
+	const saves = 60
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for i := 2; i <= saves; i++ {
+			if rev, err := s.Save(docWithText(dsNodeA, fmt.Sprint(i))); err != nil || rev != uint64(i) {
+				t.Errorf("save %d: rev %d, %v", i, rev, err)
+				return
+			}
+		}
+	}()
+	for range 4 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for range saves {
+				doc, rev, err := s.LoadWithRevision(dsNodeA)
+				if err != nil {
+					t.Errorf("LoadWithRevision: %v", err)
+					return
+				}
+				if got := paragraphTexts(*doc); len(got) != 1 || got[0] != fmt.Sprint(rev) {
+					t.Errorf("document %v paired with revision %d", got, rev)
+					return
+				}
+			}
+		}()
+	}
+	wg.Wait()
+
+	if _, _, err := s.LoadWithRevision(dsNodeB); !errors.Is(err, ErrNodeFileMissing) {
+		t.Fatalf("missing node: err = %v, want ErrNodeFileMissing", err)
+	}
+	if _, _, err := s.LoadWithRevision("../x"); !errors.Is(err, ErrInvalidNodeID) {
+		t.Fatalf("bad id: err = %v, want ErrInvalidNodeID", err)
+	}
+}
+
+// LW-193 item 2: a revision held from before a Delete never matches after the node is restored.
+func TestDocStore_NoRevisionABAAfterDeleteAndRestore(t *testing.T) {
+	t.Parallel()
+	s, _, _ := newTestDocStore(t, nil)
+	if err := s.Create(dsNodeA); err != nil {
+		t.Fatal(err)
+	}
+	_, stale, err := s.LoadWithRevision(dsNodeA)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Delete(dsNodeA); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Create(dsNodeA); err != nil { // restored under the same id
+		t.Fatal(err)
+	}
+	doc := docWithText(dsNodeA, "stale edit")
+	if err := s.SaveIfRevision(dsNodeA, &doc, stale); !errors.Is(err, ErrRevisionConflict) {
+		t.Fatalf("stale revision %d after delete+restore: err = %v, want ErrRevisionConflict", stale, err)
+	}
+	_, fresh, err := s.LoadWithRevision(dsNodeA)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SaveIfRevision(dsNodeA, &doc, fresh); err != nil {
+		t.Fatalf("fresh revision %d: %v", fresh, err)
+	}
+}
+
+// mutatingRoles accepts the core roles and, the first time it is consulted, changes the
+// caller's document behind the store's back (as a racing caller would).
+type mutatingRoles struct {
+	once   *sync.Once
+	target *ast.NodeDocument
+}
+
+func (r mutatingRoles) IsBlockRole(s string) bool {
+	r.once.Do(func() { r.target.Doc.Content[0].Content[0].Text = "MUTATED AFTER VALIDATION" })
+	return ast.CoreRoles{}.IsBlockRole(s)
+}
+func (mutatingRoles) IsSpanRole(string) bool { return false }
+
+// LW-193 item 3: SaveIfRevision and Replace validate and write one private copy, so a change to
+// the caller's document during the call is not written.
+func TestDocStore_WritesThePrivateCopyItValidated(t *testing.T) {
+	t.Parallel()
+	for _, name := range []string{"SaveIfRevision", "Replace"} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			doc := docWithText(dsNodeA, "validated")
+			doc.Doc.Content[0].Attrs = map[string]any{"role": "chapter"}
+			s, _, _ := newTestDocStore(t, mutatingRoles{once: &sync.Once{}, target: &doc})
+			if err := s.Create(dsNodeA); err != nil {
+				t.Fatal(err)
+			}
+			var err error
+			if name == "Replace" {
+				_, err = s.Replace(doc)
+			} else {
+				err = s.SaveIfRevision(dsNodeA, &doc, 0)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, err := s.Load(dsNodeA)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if texts := paragraphTexts(got); len(texts) != 1 || texts[0] != "validated" {
+				t.Fatalf("written %v, want the validated copy", texts)
+			}
+		})
+	}
+}
+
+// LW-193 item 6: Replace overwrites without decoding, never creates, and validates first.
+func TestDocStore_Replace(t *testing.T) {
+	t.Parallel()
+
+	t.Run("overwrites a corrupt file", func(t *testing.T) {
+		t.Parallel()
+		s, _, root := newTestDocStore(t, nil)
+		if err := s.Create(dsNodeA); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(dsNodeFile(root, dsNodeA), []byte("{corrupt"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.Load(dsNodeA); !errors.Is(err, ErrNodeFileCorrupt) {
+			t.Fatalf("setup: Load err = %v", err)
+		}
+		rev, err := s.Replace(docWithText(dsNodeA, "fixed"))
+		if err != nil || rev != 1 {
+			t.Fatalf("Replace = %d, %v; want 1", rev, err)
+		}
+		got, err := s.Load(dsNodeA)
+		if err != nil || paragraphTexts(got)[0] != "fixed" {
+			t.Fatalf("after Replace: %v %v", paragraphTexts(got), err)
+		}
+	})
+
+	t.Run("missing node is not created", func(t *testing.T) {
+		t.Parallel()
+		s, locks, root := newTestDocStore(t, nil)
+		if _, err := s.Replace(docWithText(dsNodeA, "x")); !errors.Is(err, ErrNodeFileMissing) {
+			t.Fatalf("err = %v, want ErrNodeFileMissing", err)
+		}
+		if _, err := os.Stat(dsNodeFile(root, dsNodeA)); !errors.Is(err, fs.ErrNotExist) {
+			t.Fatalf("Replace created the file: %v", err)
+		}
+		if n := locks.entryCount(); n != 0 {
+			t.Fatalf("%d lock entries left for an absent node", n)
+		}
+	})
+
+	t.Run("invalid document leaves the file untouched", func(t *testing.T) {
+		t.Parallel()
+		s, _, root := newTestDocStore(t, nil)
+		if _, err := s.Save(docWithText(dsNodeA, "keep")); err != nil {
+			t.Fatal(err)
+		}
+		before := readFile(t, dsNodeFile(root, dsNodeA))
+		bad := docWithText(dsNodeA, "x")
+		bad.Doc.Content[0].Type = "nope"
+		if _, err := s.Replace(bad); !errors.Is(err, ast.ErrValidationFailed) {
+			t.Fatalf("err = %v, want ErrValidationFailed", err)
+		}
+		if !bytes.Equal(readFile(t, dsNodeFile(root, dsNodeA)), before) || s.Revision(dsNodeA) != 1 {
+			t.Fatal("file or revision changed after a rejected Replace")
+		}
+	})
+}
+
+// LW-193 item 5: UpdateWithRevision returns the revision of its own write.
+func TestDocStore_UpdateWithRevisionReturnsItsRevision(t *testing.T) {
+	t.Parallel()
+	s, _, _ := newTestDocStore(t, nil)
+	if _, err := s.Save(docWithText(dsNodeA, "a")); err != nil {
+		t.Fatal(err)
+	}
+	doc, rev, err := s.UpdateWithRevision(dsNodeA, func(d *ast.NodeDocument) error {
+		appendParagraph(d, "b")
+		return nil
+	})
+	if err != nil || rev != 2 || s.Revision(dsNodeA) != 2 {
+		t.Fatalf("UpdateWithRevision = rev %d, %v; Revision %d", rev, err, s.Revision(dsNodeA))
+	}
+	if got := paragraphTexts(*doc); len(got) != 2 {
+		t.Fatalf("returned document %v", got)
+	}
+}
+
+// LW-193 item 4: plain Save and Update on one node, concurrently, serialize: every write
+// counts once in the revision and the file always decodes.
+func TestDocStore_ConcurrentSaveAndUpdate(t *testing.T) {
+	t.Parallel()
+	s, _, _ := newTestDocStore(t, nil)
+	if _, err := s.Save(docWithText(dsNodeA, "base")); err != nil {
+		t.Fatal(err)
+	}
+	const each = 25
+	var wg sync.WaitGroup
+	for w := range 3 {
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			for i := range each {
+				if _, err := s.Save(docWithText(dsNodeA, fmt.Sprintf("save-%d-%d", w, i))); err != nil {
+					t.Errorf("Save: %v", err)
+					return
+				}
+			}
+		}()
+		go func() {
+			defer wg.Done()
+			for range each {
+				if _, err := s.Update(dsNodeA, func(d *ast.NodeDocument) error {
+					appendParagraph(d, "upd")
+					return nil
+				}); err != nil {
+					t.Errorf("Update: %v", err)
+					return
+				}
+			}
+		}()
+	}
+	wg.Wait()
+	if got, want := s.Revision(dsNodeA), uint64(1+2*3*each); got != want {
+		t.Fatalf("revision = %d, want %d", got, want)
+	}
+	if _, err := s.Load(dsNodeA); err != nil {
+		t.Fatalf("final Load: %v", err)
+	}
 }

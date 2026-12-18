@@ -174,11 +174,12 @@ func (b *DocumentBridge) LoadNodeDocument(nodeID string) (*ast.NodeDocument, err
 // then publishes document:updated {nodeId, originWindowId, revision} with origin
 // originWindowID, so the window that saved can ignore its own echo.
 //
-// The write is a DocStore.Update read-modify-write that replaces the stored document with a
-// private copy of doc: it serializes with every other writer of the node (concurrent saves,
-// ProposalService) so none is lost half-way, and it never creates a file, so a save that races
-// with DeleteNode cannot resurrect the deleted node. The contract carries no base revision, so
-// the last save wins; the revision in the event is the exact revision of this write.
+// The write is a DocStore.Replace of a private copy of doc (LW-193): it takes the node's
+// exclusive lock, so it serializes with every other writer of the node (concurrent saves,
+// ProposalService); it does not decode the stored file, so the editor can overwrite a corrupt
+// one; and it never creates a file, so a save that races with DeleteNode cannot resurrect the
+// deleted node. The contract carries no base revision, so the last save wins; the revision in
+// the event is the exact revision of this write, returned by Replace.
 //
 // Errors: an invalid document is ERR_VALIDATION_FAILED and the file is left untouched; no
 // project open is ERR_PROJECT_NOT_OPEN; a nodeId that is not a ULID is ERR_PATH_TRAVERSAL; a
@@ -199,15 +200,7 @@ func (b *DocumentBridge) SaveNodeDocument(doc ast.NodeDocument, originWindowID s
 	}
 
 	nodeID := doc.NodeID
-	var revision uint64
-	_, err = docs.Update(nodeID, func(cur *ast.NodeDocument) error {
-		*cur = next
-		// The exclusive node lock is held here, so no other save can bump the revision before
-		// this write: the write that follows makes it exactly current+1. Revision only takes
-		// the store's revision mutex, never a node lock, so calling it here cannot deadlock.
-		revision = docs.Revision(nodeID) + 1
-		return nil
-	})
+	revision, err := docs.Replace(next)
 	if err != nil {
 		return MapError(err)
 	}

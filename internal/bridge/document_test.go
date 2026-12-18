@@ -609,3 +609,30 @@ func closingSet(b *DocumentBridge) bool {
 	defer b.writesMu.Unlock()
 	return b.closing
 }
+
+// LW-193 item 6: the editor can overwrite a corrupt node file: SaveNodeDocument replaces the file
+// without decoding it, and the event carries the revision of that write.
+func TestSaveNodeDocument_OverwritesCorruptFile(t *testing.T) {
+	t.Parallel()
+	f := newDocFixture(t, true)
+	if err := os.WriteFile(f.nodeFile(f.nodeID), []byte("{not json"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.b.LoadNodeDocument(f.nodeID); err == nil {
+		t.Fatal("setup: a corrupt file loaded")
+	}
+	if err := f.b.SaveNodeDocument(docParagraph(f.nodeID, "recovered"), "win-main"); err != nil {
+		t.Fatalf("SaveNodeDocument over a corrupt file: %v", err)
+	}
+	got, err := f.b.LoadNodeDocument(f.nodeID)
+	if err != nil {
+		t.Fatalf("LoadNodeDocument after the save: %v", err)
+	}
+	if !strings.Contains(string(f.readFile(t, f.nodeID)), "recovered") || got.NodeID != f.nodeID {
+		t.Fatalf("file not replaced: %s", f.readFile(t, f.nodeID))
+	}
+	envs := f.rec.got()
+	if len(envs) != 1 || envs[0].Payload.(wsvc.DocumentUpdatedPayload).Revision != f.ws.Docs().Revision(f.nodeID) {
+		t.Fatalf("events %+v, want one with the current revision", envs)
+	}
+}
