@@ -8,6 +8,7 @@ import (
 	"io"
 	"path"
 	"strings"
+	"unicode/utf8"
 )
 
 // Fixed locations inside the container (04-export §PIPELINE epub).
@@ -24,10 +25,12 @@ const (
 
 // Errors returned by Writer. Each is wrapped with the offending value.
 var (
-	// ErrInvalidHref: an href that is empty, absolute, escapes EPUB/, is not clean, or names
-	// the package document.
+	// ErrInvalidHref: an href that is empty, absolute, escapes EPUB/, is not clean, breaks the
+	// OCF file-name rules (see checkHref), names the package document, or would be both a file
+	// and a folder of another href.
 	ErrInvalidHref = errors.New("epub: invalid href")
-	// ErrDuplicateHref: AddFile was called twice with the same href.
+	// ErrDuplicateHref: AddFile was called twice with the same href, compared case-insensitively
+	// as OCF requires.
 	ErrDuplicateHref = errors.New("epub: duplicate href")
 	// ErrInvalidMediaType: AddFile was given an empty media type.
 	ErrInvalidMediaType = errors.New("epub: invalid media type")
@@ -53,7 +56,8 @@ type ManifestItem struct {
 type Writer struct {
 	zw     *zip.Writer
 	items  []ManifestItem
-	hrefs  map[string]bool
+	files  map[string]bool // case-folded hrefs of the files added
+	dirs   map[string]bool // case-folded folders those hrefs create
 	closed bool
 }
 
@@ -78,7 +82,7 @@ func NewWriter(w io.Writer) (*Writer, error) {
 	if _, err := fw.Write(data); err != nil {
 		return nil, fmt.Errorf("epub: write mimetype: %w", err)
 	}
-	return &Writer{zw: zw, hrefs: map[string]bool{}}, nil
+	return &Writer{zw: zw, files: map[string]bool{}, dirs: map[string]bool{}}, nil
 }
 
 // AddFile stores data at EPUB/<href> (deflated) and lists it in the manifest with the given
@@ -91,8 +95,19 @@ func (w *Writer) AddFile(href string, mediaType string, data []byte, props strin
 	if err := checkHref(href); err != nil {
 		return err
 	}
-	if w.hrefs[href] {
+	key := strings.ToLower(href)
+	if w.files[key] {
 		return fmt.Errorf("%w: %q", ErrDuplicateHref, href)
+	}
+	if w.dirs[key] {
+		return fmt.Errorf("%w: %q is already a folder", ErrInvalidHref, href)
+	}
+	var parents []string
+	for i := strings.IndexByte(key, '/'); i >= 0; i = nextSlash(key, i) {
+		if w.files[key[:i]] {
+			return fmt.Errorf("%w: %q is inside %q, which is a file", ErrInvalidHref, href, href[:i])
+		}
+		parents = append(parents, key[:i])
 	}
 	mediaType = strings.TrimSpace(mediaType)
 	if mediaType == "" {
@@ -105,7 +120,10 @@ func (w *Writer) AddFile(href string, mediaType string, data []byte, props strin
 	if _, err := fw.Write(data); err != nil {
 		return fmt.Errorf("epub: add %q: %w", href, err)
 	}
-	w.hrefs[href] = true
+	w.files[key] = true
+	for _, d := range parents {
+		w.dirs[d] = true
+	}
 	w.items = append(w.items, ManifestItem{
 		ID:         fmt.Sprintf("item-%d", len(w.items)+1),
 		Href:       href,
@@ -146,20 +164,68 @@ func (w *Writer) Close(meta Metadata, spine []string) error {
 	return nil
 }
 
+// nextSlash returns the index of the next '/' in s after i, or -1.
+func nextSlash(s string, i int) int {
+	j := strings.IndexByte(s[i+1:], '/')
+	if j < 0 {
+		return -1
+	}
+	return i + 1 + j
+}
+
+// maxHrefBytes is the OCF limit on a path name.
+const maxHrefBytes = 65535
+
 // checkHref accepts a clean, relative, forward-slash path inside EPUB/ that is not the package
-// document itself.
+// document itself (in any case) and follows the OCF 3.2 file-name rules: valid UTF-8, at most
+// 65535 bytes, no segment empty or ending in ".", and none of " * : < > ? \ | #, controls (C0,
+// DEL, C1), private-use characters, non-characters or tag characters. A ":" would also make the
+// first segment read as a URL scheme in content.opf.
+//
+// OCF also asks names to be unique after Unicode normalisation (NFC); that needs
+// golang.org/x/text/unicode/norm, which ADR-0001 does not register, so only case is folded
+// (AddFile).
 func checkHref(href string) error {
+	bad := func(why string) error { return fmt.Errorf("%w: %q %s", ErrInvalidHref, href, why) }
 	switch {
-	case href == "",
-		strings.HasPrefix(href, "/"),
-		strings.Contains(href, `\`),
-		strings.ContainsAny(href, "\x00#?"),
-		path.Clean(href) != href,
-		href == ".." || strings.HasPrefix(href, "../"),
-		href == packageHref:
-		return fmt.Errorf("%w: %q", ErrInvalidHref, href)
+	case href == "":
+		return bad("is empty")
+	case len(href) > maxHrefBytes:
+		return bad("is longer than 65535 bytes")
+	case !utf8.ValidString(href):
+		return bad("is not valid UTF-8")
+	case strings.HasPrefix(href, "/"):
+		return bad("is absolute")
+	case path.Clean(href) != href, href == "..", strings.HasPrefix(href, "../"):
+		return bad("is not a clean path inside EPUB/")
+	case strings.EqualFold(href, packageHref):
+		return bad("names the package document")
+	}
+	for _, seg := range strings.Split(href, "/") {
+		if seg == "" || strings.HasSuffix(seg, ".") {
+			return bad("has a segment that is empty or ends in \".\"")
+		}
+	}
+	for _, r := range href {
+		if forbiddenOCFRune(r) {
+			return bad(fmt.Sprintf("contains the forbidden character %U", r))
+		}
 	}
 	return nil
+}
+
+// forbiddenOCFRune reports the characters OCF 3.2 forbids in file names, plus '#', which would
+// start a fragment in an href.
+func forbiddenOCFRune(r rune) bool {
+	switch {
+	case strings.ContainsRune(`"*:<>?\|#`, r),
+		r <= 0x1F, r == 0x7F, r >= 0x80 && r <= 0x9F, // C0, DEL, C1
+		r >= 0xE000 && r <= 0xF8FF, r >= 0xF0000, // private use (BMP and planes 15-16)
+		r >= 0xFDD0 && r <= 0xFDEF, r&0xFFFE == 0xFFFE, // non-characters
+		r >= 0xE0000 && r <= 0xE007F: // tags
+		return true
+	}
+	return false
 }
 
 // containerXML points reading systems at the package document.
