@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"encoding/xml"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"os"
@@ -18,6 +19,7 @@ import (
 
 	"github.com/benyallan/luz-writer/internal/compiler/ast"
 	"github.com/benyallan/luz-writer/internal/domain/workspace"
+	"github.com/benyallan/luz-writer/internal/exporter/epub"
 	"github.com/benyallan/luz-writer/internal/preflight"
 	wsvc "github.com/benyallan/luz-writer/internal/workspace"
 )
@@ -199,20 +201,18 @@ func TestEPUBPipeline_MergedBook(t *testing.T) {
 		t.Errorf("spine = %v", spine)
 	}
 
+	// Each node's own chapter heading is its nav entry (LW-245): no "One > Chapter one".
 	nav := string(b.files["EPUB/nav.xhtml"])
-	for _, s := range []string{
-		`<a href="sections/sec-01.xhtml">One</a>`,
-		`<a href="sections/sec-01.xhtml#one">Chapter one</a>`,
-		`<a href="sections/sec-01.xhtml#one-a">Section &lt;A&gt;</a>`,
-		`<a href="sections/sec-02.xhtml#two">Chapter two</a>`,
-	} {
-		if !strings.Contains(nav, s) {
-			t.Errorf("nav lacks %s:\n%s", s, nav)
-		}
-	}
-	// Section A nests under chapter one, which nests under node One.
-	if strings.Index(nav, "#one-a") < strings.Index(nav, "#one\"") {
-		t.Errorf("nav order:\n%s", nav)
+	wantNav := `<ol>
+  <li><a href="sections/sec-01.xhtml#one">Chapter one</a>
+    <ol>
+      <li><a href="sections/sec-01.xhtml#one-a">Section &lt;A&gt;</a></li>
+    </ol>
+  </li>
+  <li><a href="sections/sec-02.xhtml#two">Chapter two</a></li>
+</ol>`
+	if !strings.Contains(nav, wantNav) {
+		t.Errorf("nav =\n%s\nwant the list\n%s", nav, wantNav)
 	}
 	sec1 := string(b.files["EPUB/sections/sec-01.xhtml"])
 	for _, s := range []string{`href="sec-02.xhtml#two"`, `src="../assets/fig/one.png"`, `href="../styles/luz.css"`, `lang="en"`} {
@@ -391,5 +391,54 @@ func TestEPUBPipeline_TwoUnitsOnOneOutputAreRefused(t *testing.T) {
 	}
 	if _, err := os.Lstat(filepath.Join(dir, "exports")); !errors.Is(err, fs.ErrNotExist) {
 		t.Errorf("exports/ created: %v", err)
+	}
+}
+
+func TestSectionEntry_MergesOnlyALeadingSectioningHeading(t *testing.T) {
+	toc := func(attrs map[string]any, text string) ast.Node {
+		a := map[string]any{ast.AttrIncludeInToc: true}
+		for k, v := range attrs {
+			a[k] = v
+		}
+		return paraN(a, txtN(text))
+	}
+	render := func(e epub.NavEntry) string {
+		var b strings.Builder
+		var walk func(epub.NavEntry, int)
+		walk = func(e epub.NavEntry, d int) {
+			fmt.Fprintf(&b, "%s%s -> %s\n", strings.Repeat("  ", d), e.Title, e.Href)
+			for _, c := range e.Children {
+				walk(c, d+1)
+			}
+		}
+		walk(e, 0)
+		return b.String()
+	}
+	cases := []struct {
+		name   string
+		blocks []ast.Node
+		want   string
+	}{
+		{"no toc blocks keeps the node", []ast.Node{paraN(nil, txtN("text"))},
+			"Node -> s.xhtml\n"},
+		{"leading chapter becomes the node, later chapter a child", []ast.Node{
+			toc(map[string]any{ast.AttrRole: ast.RoleChapter, ast.AttrAnchorID: "c1"}, "First"),
+			toc(map[string]any{ast.AttrRole: ast.RoleSection, ast.AttrAnchorID: "s1"}, "Sub"),
+			toc(map[string]any{ast.AttrRole: ast.RoleChapter, ast.AttrAnchorID: "c2"}, "Second"),
+		}, "First -> s.xhtml#c1\n  Sub -> s.xhtml#s1\n  Second -> s.xhtml#c2\n"},
+		{"leading tocLevel block is not a heading", []ast.Node{
+			toc(map[string]any{ast.AttrTocLevel: 1, ast.AttrAnchorID: "e"}, "Epigraph"),
+			toc(map[string]any{ast.AttrRole: ast.RoleChapter, ast.AttrAnchorID: "c"}, "Chapter"),
+		}, "Node -> s.xhtml\n  Epigraph -> s.xhtml#e\n  Chapter -> s.xhtml#c\n"},
+		{"heading without anchor links the section", []ast.Node{
+			toc(map[string]any{ast.AttrRole: ast.RoleSection}, "Plain"),
+		}, "Plain -> s.xhtml\n"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := render(sectionEntry("Node", "s.xhtml", tc.blocks)); got != tc.want {
+				t.Errorf("got\n%swant\n%s", got, tc.want)
+			}
+		})
 	}
 }
