@@ -90,9 +90,44 @@ const problems = computed<Map<string, string>>(() => {
       out.set(c.id, 'Choose at least one node, or use the whole book.')
     else if (c.selection.strategy === 'explicit' && missingIn(c).length > 0)
       out.set(c.id, 'Some chosen nodes no longer exist: remove them before saving.')
+    else if (c.selection.strategy === 'explicit' && overlapIn(c) !== null)
+      out.set(c.id, overlapIn(c)!)
   }
   return out
 })
+
+/** Parent id of each node in the tree ('' for a root). */
+const parentOf = computed<Map<string, string>>(() => {
+  const out = new Map<string, string>()
+  const visit = (nodes: NodeItem[], parent: string) => {
+    for (const n of nodes) {
+      if (!out.has(n.id)) out.set(n.id, parent)
+      visit(n.children, n.id)
+    }
+  }
+  visit(tree.value, '')
+  return out
+})
+
+/**
+ * Why an explicit selection repeats itself, or null: a node listed twice, or a node inside
+ * another listed node (already included with it). Go rejects both (LW-128).
+ */
+function overlapIn(c: BuildComposition): string | null {
+  const listed = new Set<string>()
+  for (const id of c.selection.nodeIds) {
+    if (listed.has(id)) return `${titleOf(id)} is listed twice: remove one before saving.`
+    listed.add(id)
+  }
+  for (const id of c.selection.nodeIds) {
+    const seen = new Set<string>()
+    for (let a = parentOf.value.get(id) ?? ''; a !== '' && !seen.has(a); a = parentOf.value.get(a) ?? '') {
+      seen.add(a)
+      if (listed.has(a)) return `${titleOf(id)} is inside ${titleOf(a)}, which already includes it: remove one before saving.`
+    }
+  }
+  return null
+}
 
 /** Explicit node ids of a composition that are not in the tree (Go rejects them). */
 function missingIn(c: BuildComposition): string[] {
