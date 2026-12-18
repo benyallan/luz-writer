@@ -50,6 +50,9 @@ func coreARenderForTest(o PreambleOption, engineID string, value any) (out strin
 			return "", true, fmt.Errorf("%s: text value %#v is not a string", o.ID, value)
 		}
 		v = texgen.EscapeTeX(s)
+		if o.Control == ControlFontPicker {
+			v = s // a font name reaches fontspec as is (D-33, LW-199)
+		}
 	default:
 		return "", true, fmt.Errorf("%s: control %s not used by core part A", o.ID, o.Control)
 	}
@@ -541,24 +544,34 @@ func TestSolver_CoreAGeometryValue_RejectsInvalid(t *testing.T) {
 	}
 }
 
-// Free-text font names cannot inject TeX (invariant I-03): the D-33 text
-// normalisation escapes them before the template runs.
-func TestSolver_CoreOptionsA_MainFontEscaped(t *testing.T) {
+// Free-text font names cannot inject TeX (invariant I-03): a font-picker value holding a TeX
+// special or control character is refused before the template runs; any other name reaches
+// fontspec as is, since EscapeTeX would change it (D-33, amended by LW-199).
+func TestSolver_CoreOptionsA_MainFontSafe(t *testing.T) {
 	t.Parallel()
 	mf := coreAByID(t, CoreMainFontID)
-	cases := []struct{ in, want string }{
-		{"TeX Gyre Pagella", `\setmainfont{TeX Gyre Pagella}`},
-		{`Evil\input{/etc/passwd}`, `\setmainfont{Evil\textbackslash{}input\{/etc/passwd\}}`},
-		{`Font}\usepackage{x`, `\setmainfont{Font\}\textbackslash{}usepackage\{x}`},
-		{"Font % comment", `\setmainfont{Font \% comment}`},
-		{"A&B#C$D^E_F~G", `\setmainfont{A\&B\#C\$D\textasciicircum{}E\_F\textasciitilde{}G}`},
-		{"Line\nBreak", `\setmainfont{Line Break}`},
-		{"{{.Value}}", `\setmainfont{\{\{.Value\}\}}`},
+	for in, want := range map[string]string{
+		"TeX Gyre Pagella":        `\setmainfont{TeX Gyre Pagella}`,
+		"My_Font--Bold's (x).otf": `\setmainfont{My_Font--Bold's (x).otf}`,
+		"{{.Value}}x":             "", // braces: refused
+	} {
+		got, ok, err := RenderOption(mf, engines.EngineLuaLaTeX, in)
+		if want == "" {
+			if !errors.Is(err, ErrInvalidOptionValue) {
+				t.Errorf("main font %q = %q, %v; want ErrInvalidOptionValue", in, got, err)
+			}
+			continue
+		}
+		if err != nil || !ok || got != want {
+			t.Errorf("main font %q = %q, %v, %v; want %q", in, got, ok, err, want)
+		}
 	}
-	for _, tc := range cases {
-		got, ok, err := coreARenderForTest(mf, engines.EngineLuaLaTeX, tc.in)
-		if err != nil || !ok || got != tc.want {
-			t.Errorf("main font %q = %q, %v, %v; want %q", tc.in, got, ok, err, tc.want)
+	for _, in := range []string{
+		`Evil\input{/etc/passwd}`, `Font}\usepackage{x`, "Font % comment", "A&B", "A#B", "A$B", "A^B", "A~B",
+		"Line\nBreak", "A\x00B", "A\u202eB",
+	} {
+		if got, _, err := RenderOption(mf, engines.EngineLuaLaTeX, in); !errors.Is(err, ErrInvalidOptionValue) {
+			t.Errorf("main font %q = %q, %v; want ErrInvalidOptionValue", in, got, err)
 		}
 	}
 }

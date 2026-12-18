@@ -91,6 +91,9 @@ func coreBNormalizeForTest(o PreambleOption, value any) (any, error) {
 		if !ok {
 			return nil, fmt.Errorf("%s: %#v is not a string", o.ID, value)
 		}
+		if o.Control == ControlFontPicker {
+			return s, nil // a font name reaches fontspec as is (D-33, LW-199)
+		}
 		return texgen.EscapeTeX(s), nil
 	case ControlNumber:
 		var f float64

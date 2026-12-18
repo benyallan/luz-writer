@@ -91,6 +91,11 @@ func blockCases() []blockCase {
 		}},
 		{"heading-no-level", []ast.Node{head(nil, toc("none", true), txt("Default level"))}},
 		{"heading-toctitle", []ast.Node{head(2, toc("none", true, ast.AttrTocTitle, "Short"), txt("A long heading"))}},
+		// LW-199: hyphen runs keep "--" in the bookmarks and never break a line.
+		{"heading-dash-runs", []ast.Node{
+			head(2, toc("none", true), txt("Páginas 10--20 e 1990---2000")),
+			head(2, toc("none", true, ast.AttrTocTitle, "Curto 1--2"), txt("Longo 3--4")),
+		}},
 		{"heading-anchor", []ast.Node{head(2, toc("none", true, ast.AttrAnchorID, "h-2"), txt("Anchored"))}},
 
 		// Short titles for headings with links, crossRefs and breaks.

@@ -29,11 +29,18 @@ import (
 //
 //	" -> \textquotedbl{}   ' -> \textquotesingle{}   ` -> \textasciigrave{}
 //
-// and breaks the ligature pairs --, <<, >>, ,, !` and ?` by writing \kern0pt
-// between the two characters ("---" becomes "-\kern0pt-\kern0pt-"). A zero
-// kern separates the glyph nodes, so it also stops the OpenType ligatures of
-// lualatex with fontspec, where an empty group {} does not (D-18, amended). It
-// adds no line-break point: a kern is a breakpoint only when glue follows it.
+// and breaks the ligature pairs <<, >>, ,, !` and ?` by writing \kern0pt
+// between the two characters. A zero kern separates the glyph nodes, so it
+// also stops the OpenType ligatures of lualatex with fontspec, where an empty
+// group {} does not (D-18, amended). It adds no line-break point: a kern is a
+// breakpoint only when glue follows it.
+//
+// A run of two or more hyphens is written as one \mbox with \kern0pt{}
+// between the hyphens ("---" becomes "\mbox{-\kern0pt{}-\kern0pt{}-}", D-18
+// second amendment, LW-199). Each hyphen is an explicit hyphen, after which TeX
+// may break the line, so the box keeps the run on one line. In a PDF string
+// (hyperref bookmarks of a heading) the kern is dropped, the {} stays, and the
+// bookmark shows the hyphens instead of an en or em dash.
 // A pair is broken also when a removed control character stood between its
 // two halves, since removing it would otherwise join them. Typographic Unicode
 // quotes and dashes (“ ” ‘ ’ – —) are not ligatures and pass through untouched.
@@ -47,9 +54,25 @@ func EscapeTeX(s string) string {
 	// prev is the last input rune written to b (as itself or escaped); a
 	// stripped control character does not change it.
 	var prev rune
+	inDashRun := false
 	for i := 0; i < len(s); {
 		r, size := utf8.DecodeRuneInString(s[i:])
 		i += size
+		if r == '-' {
+			if prev == '-' {
+				b.WriteString(dashBreak)
+			} else if nextVisible(s, i) == '-' {
+				b.WriteString(`\mbox{`)
+				inDashRun = true
+			}
+			b.WriteByte('-')
+			if inDashRun && nextVisible(s, i) != '-' {
+				b.WriteByte('}')
+				inDashRun = false
+			}
+			prev = r
+			continue
+		}
 		if r >= 0x20 && r != 0x7f && breaksLigature(prev, r) {
 			b.WriteString(ligatureBreak)
 		}
@@ -109,11 +132,33 @@ func EscapeTeX(s string) string {
 // cannot extend the dimension "0pt".
 const ligatureBreak = `\kern0pt`
 
+// dashBreak separates two hyphens of a run inside its \mbox: the kern breaks
+// the ligature when typeset, the {} when hyperref builds a PDF string.
+const dashBreak = `\kern0pt{}`
+
+// nextVisible returns the rune at s[i:] that EscapeTeX writes next, skipping
+// the control characters it removes; 0 at the end of s. A whitespace control
+// is returned as ' ', since it becomes a space.
+func nextVisible(s string, i int) rune {
+	for i < len(s) {
+		r, size := utf8.DecodeRuneInString(s[i:])
+		i += size
+		switch {
+		case r == '\r' || r == '\n' || r == '\t' || r == '\v' || r == '\f':
+			return ' '
+		case r < 0x20 || r == 0x7f:
+			continue
+		}
+		return r
+	}
+	return 0
+}
+
 // breaksLigature reports whether a TeX input ligature forms when rune r
 // follows rune prev, so EscapeTeX must separate them with ligatureBreak.
 func breaksLigature(prev, r rune) bool {
 	switch r {
-	case '-', '<', '>', ',':
+	case '<', '>', ',':
 		return prev == r
 	case '`':
 		return prev == '!' || prev == '?'
