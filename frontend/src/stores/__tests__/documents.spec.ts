@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createPinia, setActivePinia } from 'pinia'
 import { setTransport, type Transport } from '../../bridge'
-import { SAVE_DELAY_MS, docOf, useDocumentsStore, type DocJSON } from '../documents'
+import { RELOAD_WAIT_MS, SAVE_DELAY_MS, docOf, useDocumentsStore, type DocJSON } from '../documents'
 import type { ProjectManifest } from '../../types/manifest'
 import { useWorkspaceStore } from '../workspace'
 
@@ -403,6 +403,67 @@ describe('useDocumentsStore: reloads and project switch (LW-213)', () => {
     expect(ws.manifest?.projectId).toBe('p1')
     expect(ws.lastError?.message).toContain('“Chapter One”')
     expect(s.get('n1')?.dirty).toBe(true)
+  })
+
+  it('flushAll waits for a running remote reload: held-back edits become a conflict, not a save (LW-227)', async () => {
+    const s = useDocumentsStore()
+    const e = await ready(s)
+    let resolveLoad: (d: unknown) => void = () => {}
+    t.handlers['DocumentBridge.LoadNodeDocument'] = () => new Promise((r) => (resolveLoad = r))
+    t.emit('document:updated', { nodeId: 'n1', originWindowId: 'w2', revision: 2 }, 'w2')
+    await settle()
+    s.update('n1', para('typed during reload'), 'p')
+    const flushed = s.flushAll()
+    await settle()
+    expect(t.saves()).toEqual([])
+    resolveLoad(nodeDoc('n1', 'remote 2'))
+    await flushed
+    expect(t.saves()).toEqual([])
+    expect(e.conflict).toBe(true)
+    expect(docOf(e.document!)).toEqual(para('typed during reload'))
+  })
+
+  it('flushAll saves once a reload that failed has decided nothing (LW-227)', async () => {
+    const s = useDocumentsStore()
+    await ready(s)
+    let rejectLoad: (e: unknown) => void = () => {}
+    t.handlers['DocumentBridge.LoadNodeDocument'] = () => new Promise((_, r) => (rejectLoad = r))
+    t.emit('document:updated', { nodeId: 'n1', originWindowId: 'w2', revision: 2 }, 'w2')
+    await settle()
+    s.update('n1', para('mine'), 'p')
+    const flushed = s.flushAll()
+    await settle()
+    expect(t.saves()).toEqual([])
+    rejectLoad({ code: 'ERR_INTERNAL', message: 'read failed' })
+    await flushed
+    expect(t.saves()).toHaveLength(1)
+  })
+
+  it('a reload that never ends: release keeps the entry, flushAll saves nothing and the switch is refused (LW-227)', async () => {
+    const ws = useWorkspaceStore()
+    ws.manifest = { projectId: 'p1', tree: [{ id: 'n1', title: 'Chapter One', children: [] }] } as unknown as ProjectManifest
+    const s = useDocumentsStore()
+    const e = await ready(s)
+    vi.useFakeTimers()
+    try {
+      t.handlers['DocumentBridge.LoadNodeDocument'] = () => new Promise(() => {})
+      t.emit('document:updated', { nodeId: 'n1', originWindowId: 'w2', revision: 2 }, 'w2')
+      await vi.advanceTimersByTimeAsync(0)
+      s.update('n1', para('mine'), 'p')
+      const released = s.release('n1')
+      await vi.advanceTimersByTimeAsync(RELOAD_WAIT_MS)
+      await released
+      expect(s.get('n1')).toBe(e)
+      const closing = ws.closeProject()
+      await vi.advanceTimersByTimeAsync(RELOAD_WAIT_MS)
+      await closing
+      expect(t.saves()).toEqual([])
+      expect(t.calls.map(([m]) => m)).not.toContain('ProjectBridge.CloseProject')
+      expect(ws.lastError?.message).toContain('still reloading')
+      expect(e.dirty).toBe(true)
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('a project change from an event drops entries without saving', async () => {
