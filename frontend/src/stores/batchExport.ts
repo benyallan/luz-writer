@@ -65,6 +65,7 @@ interface ProgressPayload { buildId: string, profileId: string, stage: string }
 interface PreflightPayload { buildId: string, profileId: string, blocked: boolean, diagnostics: Diagnostic[] | null }
 interface CompletedPayload { buildId: string, profileId: string, outputPath: string, pageCount: number, durationMs: number }
 interface FailedPayload { buildId: string, profileId: string, error: unknown }
+type Topic = 'started' | 'progress' | 'preflight' | 'completed' | 'failed'
 
 /** Quiet time after the last event of a batch before it is reported finished (LW-211). */
 export const SETTLE_QUIET_MS = 400
@@ -145,6 +146,9 @@ export const useBatchExportStore = defineStore('batchExport', () => {
   let checkSeq = 0
   /** Build ids of earlier batches: their late events never belong to the current one. */
   const pastBuildIds = new Set<string>()
+  /** Events received while RunBatchExport has not returned this batch's id yet (LW-213):
+   *  replayed once the id is known, so a foreign build can never claim the batch. */
+  let pending: [Topic, { buildId?: string }][] = []
   let settleTimer: ReturnType<typeof setTimeout> | null = null
 
   function clearSettle(): void {
@@ -206,14 +210,24 @@ export const useBatchExportStore = defineStore('batchExport', () => {
     clearSettle()
     if (buildId.value !== null) pastBuildIds.add(buildId.value)
     buildId.value = null
+    pending = []
     startError.value = null
     cancelRequested.value = false
     status.value = 'running'
+    const batch = runs.value
     try {
       const id = await ExportBridge.RunBatchExport(ids)
-      if (buildId.value === null && status.value === 'running') buildId.value = id
-      else if (buildId.value !== null && buildId.value !== id) pastBuildIds.add(id)
+      if (runs.value !== batch || status.value !== 'running') return
+      // The returned id decides which build this batch is; replay what it already sent.
+      buildId.value = id
+      const early = pending
+      pending = []
+      for (const [topic, p] of early) {
+        if (p.buildId === id) handlers[topic](p as never)
+      }
     } catch (e) {
+      pending = []
+      if (runs.value !== batch) return
       startError.value = toBridgeError(e)
       status.value = 'failed'
       for (const r of runs.value) {
@@ -234,18 +248,19 @@ export const useBatchExportStore = defineStore('batchExport', () => {
 
   /** The run an event belongs to, or undefined when the event is for another build. */
   function accept(p: { buildId?: string, profileId?: string }): ProfileRun | undefined {
-    if (!p || typeof p.profileId !== 'string') return undefined
-    if (buildId.value !== null) {
-      if (p.buildId !== buildId.value) return undefined
-    } else {
-      if (status.value !== 'running') return undefined
-      if (typeof p.buildId === 'string' && pastBuildIds.has(p.buildId)) return undefined
-      const r = runOf(p.profileId)
-      if (!r) return undefined
-      if (typeof p.buildId === 'string' && p.buildId !== '') buildId.value = p.buildId
-      return r
-    }
+    if (!p || typeof p.profileId !== 'string' || buildId.value === null) return undefined
+    if (p.buildId !== buildId.value) return undefined
     return runOf(p.profileId)
+  }
+
+  /** Routes an export event: held back while this batch's build id is not known yet. */
+  function receive<T extends { buildId?: string }>(topic: Topic, p: T): void {
+    if (!p) return
+    if (buildId.value === null) {
+      if (status.value === 'running' && !(typeof p.buildId === 'string' && pastBuildIds.has(p.buildId))) pending.push([topic, p])
+      return
+    }
+    handlers[topic](p as never)
   }
 
   /** Called after every accepted event: (re)starts the quiet window once every run is
@@ -271,46 +286,49 @@ export const useBatchExportStore = defineStore('batchExport', () => {
     else status.value = 'completed'
   }
 
-  useLuzEvent<StartedPayload>('export:started', (p) => {
-    const r = accept(p)
-    if (r && r.status === 'queued') r.status = 'running'
-    if (r) settle()
-  })
-
-  useLuzEvent<ProgressPayload>('export:progress', (p) => {
-    const r = accept(p)
-    if (!r || TERMINAL.has(r.status)) return
-    r.status = 'running'
-    r.stage = p.stage
-    settle()
-  })
-
-  useLuzEvent<PreflightPayload>('export:preflight', (p) => {
-    if (!accept(p)) return
-    setDiagnostics(p.profileId, p.diagnostics)
-    settle()
-  })
-
-  useLuzEvent<CompletedPayload>('export:completed', (p) => {
-    const r = accept(p)
-    if (!r) return
-    r.outputs.push({ fileName: baseName(p.outputPath ?? ''), pageCount: p.pageCount ?? 0, durationMs: p.durationMs ?? 0 })
-    if (r.status !== 'failed' && r.status !== 'cancelled') {
-      r.status = 'completed'
+  /** Event handlers by topic (export:<topic>); events reach them through receive(). */
+  const handlers = {
+    started: (p: StartedPayload) => {
+      const r = accept(p)
+      if (r && r.status === 'queued') r.status = 'running'
+      if (r) settle()
+    },
+    progress: (p: ProgressPayload) => {
+      const r = accept(p)
+      if (!r || TERMINAL.has(r.status)) return
+      r.status = 'running'
+      r.stage = p.stage
+      settle()
+    },
+    preflight: (p: PreflightPayload) => {
+      if (!accept(p)) return
+      setDiagnostics(p.profileId, p.diagnostics)
+      settle()
+    },
+    completed: (p: CompletedPayload) => {
+      const r = accept(p)
+      if (!r) return
+      r.outputs.push({ fileName: baseName(p.outputPath ?? ''), pageCount: p.pageCount ?? 0, durationMs: p.durationMs ?? 0 })
+      if (r.status !== 'failed' && r.status !== 'cancelled') {
+        r.status = 'completed'
+        r.stage = null
+      }
+      settle()
+    },
+    failed: (p: FailedPayload) => {
+      const r = accept(p)
+      if (!r) return
+      const err = toBridgeError(p.error)
+      r.error = err
+      r.status = isCancelled(err) ? 'cancelled' : 'failed'
       r.stage = null
-    }
-    settle()
-  })
+      settle()
+    },
+  }
 
-  useLuzEvent<FailedPayload>('export:failed', (p) => {
-    const r = accept(p)
-    if (!r) return
-    const err = toBridgeError(p.error)
-    r.error = err
-    r.status = isCancelled(err) ? 'cancelled' : 'failed'
-    r.stage = null
-    settle()
-  })
+  for (const topic of Object.keys(handlers) as Topic[]) {
+    useLuzEvent<{ buildId?: string }>(`export:${topic}`, (p) => receive(topic, p))
+  }
 
   /** Back to idle (keeps the diagnostics). Not while a batch runs. */
   function reset(): void {
@@ -323,6 +341,26 @@ export const useBatchExportStore = defineStore('batchExport', () => {
     startError.value = null
     cancelRequested.value = false
   }
+
+  // Go does not stop a running batch when the project closes: wait for it or cancel it first.
+  workspace.onBeforeProjectSwitch(() =>
+    running.value ? 'An export is running: wait for it to finish or cancel it before switching project.' : null)
+
+  // Another project: the old one's diagnostics and batch results mean nothing there.
+  workspace.onProjectChange(() => {
+    clearSettle()
+    checkSeq += 1
+    checking.value = false
+    checkError.value = null
+    if (buildId.value !== null) pastBuildIds.add(buildId.value)
+    pending = []
+    status.value = 'idle'
+    runs.value = []
+    buildId.value = null
+    startError.value = null
+    cancelRequested.value = false
+    diagnostics.value = {}
+  })
 
   return {
     status, buildId, runs, diagnostics, checking, checkError, startError, cancelRequested,

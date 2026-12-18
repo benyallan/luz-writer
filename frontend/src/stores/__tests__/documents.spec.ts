@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createPinia, setActivePinia } from 'pinia'
 import { setTransport, type Transport } from '../../bridge'
 import { SAVE_DELAY_MS, docOf, useDocumentsStore, type DocJSON } from '../documents'
+import type { ProjectManifest } from '../../types/manifest'
 import { useWorkspaceStore } from '../workspace'
 
 function para(text: string): DocJSON {
@@ -293,5 +294,92 @@ describe('useDocumentsStore: conflict edges (LW-203)', () => {
     expect(t.saves()).toHaveLength(1)
     await s.release('n1')
     expect(s.get('n1')).toBeUndefined()
+  })
+})
+
+describe('useDocumentsStore: reloads and project switch (LW-213)', () => {
+  it('an edit during a slow reload is not saved before the conflict is raised', async () => {
+    const s = useDocumentsStore()
+    const e = await ready(s)
+    vi.useFakeTimers()
+    let resolveLoad: (d: unknown) => void = () => {}
+    t.handlers['DocumentBridge.LoadNodeDocument'] = () => new Promise((r) => (resolveLoad = r))
+    t.emit('document:updated', { nodeId: 'n1', originWindowId: 'w2', revision: 2 }, 'w2')
+    await settle()
+    s.update('n1', para('typed during reload'), 'p')
+    vi.advanceTimersByTime(SAVE_DELAY_MS * 3)
+    await settle()
+    expect(t.saves()).toEqual([])
+    resolveLoad(nodeDoc('n1', 'remote 2'))
+    await settle()
+    expect(e.conflict).toBe(true)
+    expect(t.saves()).toEqual([])
+  })
+
+  it('a failed reload saves the edits it held back', async () => {
+    const s = useDocumentsStore()
+    const e = await ready(s)
+    vi.useFakeTimers()
+    let rejectLoad: (err: unknown) => void = () => {}
+    t.handlers['DocumentBridge.LoadNodeDocument'] = () => new Promise((_, r) => (rejectLoad = r))
+    t.emit('document:updated', { nodeId: 'n1', originWindowId: 'w2', revision: 2 }, 'w2')
+    await settle()
+    s.update('n1', para('mine'), 'p')
+    rejectLoad({ code: 'ERR_INTERNAL', message: 'disk' })
+    await settle()
+    expect(e.conflict).toBe(false)
+    vi.advanceTimersByTime(SAVE_DELAY_MS)
+    await settle()
+    expect(t.saves()).toHaveLength(1)
+  })
+
+  it('switching project saves pending edits first and drops every entry', async () => {
+    const ws = useWorkspaceStore()
+    ws.manifest = { projectId: 'p1', tree: [] } as unknown as ProjectManifest
+    t.handlers['ProjectBridge.CloseProject'] = () => {
+      // Pending edits reached Go while the old project was still open.
+      expect(t.saves()).toHaveLength(1)
+    }
+    const s = useDocumentsStore()
+    const e = await ready(s)
+    s.update('n1', para('pending'), 'p')
+    await ws.closeProject()
+    expect(ws.lastError).toBeNull()
+    expect(t.calls.map(([m]) => m)).toContain('ProjectBridge.CloseProject')
+    expect(s.entries.size).toBe(0)
+    // A pane released after the switch saves nothing.
+    s.update('n1', para('late'), 'p')
+    await s.release('n1')
+    expect(t.saves()).toHaveLength(1)
+    expect(e.dirty).toBe(false)
+  })
+
+  it('a kept conflict with local edits refuses the switch, naming the node', async () => {
+    const ws = useWorkspaceStore()
+    ws.manifest = { projectId: 'p1', tree: [{ id: 'n1', title: 'Chapter One', children: [] }] } as unknown as ProjectManifest
+    const s = useDocumentsStore()
+    await ready(s)
+    s.update('n1', para('mine'), 'p')
+    t.emit('document:updated', { nodeId: 'n1', originWindowId: 'w2', revision: 2 }, 'w2')
+    await s.release('n1')
+    await ws.closeProject()
+    expect(t.calls.map(([m]) => m)).not.toContain('ProjectBridge.CloseProject')
+    expect(ws.manifest?.projectId).toBe('p1')
+    expect(ws.lastError?.message).toContain('“Chapter One”')
+    expect(s.get('n1')?.dirty).toBe(true)
+  })
+
+  it('a project change from an event drops entries without saving', async () => {
+    const ws = useWorkspaceStore()
+    ws.manifest = { projectId: 'p1', tree: [] } as unknown as ProjectManifest
+    const s = useDocumentsStore()
+    await ready(s)
+    vi.useFakeTimers()
+    s.update('n1', para('pending'), 'p')
+    t.emit('project:manifest-updated', { schemaVersion: '1.0.0', projectId: 'p2', title: 'Other', tree: [], compositions: [], exportProfiles: [] })
+    expect(s.entries.size).toBe(0)
+    vi.advanceTimersByTime(SAVE_DELAY_MS * 2)
+    await settle()
+    expect(t.saves()).toEqual([])
   })
 })

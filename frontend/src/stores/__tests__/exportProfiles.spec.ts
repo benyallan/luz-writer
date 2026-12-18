@@ -198,3 +198,21 @@ describe('useExportProfilesStore', () => {
     expect(s.draft.map((p) => p.name)).toEqual(['Again'])
   })
 })
+
+describe('project switch (LW-213)', () => {
+  it('unsaved profile edits refuse the switch; a clean draft follows the new project', async () => {
+    const s = setup()
+    const ws = useWorkspaceStore()
+    s.create()
+    await ws.closeProject()
+    expect(t.calls.map(([m]) => m)).not.toContain('ProjectBridge.CloseProject')
+    expect(ws.lastError?.message).toContain('Unsaved export profile changes')
+    expect(s.draft).toHaveLength(2)
+
+    s.revert()
+    await ws.closeProject()
+    expect(t.calls.map(([m]) => m)).toContain('ProjectBridge.CloseProject')
+    expect(s.draft).toEqual([])
+    expect(s.dirty).toBe(false)
+  })
+})
