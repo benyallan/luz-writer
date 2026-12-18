@@ -480,19 +480,7 @@ func cloneManifest(m *workspace.ProjectManifest) *workspace.ProjectManifest {
 		c.Compositions = cloneCompositions(m.Compositions)
 	}
 	if m.ExportProfiles != nil {
-		c.ExportProfiles = make([]workspace.ExportProfile, len(m.ExportProfiles))
-		for i, p := range m.ExportProfiles {
-			p.PreambleValues = cloneAnyMap(p.PreambleValues)
-			if p.AnnotationLayers != nil {
-				layers := make(map[string]string, len(p.AnnotationLayers))
-				for k, v := range p.AnnotationLayers {
-					layers[k] = v
-				}
-				p.AnnotationLayers = layers
-			}
-			p.PluginData = p.PluginData.Clone()
-			c.ExportProfiles[i] = p
-		}
+		c.ExportProfiles = cloneExportProfiles(m.ExportProfiles)
 	}
 	c.PluginData = m.PluginData.Clone()
 	return &c

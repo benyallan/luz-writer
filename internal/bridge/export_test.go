@@ -48,11 +48,20 @@ type fakeWorkspace struct {
 	m       *domain.ProjectManifest
 	saveErr error
 	saved   int
+	// panicAtCall, when > 0, makes that Active call panic. RunBatchExport calls Active once on
+	// the caller's goroutine; the second call is the batch's own (BatchExporter.selectProfiles),
+	// outside the exporter's per-pipeline recover, so the panic reaches ExportBridge.run (LW-190).
+	panicAtCall int
+	calls       int
 }
 
 func (f *fakeWorkspace) Active() (*domain.ProjectManifest, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.calls++
+	if f.panicAtCall > 0 && f.calls == f.panicAtCall {
+		panic("fakeWorkspace: boom")
+	}
 	if f.m == nil {
 		return nil, workspace.ErrProjectNotOpen
 	}
@@ -774,4 +783,36 @@ func TestRunBatchExport_StopsWhenTheAppContextIsCancelled(t *testing.T) {
 	if got := failedJSON(t, failed[0])["error"].(map[string]any)["message"]; got != cancelledMessage {
 		t.Fatalf("export:failed message = %v, want %q", got, cancelledMessage)
 	}
+}
+
+// LW-190: a panic inside a batch (outside the per-pipeline recover) is recovered by
+// ExportBridge.run, which clears the active batch, so the app does not crash and the next
+// batch is not refused as "already running".
+func TestRunBatchExport_PanicClearsTheActiveBatch(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t, &fakePipeline{}, fakeManifest(profile(tProfA, "a", true)), tBatch1, tBatch2)
+	h.ws.mu.Lock()
+	h.ws.panicAtCall = 2
+	h.ws.mu.Unlock()
+
+	if _, err := h.b.RunBatchExport([]string{tProfA}); err != nil {
+		t.Fatal(err)
+	}
+	waitIdle(t, h.b)
+	h.ws.mu.Lock()
+	reached := h.ws.calls >= 2
+	h.ws.mu.Unlock()
+	if !reached {
+		t.Fatal("the batch never reached its own Active call: the panic was not exercised")
+	}
+	if n := h.rec.count(events.TopicExportStarted); n != 0 {
+		t.Fatalf("export:started count = %d after a panic before any profile, want 0", n)
+	}
+
+	id, err := h.b.RunBatchExport([]string{tProfA})
+	if err != nil || id != tBatch2 {
+		t.Fatalf("batch after a panic = %q, %v; want %q", id, err, tBatch2)
+	}
+	h.rec.waitFor(t, events.TopicExportCompleted, 1)
+	waitIdle(t, h.b)
 }
