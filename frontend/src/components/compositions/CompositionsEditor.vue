@@ -33,6 +33,9 @@ function clone(list: BuildComposition[]): BuildComposition[] {
 const draft = ref<BuildComposition[]>([])
 const dirty = ref(false)
 const saving = ref(false)
+// edits counts the changes made to the draft, so a save keeps `dirty` when the draft changed
+// while SaveCompositions ran (those edits were not sent; LW-215).
+let edits = 0
 const selectedId = ref<string | null>(null)
 const pendingDelete = ref<string | null>(null)
 
@@ -113,6 +116,7 @@ const usedBy = computed<Map<string, string[]>>(() => {
 })
 
 function touch(): void {
+  edits++
   dirty.value = true
 }
 
@@ -189,13 +193,17 @@ const canSave = computed(() => dirty.value && !saving.value && problems.value.si
 async function save(): Promise<void> {
   if (!canSave.value) return
   saving.value = true
+  const sent = edits
   try {
     // Plain JSON DTOs; the generated class type only adds a convertValues helper.
     await ProjectBridge.SaveCompositions(clone(draft.value) as unknown as models.BuildComposition[])
     // Keep the saved draft on screen: the manifest-updated event (which may already have come)
     // brings the same list, and resetting now could flash the old one until it arrives.
-    dirty.value = false
-    pendingDelete.value = null
+    // An edit made while the save ran was not sent: the draft stays dirty then.
+    if (edits === sent) {
+      dirty.value = false
+      pendingDelete.value = null
+    }
   } catch (e) {
     workspace.lastError = toBridgeError(e)
   } finally {
