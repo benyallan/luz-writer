@@ -345,9 +345,7 @@ func buildEPUB(projRoot *os.Root, m workspace.ProjectManifest, u wsvc.ResolvedUn
 			return nil, err
 		}
 		spine = append(spine, href)
-		sections = append(sections, navNode{depth: u.Depths[i], entry: epub.NavEntry{
-			Title: n.Title, Href: href, Children: blockEntries(doc.Doc.Content, href),
-		}})
+		sections = append(sections, navNode{depth: u.Depths[i], entry: sectionEntry(n.Title, href, doc.Doc.Content)})
 	}
 	if err := w.AddFile(epubNav, "application/xhtml+xml", epub.BuildNav(nestByDepth(sections)), "nav"); err != nil {
 		return nil, err
@@ -465,6 +463,21 @@ func nestByDepth(items []navNode) []epub.NavEntry {
 	return root
 }
 
+// sectionEntry is the nav entry of one section: the node title linking to the section, with the
+// section's includeInToc blocks under it. When the first of those blocks is a sectioning heading
+// (chapter, section or subsection) it is the node's own heading, so it becomes the node entry
+// (its title and anchor) instead of a child repeating the node (LW-245); the blocks nested
+// under it and the later top-level blocks become the children.
+func sectionEntry(nodeTitle, href string, blocks []ast.Node) epub.NavEntry {
+	children, headed := blockEntries(blocks, href)
+	if !headed {
+		return epub.NavEntry{Title: nodeTitle, Href: href, Children: children}
+	}
+	head := children[0]
+	head.Children = append(head.Children, children[1:]...)
+	return head
+}
+
 // tocLevelByRole is the TOC level of the sectioning roles.
 var tocLevelByRole = map[string]int{ast.RoleChapter: 1, ast.RoleSection: 2, ast.RoleSubsection: 3}
 
@@ -472,8 +485,8 @@ var tocLevelByRole = map[string]int{ast.RoleChapter: 1, ast.RoleSection: 2, ast.
 // blockquotes and semanticContainers), nested by level: the sectioning roles chapter, section
 // and subsection are levels 1, 2 and 3; any other block uses tocLevel. Each links to its
 // anchorId in sectionHref, or to the section itself when it has none. The title is tocTitle,
-// or the block's text.
-func blockEntries(blocks []ast.Node, sectionHref string) []epub.NavEntry {
+// or the block's text. headed reports that the first entry comes from a sectioning role.
+func blockEntries(blocks []ast.Node, sectionHref string) (entries []epub.NavEntry, headed bool) {
 	var items []navNode
 	var walk func([]ast.Node)
 	walk = func(nodes []ast.Node) {
@@ -488,6 +501,9 @@ func blockEntries(blocks []ast.Node, sectionHref string) []epub.NavEntry {
 				level, ok := tocLevelByRole[a.Role]
 				if !ok {
 					level = a.TocLevel
+				}
+				if len(items) == 0 {
+					headed = ok
 				}
 				title := ""
 				if a.TocTitle != nil {
@@ -508,7 +524,7 @@ func blockEntries(blocks []ast.Node, sectionHref string) []epub.NavEntry {
 		}
 	}
 	walk(blocks)
-	return nestByDepth(items)
+	return nestByDepth(items), headed
 }
 
 // firstTextContent is the inline content of n when it is a paragraph or heading, else of its

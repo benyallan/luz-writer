@@ -95,26 +95,13 @@ META-INF/container.xml
 <nav epub:type="toc" id="toc">
 <h1>Contents</h1>
 <ol>
-  <li><a href="sections/sec-01.xhtml">The Harbour</a>
+  <li><a href="sections/sec-01.xhtml#ch-one">The Harbour</a></li>
+  <li><a href="sections/sec-02.xhtml#ch-two">The Town</a>
     <ol>
-      <li><a href="sections/sec-01.xhtml#ch-one">The Harbour</a></li>
+      <li><a href="sections/sec-03.xhtml#market">The Market</a></li>
     </ol>
   </li>
-  <li><a href="sections/sec-02.xhtml">The Town</a>
-    <ol>
-      <li><a href="sections/sec-02.xhtml#ch-two">The Town</a></li>
-      <li><a href="sections/sec-03.xhtml">The Market</a>
-        <ol>
-          <li><a href="sections/sec-03.xhtml#market">The Market</a></li>
-        </ol>
-      </li>
-    </ol>
-  </li>
-  <li><a href="sections/sec-04.xhtml">The Storm</a>
-    <ol>
-      <li><a href="sections/sec-04.xhtml#ch-three">The Storm</a></li>
-    </ol>
-  </li>
+  <li><a href="sections/sec-04.xhtml#ch-three">The Storm</a></li>
 </ol>
 </nav>
 </body>
