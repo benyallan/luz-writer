@@ -159,6 +159,9 @@ func New(opts Options) (*App, error) {
 	if err := exporter.RegisterBuiltinPipelines(pipelines, pdf, exporter.TexBundleDeps{Workspace: ws, Solver: solv}); err != nil {
 		return nil, fmt.Errorf("app: register pipelines: %w", err)
 	}
+	if err := pipelines.Register(exporter.FormatEPUB, exporter.NewEPUBPipeline(exporter.EPUBDeps{Workspace: ws})); err != nil {
+		return nil, fmt.Errorf("app: register pipelines: %w", err)
+	}
 
 	document, err := bridge.NewDocumentBridge(bridge.DocumentDeps{Workspace: ws, Hub: hub})
 	if err != nil {
