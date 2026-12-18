@@ -5,6 +5,7 @@
 - **Card:** LW-003
 - **Deciders:** architect (accepts via PR review)
 - **Supersedes:** none
+- **Amended:** 2026-12-18, LW-243: adds #8 `golang.org/x/text` (approved by the project owner)
 - **Unblocks:** LW-005, LW-006, LW-051, LW-062, LW-064, LW-065, LW-067, LW-076
 
 ## Context
@@ -50,6 +51,7 @@ the module source (LICENSE files, `go.mod`, `import "C"` search) and `npm view`.
 | 6b | FE primitives | `reka-ui` | `2.12.0` | MIT | n/a | n/a |
 | 6c | FE editor | `@tiptap/vue-3`, `@tiptap/core`, `@tiptap/pm`, `@tiptap/starter-kit` | `2.27.3` (all) | MIT | n/a | n/a |
 | 7 | Semver | `golang.org/x/mod/semver` (module `golang.org/x/mod`) | `v0.43.0` | BSD-3-Clause | 1.26.0 | none |
+| 8 | Unicode normalisation and case folding | `golang.org/x/text/unicode/norm`, `golang.org/x/text/cases` (module `golang.org/x/text`) | `v0.45.0` | BSD-3-Clause | 1.26.0 | none in the packages used (`cases/icu.go` needs the `icu` build tag, never set) |
 
 Already in the stack and **not** new dependencies: Plugin package signatures use
 `crypto/ed25519` and `crypto/sha256` from the standard library (specs/05 §2). Wails `v2.11.0`
@@ -215,6 +217,21 @@ adopted and stays a fallback that needs an ADR amendment.
   swap. It is already in the module graph as a goja dependency, so it would add no new
   module.
 
+### 8. Unicode text: `golang.org/x/text` v0.45.0 (amendment, LW-243)
+
+- Used in `internal/exporter/epub` for OCF 3.2 file-name uniqueness: names in an EPUB must
+  be unique after Unicode canonical normalisation and case folding. The key is
+  `NFC(Fold(NFD(name)))`, the Unicode canonical caseless match, so `é` precomposed and
+  `e`+U+0301 clash, and so do `ß` and `SS`.
+- Only `unicode/norm` and `cases` are imported. Both are pure Go and make no network calls;
+  the module's network code is limited to its code-generation tools
+  (`internal/gen`), which these packages do not import.
+- The module was already in the graph as an indirect dependency (through Wails, at
+  `v0.22.0`); this entry makes it direct and pins it.
+- Wrapper: the folding key is computed in one unexported function of `internal/exporter/epub`;
+  a second user should move it to `internal/platform/textfold` rather than import x/text
+  directly.
+
 ## Alternatives considered
 
 | Need | Alternative | Why rejected |
@@ -234,6 +251,8 @@ adopted and stays a fallback that needs an ADR amendment.
 | FE UI | shadcn-vue, Vuetify, Quasar, Flowbite | Forbidden by FORBIDDEN_UI_LIBS |
 | Semver | `github.com/Masterminds/semver/v3` v3.5.0 | Lenient parsing (accepts `1.2`, `v1`) unless strict mode is used. Constraint support is not needed in v1. Kept as the planned swap |
 | Semver | `github.com/blang/semver/v4` | No release since 2020 |
+| Unicode folding | `strings.ToLower` / `strings.EqualFold` only | No normalisation: NFC-equivalent names would both be accepted in one EPUB, which OCF forbids; simple folding also misses `ß`/`SS` |
+| Unicode folding | Own NFC tables | Thousands of lines of generated Unicode data to keep in step with Unicode releases; x/text is the Go project's own implementation |
 
 ## Consequences
 
@@ -241,8 +260,8 @@ adopted and stays a fallback that needs an ADR amendment.
   and LW-076 can add exactly these modules and packages without ad hoc choices. Every Go
   addition is pure Go with a permissive license, so `wails build` and the race-detector
   gates are unaffected.
-- **New direct Go modules (5):** oklog/ulid, coder/websocket, go-paseto, goja and
-  `golang.org/x/mod` (Go project). New transitive modules are mostly through goja and
+- **New direct Go modules (6):** oklog/ulid, coder/websocket, go-paseto, goja,
+  `golang.org/x/mod` and `golang.org/x/text` (both Go project; #8 added by amendment). New transitive modules are mostly through goja and
   go-paseto; all are MIT, BSD or Apache-2.0.
 - **New direct npm packages:** pinia, reka-ui and 4 `@tiptap/*` packages.
 - **G-01 is resolved as `go 1.26`.** The first card that adds goja, `x/mod` or go-paseto
