@@ -182,6 +182,28 @@ describe('CompositionsEditor', () => {
     warn.mockRestore()
   })
 
+  it('blocks Save on a node listed twice or inside another listed node (LW-128)', async () => {
+    const TWICE: BuildComposition = { ...ALL, selection: { strategy: 'explicit', nodeIds: ['b', 'b'], respectExcludeFlag: true } }
+    mountEditor(manifest([TWICE]))
+    await w.get('[data-testid="luz-composition-name"]').setValue('Edited')
+    expect(w.get('[data-testid="luz-composition-problem"]').text()).toContain('Node b is listed twice')
+    expect(save().attributes('disabled')).toBeDefined()
+    w.unmount()
+
+    const NESTED: BuildComposition = { ...ALL, selection: { strategy: 'explicit', nodeIds: ['a1', 'b', 'a'], respectExcludeFlag: true } }
+    mountEditor(manifest([NESTED]))
+    await w.get('[data-testid="luz-composition-name"]').setValue('Edited')
+    expect(w.get('[data-testid="luz-composition-problem"]').text()).toContain('Node a1 is inside Node a')
+    expect(save().attributes('disabled')).toBeDefined()
+    w.unmount()
+
+    const FINE: BuildComposition = { ...ALL, selection: { strategy: 'explicit', nodeIds: ['a1', 'b'], respectExcludeFlag: true } }
+    mountEditor(manifest([FINE]))
+    await w.get('[data-testid="luz-composition-name"]').setValue('Edited')
+    expect(w.find('[data-testid="luz-composition-problem"]').exists()).toBe(false)
+    expect(save().attributes('disabled')).toBeUndefined()
+  })
+
   it('keeps an edit made while a save runs unsaved (LW-215)', async () => {
     let finish!: () => void
     t.call = <T>(method: string, args: unknown[]): Promise<T> => {

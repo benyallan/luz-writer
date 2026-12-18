@@ -168,6 +168,22 @@ func TestValidateManifest_Rules(t *testing.T) {
 			m.Tree = nil
 			m.Compositions[1].Selection.NodeIDs = nil
 		}, []string{"tree"}},
+		{"node listed twice in a selection", func(m *workspace.ProjectManifest) {
+			m.Compositions[1].Selection.NodeIDs = []string{idNodeB, idNodeC, idNodeB}
+		}, []string{"compositions[1].selection.nodeIds[2]"}},
+		{"child listed after its parent", func(m *workspace.ProjectManifest) {
+			m.Compositions[1].Selection.NodeIDs = []string{idNodeA, idNodeB}
+		}, []string{"compositions[1].selection.nodeIds[1]"}},
+		{"child listed before its parent", func(m *workspace.ProjectManifest) {
+			m.Compositions[1].Selection.NodeIDs = []string{idNodeC, idNodeA}
+		}, []string{"compositions[1].selection.nodeIds[0]"}},
+		{"grandchild listed with its grandparent", func(m *workspace.ProjectManifest) {
+			m.Tree[0].Children[0].Children = []workspace.NodeItem{{ID: idMissing, Title: "Deep", Slug: "deep"}}
+			m.Compositions[1].Selection.NodeIDs = []string{idMissing, idNodeA}
+		}, []string{"compositions[1].selection.nodeIds[0]"}},
+		{"siblings and a lone parent are fine", func(m *workspace.ProjectManifest) {
+			m.Compositions[0].Selection = workspace.CompositionSelection{Strategy: workspace.StrategyExplicit, NodeIDs: []string{idNodeA}}
+		}, nil},
 		{"duplicate node slug across levels", func(m *workspace.ProjectManifest) { m.Tree[0].Children[1].Slug = "part" },
 			[]string{"tree[0].children[1].slug"}},
 		{"empty node slug", func(m *workspace.ProjectManifest) { m.Tree[0].Children[0].Slug = "" },
@@ -309,5 +325,24 @@ func TestValidateManifest_DoesNotMutateInput(t *testing.T) {
 	_ = workspace.ValidateManifest(m)
 	if !reflect.DeepEqual(m, before) {
 		t.Fatal("ValidateManifest changed its input")
+	}
+}
+
+// LW-128: the overlap error names the composition and both nodes.
+func TestValidateManifest_SelectionOverlapMessage(t *testing.T) {
+	t.Parallel()
+	m := validManifest()
+	m.Compositions[1].Selection.NodeIDs = []string{idNodeA, idNodeC, idNodeA}
+	var ves workspace.ValidationErrors
+	if !errors.As(workspace.ValidateManifest(m), &ves) || len(ves) != 2 {
+		t.Fatalf("errors = %v", ves)
+	}
+	for _, want := range []string{idCompExp, idNodeC, idNodeA} {
+		if !strings.Contains(ves[0].Message, want) {
+			t.Errorf("overlap message %q lacks %s", ves[0].Message, want)
+		}
+	}
+	if !strings.Contains(ves[1].Message, "twice") || !strings.Contains(ves[1].Message, idCompExp) {
+		t.Errorf("duplicate message = %q", ves[1].Message)
 	}
 }

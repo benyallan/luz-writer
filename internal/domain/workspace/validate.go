@@ -75,6 +75,7 @@ func ValidateManifest(m ProjectManifest) error {
 	v := &validator{
 		ids:       map[string]string{},
 		nodeIDs:   map[string]bool{},
+		parentOf:  map[string]string{},
 		nodeSlugs: map[string]string{},
 	}
 	v.check(m)
@@ -91,6 +92,9 @@ type validator struct {
 	ids map[string]string
 	// nodeIDs is the set of valid node ids, for explicit selections.
 	nodeIDs map[string]bool
+	// parentOf maps each valid node id to its parent's id ("" for a root),
+	// as first seen, for the explicit-selection overlap check.
+	parentOf map[string]string
 	// nodeSlugs maps each node slug to the path where it first appeared.
 	nodeSlugs  map[string]string
 	hasContent bool
@@ -107,7 +111,7 @@ func (v *validator) check(m ProjectManifest) {
 	v.checkID("projectId", m.ProjectID)
 
 	for i, n := range m.Tree {
-		v.checkNode(fmt.Sprintf("tree[%d]", i), n)
+		v.checkNode(fmt.Sprintf("tree[%d]", i), "", n)
 	}
 	if !v.hasContent {
 		v.add("tree", "must contain at least one node with hasContent=true")
@@ -154,17 +158,20 @@ func (v *validator) checkSlug(path, slug string, seen map[string]string, kind st
 	seen[slug] = path
 }
 
-func (v *validator) checkNode(path string, n NodeItem) {
+func (v *validator) checkNode(path, parent string, n NodeItem) {
 	v.checkID(path+".id", n.ID)
 	if ids.IsValid(n.ID) {
 		v.nodeIDs[n.ID] = true
+		if _, seen := v.parentOf[n.ID]; !seen {
+			v.parentOf[n.ID] = parent
+		}
 	}
 	v.checkSlug(path+".slug", n.Slug, v.nodeSlugs, "node")
 	if n.HasContent {
 		v.hasContent = true
 	}
 	for i, c := range n.Children {
-		v.checkNode(fmt.Sprintf("%s.children[%d]", path, i), c)
+		v.checkNode(fmt.Sprintf("%s.children[%d]", path, i), n.ID, c)
 	}
 }
 
@@ -178,9 +185,29 @@ func (v *validator) checkComposition(path string, c BuildComposition) {
 	switch c.Selection.Strategy {
 	case StrategyAll:
 	case StrategyExplicit:
+		// A node listed twice, or inside another listed node's subtree, would be
+		// exported twice (in split_per_node, to colliding paths): LW-128.
+		listed := make(map[string]int, len(c.Selection.NodeIDs))
 		for i, id := range c.Selection.NodeIDs {
+			if _, dup := listed[id]; !dup {
+				listed[id] = i
+			}
+		}
+		for i, id := range c.Selection.NodeIDs {
+			at := fmt.Sprintf("%s.selection.nodeIds[%d]", path, i)
 			if !v.nodeIDs[id] {
-				v.add(fmt.Sprintf("%s.selection.nodeIds[%d]", path, i), "node %q does not exist in the tree", id)
+				v.add(at, "node %q does not exist in the tree", id)
+				continue
+			}
+			if first := listed[id]; first != i {
+				v.add(at, "composition %q lists node %q twice (first at nodeIds[%d])", c.ID, id, first)
+				continue
+			}
+			for anc, steps := v.parentOf[id], 0; anc != "" && steps <= len(v.parentOf); anc, steps = v.parentOf[anc], steps+1 {
+				if j, ok := listed[anc]; ok {
+					v.add(at, "composition %q lists node %q, which is inside node %q (nodeIds[%d]) and already selected with it", c.ID, id, anc, j)
+					break
+				}
 			}
 		}
 	default:
