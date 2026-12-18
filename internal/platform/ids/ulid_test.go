@@ -1,6 +1,9 @@
 package ids_test
 
 import (
+	"encoding/hex"
+	"errors"
+	"regexp"
 	"strings"
 	"sync"
 	"testing"
@@ -210,5 +213,30 @@ func TestNew_ReturnsValidUppercase(t *testing.T) {
 	id := ids.New()
 	if !ids.IsValid(id) || strings.ToUpper(id) != id {
 		t.Fatalf("New() = %q, want a valid uppercase ULID", id)
+	}
+}
+
+func TestUUID_FormatsTheULIDBytes(t *testing.T) {
+	got, err := ids.UUID("01HZX4K9B6Q8V7N2M3P5R7T9W1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`).MatchString(got) {
+		t.Fatalf("UUID = %q", got)
+	}
+	id := ulid.MustParseStrict("01HZX4K9B6Q8V7N2M3P5R7T9W1")
+	if strings.ReplaceAll(got, "-", "") != hex.EncodeToString(id[:]) {
+		t.Fatalf("UUID %q is not the ULID's bytes %x", got, id[:])
+	}
+	if got, _ := ids.UUID("00000000000000000000000000"); got != "00000000-0000-0000-0000-000000000000" {
+		t.Errorf("zero ULID = %q", got)
+	}
+	if got, _ := ids.UUID("7ZZZZZZZZZZZZZZZZZZZZZZZZZ"); got != "ffffffff-ffff-ffff-ffff-ffffffffffff" {
+		t.Errorf("max ULID = %q", got)
+	}
+	for _, bad := range []string{"", "01hzx4k9b6q8v7n2m3p5r7t9w1", "81HZX4K9B6Q8V7N2M3P5R7T9W1", "01HZX4K9B6Q8V7N2M3P5R7T9W", "not-a-ulid"} {
+		if _, err := ids.UUID(bad); !errors.Is(err, ids.ErrInvalidID) {
+			t.Errorf("ids.UUID(%q) err = %v", bad, err)
+		}
 	}
 }

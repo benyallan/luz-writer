@@ -8,6 +8,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/benyallan/luz-writer/internal/platform/ids"
 )
 
 // Metadata is the publication metadata written to content.opf. Title, Language, Identifier
@@ -20,9 +22,16 @@ type Metadata struct {
 	Modified   time.Time
 }
 
-// DefaultIdentifier is the identifier used when the project has no other: urn:uuid:<project id>.
-func DefaultIdentifier(projectID string) string {
-	return "urn:uuid:" + projectID
+// DefaultIdentifier is the identifier used when the project has no other: "urn:uuid:" followed by
+// the project id's 128 bits written as a UUID (ids.UUID), so it is stable per project and has
+// the UUID syntax a urn:uuid requires. A project id that is not a ULID wraps
+// ErrInvalidMetadata.
+func DefaultIdentifier(projectID string) (string, error) {
+	u, err := ids.UUID(projectID)
+	if err != nil {
+		return "", fmt.Errorf("%w: project id %q is not a ULID", ErrInvalidMetadata, projectID)
+	}
+	return "urn:uuid:" + u, nil
 }
 
 // The package document, marshalled with encoding/xml so every value is escaped.
