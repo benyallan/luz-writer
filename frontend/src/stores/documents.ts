@@ -358,6 +358,20 @@ export const useDocumentsStore = defineStore('documents', () => {
     return `Unresolved conflicting edits in ${titles}: open it and choose Keep mine or Load theirs before switching project.`
   })
 
+  // Deleted nodes (LW-188): their file is gone, so a save could only fail. Drop their entries
+  // without saving; the tabs showing them are closed next (their release then finds nothing).
+  workspace.onNodesRemoved((ids) => {
+    for (const id of ids) {
+      const i = internals.get(id)
+      if (i) {
+        if (i.timer) clearTimeout(i.timer)
+        i.loadSeq += 1
+        internals.delete(id)
+      }
+      entries.delete(id)
+    }
+  })
+
   // After the project changed: nothing here belongs to the new project. Drop without saving.
   workspace.onProjectChange(() => {
     for (const i of internals.values()) {
