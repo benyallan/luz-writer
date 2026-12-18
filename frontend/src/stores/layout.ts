@@ -21,6 +21,7 @@ import {
   type SplitMode,
 } from '../layout/ops'
 import type { LayoutNode, WorkspaceTab } from '../layout/types'
+import { validateLayout } from '../layout/validate'
 
 export const DEFAULT_GROUP_ID = 'tabGroup-1'
 
@@ -45,10 +46,13 @@ export const useLayoutStore = defineStore('layout', () => {
     }
   }
 
-  /** Replaces the whole tree (e.g. restored from .luz-workspace.json). */
-  function setRoot(next: LayoutNode): void {
+  /**
+   * Replaces the whole tree (e.g. restored from .luz-workspace.json). The input is repaired by
+   * validateLayout first (unique ids, sane sizes and activeTabId), so it may be untrusted JSON.
+   */
+  function setRoot(next: unknown): void {
     maximizedGroupId.value = null
-    commit(next)
+    commit(validateLayout(next))
   }
 
   /** Splits `groupId`, moving or duplicating `tabId` into the new group, which gets focus. */

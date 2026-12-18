@@ -140,3 +140,35 @@ describe('useLayoutStore', () => {
     expect(store.maximizedGroupId).toBeNull()
   })
 })
+
+// LW-108: a tree restored from .luz-workspace.json is repaired before any op runs on it.
+describe('useLayoutStore.setRoot repairs restored trees', () => {
+  beforeEach(() => setActivePinia(createPinia()))
+
+  it('renames a duplicate group id so ops target the right group', () => {
+    const store = useLayoutStore()
+    const dupe: unknown = {
+      type: 'split',
+      id: 'split-1',
+      direction: 'horizontal',
+      sizes: [5, 95],
+      first: { type: 'tabGroup', id: 'g', tabs: [{ id: 't1', kind: 'node-editor', targetId: 'n1', title: 'One', pinned: false }], activeTabId: 'gone', syncGroupId: null },
+      second: { type: 'tabGroup', id: 'g', tabs: [{ id: 't2', kind: 'node-editor', targetId: 'n2', title: 'Two', pinned: false }], activeTabId: 't2', syncGroupId: null },
+    }
+    store.setRoot(dupe)
+    const groups = allGroups(store.root)
+    expect(groups.map((g) => g.id)).toEqual(['g', 'tabGroup-1'])
+    expect(groups[0]?.activeTabId).toBe('t1')
+    expect(store.root.type === 'split' && store.root.sizes).toEqual([10, 90])
+
+    store.close('tabGroup-1', 't2')
+    expect(findGroup(store.root, 'g')?.tabs.map((t) => t.id)).toEqual(['t1'])
+  })
+
+  it('falls back to one empty group for unusable input', () => {
+    const store = useLayoutStore()
+    store.setRoot('not a tree')
+    expect(store.root).toEqual({ type: 'tabGroup', id: 'tabGroup-1', tabs: [], activeTabId: null, syncGroupId: null })
+    expect(store.focusedGroupId).toBe('tabGroup-1')
+  })
+})
