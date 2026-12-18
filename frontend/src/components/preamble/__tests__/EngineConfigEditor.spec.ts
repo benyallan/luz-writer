@@ -67,6 +67,8 @@ describe('EngineConfigEditor (LW-206)', () => {
     await save().trigger('click')
     await flushPromises()
     expect(w.get('[data-testid="luz-engine-config-error"]').text()).toContain('ERR_VALIDATION_FAILED')
+    // Go's message repeats the problems: only the list is shown.
+    expect(w.get('[data-testid="luz-engine-config-error"]').text()).not.toContain('invalid engine configuration')
     expect(w.findAll('[data-testid="luz-engine-config-problem"]').map((e) => e.text())).toEqual([
       'customPreambleFile: must end in .tex',
       'preambleOptions.core.babel: invalid value for a select option',

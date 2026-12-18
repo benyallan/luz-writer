@@ -132,7 +132,12 @@ async function save(): Promise<void> {
       role="alert"
       data-testid="luz-engine-config-error"
     >
-      <p><code>{{ error.code }}</code> {{ error.message }}</p>
+      <p v-if="problems.length > 0">
+        <code>{{ error.code }}</code> Fix these settings:
+      </p>
+      <p v-else>
+        <code>{{ error.code }}</code> {{ error.message }}
+      </p>
       <ul v-if="problems.length > 0">
         <li
           v-for="(p, i) in problems"
