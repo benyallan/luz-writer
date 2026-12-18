@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -264,5 +265,93 @@ func TestWriter_UseAfterClose(t *testing.T) {
 	}
 	if err := w.Close(sampleMeta(), []string{"nav.xhtml"}); !errors.Is(err, ErrClosed) {
 		t.Fatalf("second Close = %v", err)
+	}
+}
+
+// LW-236: OCF file-name rules.
+func TestAddFile_OCFNames(t *testing.T) {
+	rejected := []string{
+		"a:b.xhtml", `a"b.css`, "a*b.css", "a<b.css", "a>b.css", "a|b.css", "a?b.css",
+		"a\x01b.css", "a\x7fb.css", "a\u0085b.css", "a\ue000b.css", "a\ufdd0b.css", "a\uffffb.css",
+		"a\U000e0001b.css", "a\U00100000b.css", "dir./a.css", "a.css.", ".", "a/.", "a\xffb.css",
+		"CONTENT.OPF", strings.Repeat("a", 65536),
+	}
+	for _, href := range rejected {
+		w, err := NewWriter(io.Discard)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := w.AddFile(href, "text/css", nil, ""); !errors.Is(err, ErrInvalidHref) {
+			t.Errorf("AddFile(%q) = %v, want ErrInvalidHref", href, err)
+		}
+	}
+	accepted := []string{"assets/fig 1é.jpg", "assets/a&b.png", "sections/sec-01.xhtml", "x/.hidden.css", "a.b/c.css", "\ufffd.css"}
+	w, err := NewWriter(io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, href := range accepted {
+		if err := w.AddFile(href, "text/css", nil, ""); err != nil {
+			t.Errorf("AddFile(%q) = %v", href, err)
+		}
+	}
+}
+
+func TestAddFile_CaseAndFolderClashes(t *testing.T) {
+	cases := []struct {
+		first, second string
+		want          error
+	}{
+		{"Assets/A.png", "assets/a.PNG", ErrDuplicateHref},
+		{"a", "a/b.css", ErrInvalidHref},
+		{"A", "a/b.css", ErrInvalidHref},
+		{"a/b.css", "a", ErrInvalidHref},
+		{"x/y/z.css", "X/Y", ErrInvalidHref},
+	}
+	for _, tc := range cases {
+		w, err := NewWriter(io.Discard)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := w.AddFile(tc.first, "text/css", nil, ""); err != nil {
+			t.Fatal(err)
+		}
+		if err := w.AddFile(tc.second, "text/css", nil, ""); !errors.Is(err, tc.want) {
+			t.Errorf("AddFile(%q) after %q = %v, want %v", tc.second, tc.first, err, tc.want)
+		}
+	}
+	// Siblings and nested folders that do not clash are fine.
+	w, _ := NewWriter(io.Discard)
+	for _, h := range []string{"a/b.css", "a/c/d.css", "a/c/e.css", "ab.css"} {
+		if err := w.AddFile(h, "text/css", nil, ""); err != nil {
+			t.Errorf("AddFile(%q) = %v", h, err)
+		}
+	}
+}
+
+func TestClose_RejectedCloseAddsNoEntry(t *testing.T) {
+	var buf bytes.Buffer
+	w, err := NewWriter(&buf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := w.AddFile("nav.xhtml", xhtmlMediaType, []byte("<nav/>"), "nav"); err != nil {
+		t.Fatal(err)
+	}
+	bad := sampleMeta()
+	bad.Title = ""
+	if err := w.Close(bad, []string{"nav.xhtml"}); !errors.Is(err, ErrInvalidMetadata) {
+		t.Fatalf("Close = %v", err)
+	}
+	if err := w.Close(sampleMeta(), []string{"nav.xhtml"}); err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, f := range readZip(t, buf.Bytes()).File {
+		names = append(names, f.Name)
+	}
+	want := []string{"mimetype", "EPUB/nav.xhtml", "EPUB/content.opf", "META-INF/container.xml"}
+	if strings.Join(names, ",") != strings.Join(want, ",") {
+		t.Fatalf("entries = %v, want %v", names, want)
 	}
 }
