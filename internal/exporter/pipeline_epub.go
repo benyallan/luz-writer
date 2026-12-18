@@ -488,7 +488,8 @@ var tocLevelByRole = map[string]int{ast.RoleChapter: 1, ast.RoleSection: 2, ast.
 // blockquotes and semanticContainers), nested by level: the sectioning roles chapter, section
 // and subsection are levels 1, 2 and 3; any other block uses tocLevel. Each links to its
 // anchorId in sectionHref, or to the section itself when it has none. The title is tocTitle,
-// or the block's text. headed reports that the first entry comes from a sectioning role.
+// or the block's text. headed reports that the first entry comes from a sectioning role and no
+// later entry has a smaller level.
 func blockEntries(blocks []ast.Node, sectionHref string) (entries []epub.NavEntry, headed bool) {
 	var items []navNode
 	var walk func([]ast.Node)
@@ -527,6 +528,13 @@ func blockEntries(blocks []ast.Node, sectionHref string) (entries []epub.NavEntr
 		}
 	}
 	walk(blocks)
+	// The leading heading stands for the node only if nothing after it is shallower: a node
+	// opening with a subsection and later holding a chapter keeps its own entry (LW-249).
+	for _, it := range items[min(1, len(items)):] {
+		if it.depth < items[0].depth {
+			headed = false
+		}
+	}
 	return nestByDepth(items), headed
 }
 

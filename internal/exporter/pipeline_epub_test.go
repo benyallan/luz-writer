@@ -431,6 +431,15 @@ func TestSectionEntry_MergesOnlyALeadingSectioningHeading(t *testing.T) {
 			toc(map[string]any{ast.AttrTocLevel: 1, ast.AttrAnchorID: "e"}, "Epigraph"),
 			toc(map[string]any{ast.AttrRole: ast.RoleChapter, ast.AttrAnchorID: "c"}, "Chapter"),
 		}, "Node -> s.xhtml\n  Epigraph -> s.xhtml#e\n  Chapter -> s.xhtml#c\n"},
+		{"leading subsection before a chapter keeps the node", []ast.Node{
+			toc(map[string]any{ast.AttrRole: ast.RoleSubsection, ast.AttrAnchorID: "u"}, "Sub"),
+			toc(map[string]any{ast.AttrRole: ast.RoleChapter, ast.AttrAnchorID: "c"}, "Chap"),
+			toc(map[string]any{ast.AttrRole: ast.RoleSection, ast.AttrAnchorID: "s"}, "Sec"),
+		}, "Node -> s.xhtml\n  Sub -> s.xhtml#u\n  Chap -> s.xhtml#c\n    Sec -> s.xhtml#s\n"},
+		{"leading section with a later section merges", []ast.Node{
+			toc(map[string]any{ast.AttrRole: ast.RoleSection, ast.AttrAnchorID: "a"}, "A"),
+			toc(map[string]any{ast.AttrRole: ast.RoleSection, ast.AttrAnchorID: "b"}, "B"),
+		}, "A -> s.xhtml#a\n  B -> s.xhtml#b\n"},
 		{"heading without anchor links the section", []ast.Node{
 			toc(map[string]any{ast.AttrRole: ast.RoleSection}, "Plain"),
 		}, "Plain -> s.xhtml\n"},
