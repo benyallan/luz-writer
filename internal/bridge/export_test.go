@@ -196,12 +196,17 @@ type fakePreflight struct {
 	calls []string
 	diags map[string][]preflight.PreFlightDiagnostic
 	err   error
+	ctxs  []context.Context
 }
 
-func (f *fakePreflight) Run(_ context.Context, p domain.ExportProfile) (preflight.Report, error) {
+func (f *fakePreflight) Run(ctx context.Context, p domain.ExportProfile) (preflight.Report, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.calls = append(f.calls, p.ID)
+	f.ctxs = append(f.ctxs, ctx)
+	if err := ctx.Err(); err != nil {
+		return preflight.Report{}, err
+	}
 	if f.err != nil {
 		return preflight.Report{}, f.err
 	}
@@ -711,5 +716,39 @@ func TestExportBridge_RealWorkspaceTexBundle(t *testing.T) {
 	}
 	if n := rec.count(events.TopicExportFailed); n != 0 {
 		t.Fatalf("export:failed = %d", n)
+	}
+}
+
+// Preflight runs under ExportDeps.Context, so it stops once the app context is cancelled (LW-198).
+func TestExportBridge_PreflightUsesAppContext(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	m := &domain.ProjectManifest{ExportProfiles: []domain.ExportProfile{profile("p1", "one", true), profile("p2", "two", true)}}
+	pf := &fakePreflight{}
+	b := NewExportBridge(ExportDeps{Workspace: &fakeWorkspace{m: m}, Preflight: pf, Context: ctx})
+
+	if _, err := b.RunPreFlight("p1"); err == nil {
+		t.Fatal("RunPreFlight with a cancelled app context succeeded")
+	}
+	if _, err := b.RunPreFlightAllEnabled(); err == nil {
+		t.Fatal("RunPreFlightAllEnabled with a cancelled app context succeeded")
+	}
+	pf.mu.Lock()
+	defer pf.mu.Unlock()
+	if len(pf.ctxs) != 2 {
+		t.Fatalf("preflight ran %d times, want 2 (the batch stops at the first failure)", len(pf.ctxs))
+	}
+	for i, c := range pf.ctxs {
+		if !errors.Is(c.Err(), context.Canceled) {
+			t.Fatalf("call %d ran under a live context, want the cancelled app context", i)
+		}
+	}
+
+	// A nil Context still runs preflight, under context.Background().
+	pf2 := &fakePreflight{}
+	b2 := NewExportBridge(ExportDeps{Workspace: &fakeWorkspace{m: m}, Preflight: pf2})
+	if _, err := b2.RunPreFlight("p1"); err != nil {
+		t.Fatalf("RunPreFlight with no app context: %v", err)
 	}
 }
