@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -600,6 +601,48 @@ func TestTypographyBridge_ListEnginesUsesAppContext(t *testing.T) {
 			}
 			if probe.got != tc.want {
 				t.Fatalf("probe got context %v, want %v", probe.got, tc.want)
+			}
+		})
+	}
+}
+
+// LW-189: a custom preamble path that SafeJoin cannot resolve for another reason than a
+// traversal (a path part that is a file, a symlink loop) is a field problem, not ERR_INTERNAL;
+// an upper-case extension is refused (D-39 "ending in .tex", case-sensitive by decision).
+func TestSaveEngineConfig_UnresolvableCustomPreambleIsAFieldProblem(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name  string
+		setup func(t *testing.T, dir string)
+		path  string
+	}{
+		{"part of the path is a file", func(t *testing.T, dir string) {
+			if err := os.WriteFile(filepath.Join(dir, "existing.tex"), []byte("%"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}, "existing.tex/x.tex"},
+		{"symlink loop", func(t *testing.T, dir string) {
+			if err := os.Symlink("loop", filepath.Join(dir, "loop")); err != nil {
+				t.Skip("symlinks unavailable:", err)
+			}
+		}, "loop/x.tex"},
+		{"upper-case extension", func(*testing.T, string) {}, "preambles/custom.TEX"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			f := newFixture(t, true, nil)
+			tc.setup(t, f.dir)
+			cfg := validConfig()
+			p := tc.path
+			cfg.CustomPreambleFile = &p
+			be := wantCode(t, f.b.SaveEngineConfig(cfg), ErrValidationFailed)
+			problems, ok := be.Details.([]FieldProblem)
+			if !ok || !slices.ContainsFunc(problems, func(p FieldProblem) bool { return p.Field == "customPreambleFile" }) {
+				t.Fatalf("details = %#v, want a customPreambleFile problem", be.Details)
+			}
+			if strings.Contains(be.Message, f.dir) || strings.Contains(fmt.Sprint(be.Details), f.dir) {
+				t.Errorf("the project path leaks: %q %v", be.Message, be.Details)
 			}
 		})
 	}
