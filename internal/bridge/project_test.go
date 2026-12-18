@@ -574,3 +574,72 @@ func TestProjectBridge_ConcurrentMutations(t *testing.T) {
 		}
 	}
 }
+
+// LW-216: closing, opening or creating a project first cancels the running batch export, and
+// the batch is over (export:failed, cancelled) before the project is closed.
+func TestProjectBridge_SwitchCancelsTheActiveBatchFirst(t *testing.T) {
+	t.Parallel()
+	started := make(chan string, 4)
+	h := newHarness(t, &fakePipeline{release: make(chan struct{}), started: started},
+		fakeManifest(profile(tProfA, "a", true)), tBatch1, tBatch2, "batch-3")
+	f := newProjFixture(t)
+	switches := 0
+	SetBeforeProjectSwitch(f.b, func() {
+		switches++
+		if err := h.b.CancelActiveBatchExport(); err != nil {
+			t.Errorf("cancel: %v", err)
+		}
+	})
+	f.create(t, "a")
+	if switches != 1 {
+		t.Fatalf("CreateProject ran the hook %d times, want 1", switches)
+	}
+
+	runBatch := func() {
+		t.Helper()
+		if _, err := h.b.RunBatchExport(nil); err != nil {
+			t.Fatal(err)
+		}
+		<-started
+	}
+	batchOver := func() bool {
+		h.b.mu.Lock()
+		defer h.b.mu.Unlock()
+		return h.b.active == nil
+	}
+
+	runBatch()
+	overAtClose := false
+	f.b.closeWS = func() error {
+		overAtClose = batchOver()
+		return f.ws.Close()
+	}
+	if err := f.b.CloseProject(); err != nil {
+		t.Fatalf("CloseProject: %v", err)
+	}
+	if !overAtClose {
+		t.Fatal("the batch was still running when the project was closed")
+	}
+	failed := h.rec.waitFor(t, events.TopicExportFailed, 1)
+	want := map[string]any{"code": string(ErrInternal), "message": cancelledMessage, "details": map[string]any{"cancelled": true}}
+	if got := failedJSON(t, failed[0])["error"]; !reflect.DeepEqual(got, want) {
+		t.Fatalf("export:failed error = %#v, want %#v", got, want)
+	}
+
+	// Opening another project (even a folder that is not one) cancels too.
+	runBatch()
+	if _, err := f.b.OpenProject(t.TempDir()); err == nil {
+		t.Fatal("OpenProject of an empty folder succeeded")
+	}
+	if !batchOver() {
+		t.Fatal("OpenProject left the batch running")
+	}
+	runBatch()
+	f.create(t, "b")
+	if !batchOver() {
+		t.Fatal("CreateProject left the batch running")
+	}
+	if switches != 4 {
+		t.Fatalf("hook ran %d times, want 4", switches)
+	}
+}

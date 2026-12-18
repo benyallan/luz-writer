@@ -730,6 +730,8 @@ func TestExportBridge_PreflightUsesAppContext(t *testing.T) {
 
 	if _, err := b.RunPreFlight("p1"); err == nil {
 		t.Fatal("RunPreFlight with a cancelled app context succeeded")
+	} else if be := wantCode(t, err, ErrInternal); be != nil && be.Message != preflightCancelledMessage {
+		t.Errorf("message = %q, want %q (LW-216)", be.Message, preflightCancelledMessage)
 	}
 	if _, err := b.RunPreFlightAllEnabled(); err == nil {
 		t.Fatal("RunPreFlightAllEnabled with a cancelled app context succeeded")
@@ -750,5 +752,26 @@ func TestExportBridge_PreflightUsesAppContext(t *testing.T) {
 	b2 := NewExportBridge(ExportDeps{Workspace: &fakeWorkspace{m: m}, Preflight: pf2})
 	if _, err := b2.RunPreFlight("p1"); err != nil {
 		t.Fatalf("RunPreFlight with no app context: %v", err)
+	}
+}
+
+// LW-216: the batch runs under ExportDeps.Context, so cancelling the app context stops it
+// even without CancelActiveBatchExport.
+func TestRunBatchExport_StopsWhenTheAppContextIsCancelled(t *testing.T) {
+	t.Parallel()
+	started := make(chan string, 2)
+	h := newHarness(t, &fakePipeline{release: make(chan struct{}), started: started},
+		fakeManifest(profile(tProfA, "a", true)), tBatch1)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	h.b.deps.Context = ctx
+	if _, err := h.b.RunBatchExport(nil); err != nil {
+		t.Fatal(err)
+	}
+	<-started
+	cancel()
+	failed := h.rec.waitFor(t, events.TopicExportFailed, 1)
+	if got := failedJSON(t, failed[0])["error"].(map[string]any)["message"]; got != cancelledMessage {
+		t.Fatalf("export:failed message = %v, want %q", got, cancelledMessage)
 	}
 }
