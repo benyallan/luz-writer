@@ -274,7 +274,9 @@ func TestAddFile_OCFNames(t *testing.T) {
 		"a:b.xhtml", `a"b.css`, "a*b.css", "a<b.css", "a>b.css", "a|b.css", "a?b.css",
 		"a\x01b.css", "a\x7fb.css", "a\u0085b.css", "a\ue000b.css", "a\ufdd0b.css", "a\uffffb.css",
 		"a\U000e0001b.css", "a\U00100000b.css", "dir./a.css", "a.css.", ".", "a/.", "a\xffb.css",
-		"CONTENT.OPF", strings.Repeat("a", 65536),
+		"CONTENT.OPF", strings.Repeat("a", 65536), "a/" + strings.Repeat("b", 256),
+		"\ufffd.css", "a\ufff0b.css", "a\ufffeb.css", "a\U0001fffeb.css", "a\U0001ffffb.css",
+		"a\U000e0100b.css", "a\U000e0fffb.css",
 	}
 	for _, href := range rejected {
 		w, err := NewWriter(io.Discard)
@@ -285,7 +287,7 @@ func TestAddFile_OCFNames(t *testing.T) {
 			t.Errorf("AddFile(%q) = %v, want ErrInvalidHref", href, err)
 		}
 	}
-	accepted := []string{"assets/fig 1é.jpg", "assets/a&b.png", "sections/sec-01.xhtml", "x/.hidden.css", "a.b/c.css", "\ufffd.css"}
+	accepted := []string{"assets/fig 1é.jpg", "assets/a&b.png", "sections/sec-01.xhtml", "x/.hidden.css", "a.b/c.css", "a/" + strings.Repeat("b", 255)}
 	w, err := NewWriter(io.Discard)
 	if err != nil {
 		t.Fatal(err)
@@ -353,5 +355,20 @@ func TestClose_RejectedCloseAddsNoEntry(t *testing.T) {
 	want := []string{"mimetype", "EPUB/nav.xhtml", "EPUB/content.opf", "META-INF/container.xml"}
 	if strings.Join(names, ",") != strings.Join(want, ",") {
 		t.Fatalf("entries = %v, want %v", names, want)
+	}
+}
+
+// LW-242: a name whose lowercase form is longer must not panic in the clash message.
+func TestAddFile_FolderClashWithGrowingLowercase(t *testing.T) {
+	w, err := NewWriter(io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	name := "assets/" + strings.Repeat("\u023a", 8) + ".png"
+	if err := w.AddFile(name, "image/png", nil, ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.AddFile(name+"/x.png", "image/png", nil, ""); !errors.Is(err, ErrInvalidHref) {
+		t.Fatalf("AddFile = %v, want ErrInvalidHref", err)
 	}
 }
