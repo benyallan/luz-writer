@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="pub-id" xml:lang="pt-BR">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+    <dc:identifier id="pub-id">urn:uuid:01HZX4K9B6Q8V7N2M3P5R7T9W1</dc:identifier>
+    <dc:title>Luz &amp; &#34;Sombra&#34; &lt;1&gt;</dc:title>
+    <dc:language>pt-BR</dc:language>
+    <dc:creator id="creator-1">Ana O&#39;Neil</dc:creator>
+    <dc:creator id="creator-2">Bruno &lt;B&gt; &amp; Co</dc:creator>
+    <meta property="dcterms:modified">2026-03-04T08:06:07Z</meta>
+  </metadata>
+  <manifest>
+    <item id="item-1" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"></item>
+    <item id="item-2" href="sections/sec-01.xhtml" media-type="application/xhtml+xml"></item>
+    <item id="item-3" href="sections/sec-02.xhtml" media-type="application/xhtml+xml" properties="svg"></item>
+    <item id="item-4" href="assets/style.css" media-type="text/css"></item>
+    <item id="item-5" href="assets/a&amp;b.png" media-type="image/png"></item>
+    <item id="item-6" href="assets/fig%201%C3%A9.jpg" media-type="image/jpeg"></item>
+  </manifest>
+  <spine>
+    <itemref idref="item-2"></itemref>
+    <itemref idref="item-3"></itemref>
+  </spine>
+</package>
