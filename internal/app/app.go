@@ -161,6 +161,7 @@ func New(opts Options) (*App, error) {
 		Preflight: exporter.NewProjectPreflight(ws, nil, solv),
 		Pipelines: pipelines,
 		Hub:       hub,
+		Context:   ctx,
 	})
 
 	ok = true

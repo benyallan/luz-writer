@@ -49,6 +49,9 @@ type ExportDeps struct {
 	Hub exporter.Publisher
 	// NewID returns batch ids. Nil uses ids.New.
 	NewID func() string
+	// Context is the app context: RunPreFlight and RunPreFlightAllEnabled run under it, so a
+	// preflight in progress stops when the app shuts down. Nil means context.Background().
+	Context context.Context
 	// CancelWait bounds how long CancelActiveBatchExport waits for the cancelled batch to
 	// finish. Zero means DefaultCancelWait.
 	CancelWait time.Duration
@@ -264,7 +267,7 @@ func (b *ExportBridge) RunPreFlight(profileID string) ([]preflight.PreFlightDiag
 	}
 	for _, p := range m.ExportProfiles {
 		if p.ID == profileID {
-			return b.preflight(context.Background(), p)
+			return b.preflight(b.appContext(), p)
 		}
 	}
 	return nil, MapExportError(fmt.Errorf("%w: %q", exporter.ErrProfileNotFound, profileID))
@@ -283,13 +286,21 @@ func (b *ExportBridge) RunPreFlightAllEnabled() (map[string][]preflight.PreFligh
 		if !p.EnabledInBatch {
 			continue
 		}
-		diags, err := b.preflight(context.Background(), p)
+		diags, err := b.preflight(b.appContext(), p)
 		if err != nil {
 			return nil, err
 		}
 		out[p.ID] = diags
 	}
 	return out, nil
+}
+
+// appContext returns ExportDeps.Context, or context.Background() when it is nil.
+func (b *ExportBridge) appContext() context.Context {
+	if b.deps.Context != nil {
+		return b.deps.Context
+	}
+	return context.Background()
 }
 
 func (b *ExportBridge) preflight(ctx context.Context, p domain.ExportProfile) ([]preflight.PreFlightDiagnostic, error) {
