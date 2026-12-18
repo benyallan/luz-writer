@@ -38,8 +38,9 @@ func DefaultSession() workspace.WorkspaceSessionState {
 // LoadSession reads <projectRoot>/.luz-workspace.json (I-WS-02).
 //
 //   - A missing file returns DefaultSession() and a nil error.
-//   - A file that cannot be read, does not decode, or whose main layout or any companion window
-//     layout fails LayoutNode.Validate returns DefaultSession() and a warning error wrapping
+//   - A file that cannot be read, does not decode (LayoutNode decodes strictly), or fails
+//     WorkspaceSessionState.Validate (an unknown or empty schemaVersion included, since there is
+//     no session migration yet) returns DefaultSession() and a warning error wrapping
 //     ErrSessionReset (and the cause, so errors.As(err, &workspace.ValidationErrors{}) works for
 //     a bad layout). The file itself is left as it is.
 //
@@ -75,8 +76,7 @@ func LoadSession(projectRoot string) (*workspace.WorkspaceSessionState, error) {
 	return &st, nil
 }
 
-// SaveSession validates st's main layout and every companion window layout with
-// LayoutNode.Validate, then writes st atomically to <projectRoot>/.luz-workspace.json through
+// SaveSession validates st with WorkspaceSessionState.Validate, then writes st atomically to <projectRoot>/.luz-workspace.json through
 // the project's *os.Root. An invalid layout returns an error wrapping the
 // workspace.ValidationErrors (and workspace.ErrInvalidLayout) and writes nothing. SaveSession
 // never touches project.luz.json (I-WS-02).
@@ -95,19 +95,10 @@ func SaveSession(projectRoot string, st workspace.WorkspaceSessionState) error {
 	return nil
 }
 
-// validateSession runs LayoutNode.Validate on the main layout and on each companion window's
-// layout. Paths of companion errors are prefixed with companionWindows[i].layout.
+// validateSession runs WorkspaceSessionState.Validate (LW-192): schemaVersion, every layout,
+// window ids, geometry and ids unique across the session, in one ValidationErrors.
 func validateSession(st workspace.WorkspaceSessionState) error {
-	var errs []error
-	if err := st.Layout.Validate(); err != nil {
-		errs = append(errs, fmt.Errorf("layout: %w", err))
-	}
-	for i, w := range st.CompanionWindows {
-		if err := w.Layout.Validate(); err != nil {
-			errs = append(errs, fmt.Errorf("companionWindows[%d].layout: %w", i, err))
-		}
-	}
-	return errors.Join(errs...)
+	return st.Validate()
 }
 
 func sessionReset(step string, cause error) error {
