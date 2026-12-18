@@ -1,10 +1,12 @@
 <script setup lang="ts">
 // `export-profiles` tab (LW-100): the project's export profiles (list, create, duplicate,
 // delete, edit, save) and, in a second section, its compositions (LW-098 CompositionsEditor),
-// since every profile builds one composition; a third section runs the batch export (LW-101).
+// since every profile builds one composition; a third section runs the batch export (LW-101);
+// a fourth edits the project's typesetting defaults, which seed new profiles (LW-206).
 import { computed, ref, watch } from 'vue'
 import CompositionsEditor from '../compositions/CompositionsEditor.vue'
 import BatchExportPanel from './BatchExportPanel.vue'
+import EngineConfigEditor from '../preamble/EngineConfigEditor.vue'
 import ProfileEditor from './ProfileEditor.vue'
 import PresetGallery from './PresetGallery.vue'
 import { useExportProfilesStore, TARGET_FORMATS, type ExportProfile } from '../../stores/exportProfiles'
@@ -15,7 +17,7 @@ defineProps<Partial<TabComponentProps>>()
 
 const store = useExportProfilesStore()
 const layout = useLayoutStore()
-const section = ref<'profiles' | 'compositions' | 'export'>('profiles')
+const section = ref<'profiles' | 'compositions' | 'export' | 'defaults'>('profiles')
 const selectedId = ref<string | null>(null)
 const pendingDelete = ref<string | null>(null)
 
@@ -99,6 +101,15 @@ function openPreamble(p: ExportProfile): void {
         >
           Export
         </button>
+        <button
+          type="button"
+          role="tab"
+          :aria-selected="section === 'defaults'"
+          data-testid="luz-export-section-defaults"
+          @click="section = 'defaults'"
+        >
+          Defaults
+        </button>
       </nav>
       <template v-if="section === 'profiles'">
         <span
@@ -140,6 +151,11 @@ function openPreamble(p: ExportProfile): void {
       v-else-if="section === 'export'"
       class="luz-export__fill"
       :dirty="store.dirty"
+    />
+
+    <EngineConfigEditor
+      v-else-if="section === 'defaults'"
+      class="luz-export__fill"
     />
 
     <div

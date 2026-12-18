@@ -51,13 +51,19 @@ export class FakeTypography implements Transport {
   /** When set, SolvePreamble waits for the test to call the returned resolver. */
   hold = false
   held: (() => void)[] = []
+  /** Options appended to the catalog (e.g. a dimension control for one test). */
+  extraCatalog: unknown[] = []
+  /** When set, SaveEngineConfig rejects with it. */
+  saveError: unknown = null
   call<T>(method: string, args: unknown[]): Promise<T> {
     this.calls.push([method, args])
     switch (method) {
       case 'TypographyBridge.ListEngines':
         return Promise.resolve(ENGINES as T)
       case 'TypographyBridge.GetPreambleCatalog':
-        return Promise.resolve(CATALOG as T)
+        return Promise.resolve([...CATALOG, ...this.extraCatalog] as T)
+      case 'TypographyBridge.SaveEngineConfig':
+        return this.saveError ? Promise.reject(this.saveError) : Promise.resolve(undefined as T)
       case 'TypographyBridge.SolvePreamble': {
         const res = solve(args[0] as string, args[1] as Record<string, unknown>) as T
         if (!this.hold) return Promise.resolve(res)
