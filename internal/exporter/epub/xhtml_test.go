@@ -1,0 +1,222 @@
+package epub
+
+import (
+	"bytes"
+	"encoding/json"
+	"encoding/xml"
+	"errors"
+	"flag"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/benyallan/luz-writer/internal/compiler/ast"
+	wsvc "github.com/benyallan/luz-writer/internal/workspace"
+)
+
+var updateXHTML = flag.Bool("update-xhtml", false, "rewrite testdata/xhtml/*.golden from the current output")
+
+const (
+	thisNode  = "01HZX4K9B6Q8V7N2M3P5R7T9W1"
+	otherNode = "01HZX4K9B6Q8V7N2M3P5R7T9W2"
+	lostNode  = "01HZX4K9B6Q8V7N2M3P5R7T9W3"
+)
+
+type fakeAnchors map[string]string // nodeId/anchorId -> snippet
+
+func (f fakeAnchors) Resolve(nodeID, anchorID string) wsvc.CrossRefTarget {
+	s, ok := f[nodeID+"/"+anchorID]
+	return wsvc.CrossRefTarget{Exists: ok, NodeID: nodeID, AnchorID: anchorID, Snippet: s}
+}
+
+func testCtx() XHTMLContext {
+	return XHTMLContext{
+		FileForNode: map[string]string{thisNode: "sec-01.xhtml", otherNode: "sec-02.xhtml"},
+		Anchors:     fakeAnchors{otherNode + "/intro": "Intro & <Overview>"},
+		Language:    "pt-BR",
+		Stylesheet:  "../assets/style.css",
+	}
+}
+
+// decodeDoc parses a document the way the exporter reads node files (numbers as json.Number).
+func decodeDoc(t *testing.T, content string) ast.Document {
+	t.Helper()
+	var d ast.Document
+	src := `{"schemaVersion":"1.0.0","nodeId":"` + thisNode + `","doc":{"type":"doc","content":` + content + `},"annotations":[],"pluginData":{}}`
+	if err := json.Unmarshal([]byte(src), &d); err != nil {
+		t.Fatal(err)
+	}
+	return d
+}
+
+const fullDoc = `[
+ {"type":"heading","attrs":{"role":"chapter","anchorId":"ch1","includeInToc":true},"content":[{"type":"text","text":"One & Only"}]},
+ {"type":"heading","attrs":{"level":4},"content":[{"type":"text","text":"Level four"}]},
+ {"type":"paragraph","attrs":{"role":"section","textAlign":"center"},"content":[{"type":"text","text":"A section"}]},
+ {"type":"paragraph","attrs":{"role":"subsection"},"content":[{"type":"text","text":"A subsection"}]},
+ {"type":"paragraph","attrs":{"textColor":"#AA00ff","textAlign":"justify","anchorId":"p1"},"content":[
+   {"type":"text","text":"b","marks":[{"type":"bold"}]},
+   {"type":"text","text":"i","marks":[{"type":"italic"}]},
+   {"type":"text","text":"u","marks":[{"type":"underline"}]},
+   {"type":"text","text":"s","marks":[{"type":"strike"}]},
+   {"type":"text","text":"c","marks":[{"type":"code"}]},
+   {"type":"text","text":"2","marks":[{"type":"superscript"}]},
+   {"type":"text","text":"0","marks":[{"type":"subscript"}]},
+   {"type":"text","text":"all","marks":[{"type":"strike"},{"type":"code"},{"type":"bold"},{"type":"italic"},{"type":"underline"}]},
+   {"type":"hardBreak"},
+   {"type":"text","text":"span ","marks":[{"type":"semanticSpan","attrs":{"anchorId":"sp","role":"org.example.term","textColor":"#112233"}}]},
+   {"type":"annotationAnchor","attrs":{"id":"ann-1"}},
+   {"type":"text","text":"continues","marks":[{"type":"bold"},{"type":"semanticSpan","attrs":{"anchorId":"sp","role":"org.example.term","textColor":"#112233"}}]}
+ ]},
+ {"type":"paragraph","content":[
+   {"type":"text","text":"see "},
+   {"type":"text","text":"there","marks":[{"type":"crossRef","attrs":{"targetNodeId":"` + otherNode + `","targetAnchorId":"intro","displayMode":"selection"}}]},
+   {"type":"text","text":", "},
+   {"type":"text","text":"title","marks":[{"type":"italic"},{"type":"crossRef","attrs":{"targetNodeId":"` + otherNode + `","targetAnchorId":"intro","displayMode":"target-title"}}]},
+   {"type":"text","text":", "},
+   {"type":"text","text":"here","marks":[{"type":"crossRef","attrs":{"targetNodeId":"` + thisNode + `","targetAnchorId":"p1","displayMode":"page-number"}}]},
+   {"type":"text","text":", "},
+   {"type":"text","text":"lost","marks":[{"type":"crossRef","attrs":{"targetNodeId":"` + lostNode + `","targetAnchorId":"x","displayMode":"selection"}}]},
+   {"type":"text","text":", "},
+   {"type":"text","text":"web","marks":[{"type":"externalLink","attrs":{"url":" https://example.com/a?b=1&c=2 ","title":"Ex \"ample\""}}]},
+   {"type":"text","text":", "},
+   {"type":"text","text":"bad","marks":[{"type":"externalLink","attrs":{"url":"javascript:alert(1)","title":null}}]},
+   {"type":"text","text":" end"},
+   {"type":"footnote","attrs":{"id":"01HZX4K9B6Q8V7N2M3P5R7T9F1","pluginData":{}},"content":[
+     {"type":"text","text":"Note "},{"type":"text","text":"one","marks":[{"type":"italic"}]}]},
+   {"type":"text","text":" and"},
+   {"type":"footnote","attrs":{"id":"01HZX4K9B6Q8V7N2M3P5R7T9F2","pluginData":{}},"content":[{"type":"text","text":"Note two"}]}
+ ]},
+ {"type":"blockquote","attrs":{"role":"epigraph"},"content":[{"type":"paragraph","content":[{"type":"text","text":"Quoted"}]}]},
+ {"type":"semanticContainer","attrs":{"role":"org.example.box","textColor":"#000000"},"content":[{"type":"paragraph","attrs":{"role":"verse"},"content":[{"type":"text","text":"Verse"}]}]},
+ {"type":"sceneBreak","attrs":{"ornament":"line"}},
+ {"type":"sceneBreak"},
+ {"type":"bookImage","attrs":{"assetPath":"assets/fig 1.png","caption":"A <fig> & caption","widthPercent":62.5,"anchorId":"fig-1"}},
+ {"type":"bookImage","attrs":{"assetPath":"assets/plain.jpg","caption":null,"widthPercent":null,"anchorId":null}},
+ {"type":"bulletList","content":[{"type":"listItem","content":[{"type":"paragraph","content":[{"type":"text","text":"dot"}]}]}]},
+ {"type":"orderedList","attrs":{"start":3},"content":[{"type":"listItem","content":[{"type":"paragraph","content":[{"type":"text","text":"three"}]}]}]},
+ {"type":"table","content":[
+   {"type":"tableRow","content":[{"type":"tableHeader","content":[{"type":"paragraph","content":[{"type":"text","text":"H1"}]}]},{"type":"tableHeader","content":[{"type":"paragraph","content":[{"type":"text","text":"H2"}]}]}]},
+   {"type":"tableRow","content":[{"type":"tableCell","attrs":{"colspan":2,"rowspan":1},"content":[{"type":"paragraph","content":[{"type":"text","text":"wide"}]}]}]}
+ ]}
+]`
+
+func TestRenderSection_Golden(t *testing.T) {
+	got, err := RenderSection(decodeDoc(t, fullDoc), `Chapter <1> & "more"`, testCtx())
+	if err != nil {
+		t.Fatal(err)
+	}
+	golden := filepath.Join("testdata", "xhtml", "full.xhtml.golden")
+	if *updateXHTML {
+		if err := os.MkdirAll(filepath.Dir(golden), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(golden, got, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	want, err := os.ReadFile(golden)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(got, want) {
+		t.Fatalf("output differs from golden:\n%s", got)
+	}
+	assertWellFormed(t, got)
+}
+
+func assertWellFormed(t *testing.T, data []byte) {
+	t.Helper()
+	dec := xml.NewDecoder(bytes.NewReader(data))
+	dec.Strict = true
+	for {
+		_, err := dec.Token()
+		if err == io.EOF {
+			return
+		}
+		if err != nil {
+			t.Fatalf("not well-formed XML: %v\n%s", err, data)
+		}
+	}
+}
+
+func TestRenderSection_EscapesMarkupInText(t *testing.T) {
+	doc := decodeDoc(t, `[{"type":"paragraph","attrs":{"anchorId":"a\"><script>x</script>"},"content":[
+		{"type":"text","text":"<script>alert('x')</script> & \u0001"}]}]`)
+	got, err := RenderSection(doc, "<script>t</script>", testCtx())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Contains(got, []byte("<script")) {
+		t.Fatalf("unescaped script tag:\n%s", got)
+	}
+	assertWellFormed(t, got)
+	// The escaped text reads back as the original.
+	var page struct {
+		Body struct {
+			P string `xml:"p"`
+		} `xml:"body"`
+	}
+	if err := xml.Unmarshal(got, &page); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(page.Body.P, "<script>alert('x')</script> & ") {
+		t.Fatalf("text round trip = %q", page.Body.P)
+	}
+}
+
+func TestRenderSection_Rejects(t *testing.T) {
+	cases := []struct {
+		name, content string
+		want          error
+	}{
+		{"unknown block", `[{"type":"video"}]`, ErrUnsupportedNode},
+		{"unknown inline", `[{"type":"paragraph","content":[{"type":"emoji"}]}]`, ErrUnsupportedNode},
+		{"unknown mark", `[{"type":"paragraph","content":[{"type":"text","text":"x","marks":[{"type":"blink"}]}]}]`, ErrUnsupportedNode},
+		{"bad color", `[{"type":"paragraph","attrs":{"textColor":"red"},"content":[]}]`, ErrInvalidAttr},
+		{"bad span color", `[{"type":"paragraph","content":[{"type":"text","text":"x","marks":[{"type":"semanticSpan","attrs":{"textColor":"#12"}}]}]}]`, ErrInvalidAttr},
+		{"bad align", `[{"type":"paragraph","attrs":{"textAlign":"middle"}}]`, ErrInvalidAttr},
+		{"bad level", `[{"type":"heading","attrs":{"level":7}}]`, ErrInvalidAttr},
+		{"section role on container", `[{"type":"blockquote","attrs":{"role":"chapter"},"content":[]}]`, ErrInvalidAttr},
+		{"bad ornament", `[{"type":"sceneBreak","attrs":{"ornament":"stars"}}]`, ErrInvalidAttr},
+		{"asset outside assets", `[{"type":"bookImage","attrs":{"assetPath":"../secret.png"}}]`, ErrInvalidAttr},
+		{"empty asset", `[{"type":"bookImage","attrs":{"assetPath":""}}]`, ErrInvalidAttr},
+		{"bad width", `[{"type":"bookImage","attrs":{"assetPath":"assets/a.png","widthPercent":120}}]`, ErrInvalidAttr},
+		{"bad start", `[{"type":"orderedList","attrs":{"start":1.5},"content":[]}]`, ErrInvalidAttr},
+		{"list child", `[{"type":"bulletList","content":[{"type":"paragraph"}]}]`, ErrUnsupportedNode},
+		{"row child", `[{"type":"table","content":[{"type":"paragraph"}]}]`, ErrUnsupportedNode},
+		{"cell child", `[{"type":"table","content":[{"type":"tableRow","content":[{"type":"paragraph"}]}]}]`, ErrUnsupportedNode},
+		{"bad colspan", `[{"type":"table","content":[{"type":"tableRow","content":[{"type":"tableCell","attrs":{"colspan":0}}]}]}]`, ErrInvalidAttr},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			out, err := RenderSection(decodeDoc(t, tc.content), "t", testCtx())
+			if !errors.Is(err, tc.want) || out != nil {
+				t.Fatalf("RenderSection = %q, %v; want nil, %v", out, err, tc.want)
+			}
+			var re *RenderError
+			if !errors.As(err, &re) || re.NodeType == "" {
+				t.Fatalf("error %v is not a located *RenderError", err)
+			}
+		})
+	}
+}
+
+func TestRenderSection_FootnoteNumbersRestartPerSection(t *testing.T) {
+	doc := decodeDoc(t, `[{"type":"paragraph","content":[{"type":"text","text":"x"},
+		{"type":"footnote","attrs":{"id":"f"},"content":[{"type":"text","text":"n"}]}]}]`)
+	for range 2 {
+		got, err := RenderSection(doc, "t", XHTMLContext{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Contains(got, []byte(`id="fn-1"`)) || bytes.Contains(got, []byte(`fn-2`)) {
+			t.Fatalf("footnote numbering:\n%s", got)
+		}
+		if bytes.Contains(got, []byte("<link")) || bytes.Contains(got, []byte("lang=")) {
+			t.Fatalf("empty context wrote a stylesheet or language:\n%s", got)
+		}
+	}
+}
