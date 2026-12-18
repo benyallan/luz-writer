@@ -12,7 +12,7 @@
 <h2 style="text-align:center">A section</h2>
 <h3>A subsection</h3>
 <p id="p1" style="color:#aa00ff;text-align:justify"><strong>b</strong><em>i</em><u>u</u><s>s</s><code>c</code><sup>2</sup><sub>0</sub><s><u><strong><em><code>all</code></em></strong></u></s><br/><span id="sp" data-role="org.example.term" style="color:#112233">span </span><span data-role="org.example.term" style="color:#112233"><strong>continues</strong></span></p>
-<p>see <a href="sec-02.xhtml#intro">there</a>, <a href="sec-02.xhtml#intro">Intro &amp; &lt;Overview&gt;</a>, <a href="#p1">here</a>, lost, <a href="https://example.com/a?b=1&amp;c=2" title="Ex &#34;ample&#34;">web</a>, bad end<sup><a epub:type="noteref" id="fnref-1" href="#fn-1">1</a></sup> and<sup><a epub:type="noteref" id="fnref-2" href="#fn-2">2</a></sup></p>
+<p>see <a href="sec-02.xhtml#intro">there</a>, <a href="sec-02.xhtml#intro">Intro &amp; &lt;Overview&gt;</a>, <a href="#p1">here</a>, lost, <a href="https://example.com/a?b=1&amp;c=2" title="Ex &#34;ample&#34;">web</a>, bad end<sup><a epub:type="noteref" id="_fnref-1" href="#_fn-1">1</a></sup> and<sup><a epub:type="noteref" id="_fnref-2" href="#_fn-2">2</a></sup></p>
 <blockquote class="epigraph">
 <p>Quoted</p>
 </blockquote>
@@ -31,6 +31,19 @@
 <li><p>three</p>
 </li>
 </ol>
+<h3 class="epigraph">Epigraph heading</h3>
+<h2 data-role="org.example.title">Plugin heading</h2>
+<p id="fn-1" class="verse"><span id="v1">line one</span><br/>line two<sup><a epub:type="noteref" id="_fnref-3" href="#_fn-3">3</a></sup><a href="sec-02.xhtml#intro"> both</a></p>
+<ol>
+<li><p>one</p>
+</li>
+</ol>
+<table>
+<thead>
+<tr><th><p>Only header</p>
+</th></tr>
+</thead>
+</table>
 <table>
 <thead>
 <tr><th><p>H1</p>
@@ -42,7 +55,8 @@
 </td></tr>
 </tbody>
 </table>
-<aside epub:type="footnote" id="fn-1"><p><a href="#fnref-1">1</a> Note <em>one</em></p></aside>
-<aside epub:type="footnote" id="fn-2"><p><a href="#fnref-2">2</a> Note two</p></aside>
+<aside epub:type="footnote" id="_fn-1"><p><a href="#_fnref-1">1</a> Note <em>one</em></p></aside>
+<aside epub:type="footnote" id="_fn-2"><p><a href="#_fnref-2">2</a> Note two</p></aside>
+<aside epub:type="footnote" id="_fn-3"><p><a href="#_fnref-3">3</a> Verse note</p></aside>
 </body>
 </html>
