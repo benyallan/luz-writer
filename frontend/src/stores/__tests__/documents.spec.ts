@@ -466,6 +466,23 @@ describe('useDocumentsStore: reloads and project switch (LW-213)', () => {
     }
   })
 
+  it('a deleted node drops its entry without saving; other entries are kept (LW-188)', async () => {
+    const ws = useWorkspaceStore()
+    ws.manifest = { projectId: 'p1', tree: [{ id: 'n1', children: [] }, { id: 'n2', children: [] }] } as unknown as ProjectManifest
+    const s = useDocumentsStore()
+    await ready(s, 'n1')
+    const other = await ready(s, 'n2')
+    vi.useFakeTimers()
+    s.update('n1', para('pending'), 'p')
+    t.emit('project:manifest-updated', { schemaVersion: '1.0.0', projectId: 'p1', title: 'Book', tree: [{ id: 'n2', children: [] }], compositions: [], exportProfiles: [] })
+    expect(s.get('n1')).toBeUndefined()
+    expect(s.get('n2')).toBe(other)
+    await s.release('n1')
+    vi.advanceTimersByTime(SAVE_DELAY_MS * 2)
+    await settle()
+    expect(t.saves()).toEqual([])
+  })
+
   it('a project change from an event drops entries without saving', async () => {
     const ws = useWorkspaceStore()
     ws.manifest = { projectId: 'p1', tree: [] } as unknown as ProjectManifest

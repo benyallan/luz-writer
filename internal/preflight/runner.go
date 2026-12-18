@@ -203,7 +203,11 @@ func (r *Runner) Run(ctx context.Context, profile domain.ExportProfile) (Report,
 	var out []PreFlightDiagnostic
 	base := Input{EngineID: profile.EngineID, ProjectRoot: root}
 
-	// Units: empty ones are reported and skipped.
+	// Units: empty ones are reported and skipped. A split selection with no node left (every
+	// selected node deleted, LW-188) resolves to no unit at all: report it as empty too.
+	if len(units) == 0 {
+		out = append(out, emptyUnit(profile.CompositionID, workspace.ResolvedUnit{}))
+	}
 	var live []workspace.ResolvedUnit
 	for _, u := range units {
 		if len(u.Nodes) == 0 {

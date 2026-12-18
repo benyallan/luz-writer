@@ -10,6 +10,9 @@
 //   create/open/close, `onBeforeProjectSwitch` hooks run while the old project is still open in
 //   Go (they save pending edits, or veto the switch by returning a reason). After the active
 //   project changes by any path (actions or events), `onProjectChange` hooks drop that state.
+// - Removed nodes (LW-188): when a manifest of the same project no longer holds some nodes (a
+//   delete, here or in another window), `onNodesRemoved` hooks drop their state, then every
+//   node-editor tab showing one of them is closed.
 import { defineStore } from 'pinia'
 import { computed, ref, shallowRef } from 'vue'
 import { ProjectBridge, isBridgeError, toBridgeError, useLuzEvent, type BridgeError } from '../bridge'
@@ -21,6 +24,16 @@ import {
   type ProjectManifest,
 } from '../types/manifest'
 import { DEFAULT_GROUP_ID, useLayoutStore } from './layout'
+import { allGroups } from '../layout/ops'
+
+/** The ids of every node in `tree`. */
+function treeIds(tree: readonly NodeItem[] | undefined, out = new Set<string>()): Set<string> {
+  for (const n of tree ?? []) {
+    out.add(n.id)
+    treeIds(n.children, out)
+  }
+  return out
+}
 
 export const useWorkspaceStore = defineStore('workspace', () => {
   const manifest = shallowRef<ProjectManifest | null>(null)
@@ -35,6 +48,12 @@ export const useWorkspaceStore = defineStore('workspace', () => {
   type SwitchGuard = () => Promise<string | null> | string | null
   const switchGuards = new Set<SwitchGuard>()
   const changeHooks = new Set<() => void>()
+  const removedHooks = new Set<(ids: ReadonlySet<string>) => void>()
+
+  function onNodesRemoved(hook: (ids: ReadonlySet<string>) => void): () => void {
+    removedHooks.add(hook)
+    return () => removedHooks.delete(hook)
+  }
 
   function onBeforeProjectSwitch(guard: SwitchGuard): () => void {
     switchGuards.add(guard)
@@ -67,7 +86,8 @@ export const useWorkspaceStore = defineStore('workspace', () => {
 
   /** Applies a manifest; a different project starts with an empty layout. */
   function setManifest(next: ProjectManifest | null): void {
-    const previousId = manifest.value?.projectId ?? null
+    const previous = manifest.value
+    const previousId = previous?.projectId ?? null
     manifestVersion += 1
     manifest.value = next
     if ((next?.projectId ?? null) !== previousId) {
@@ -80,6 +100,27 @@ export const useWorkspaceStore = defineStore('workspace', () => {
         }
       }
       layout.setRoot({ type: 'tabGroup', id: DEFAULT_GROUP_ID, tabs: [], activeTabId: null, syncGroupId: null })
+    } else if (previous && next && previous.tree !== next.tree) {
+      dropRemovedNodes(previous, next)
+    }
+  }
+
+  /** Same project, new tree: drops what belongs to nodes that are gone (LW-188). */
+  function dropRemovedNodes(previous: ProjectManifest, next: ProjectManifest): void {
+    const kept = treeIds(next.tree)
+    const removed = new Set([...treeIds(previous.tree)].filter((id) => !kept.has(id)))
+    if (removed.size === 0) return
+    for (const hook of [...removedHooks]) {
+      try {
+        hook(removed)
+      } catch (e) {
+        console.error('workspace: nodes-removed hook failed', e)
+      }
+    }
+    for (const group of allGroups(layout.root)) {
+      for (const tab of group.tabs) {
+        if (tab.kind === 'node-editor' && removed.has(tab.targetId)) layout.close(group.id, tab.id)
+      }
     }
   }
 
@@ -205,5 +246,6 @@ export const useWorkspaceStore = defineStore('workspace', () => {
     dismissError,
     onBeforeProjectSwitch,
     onProjectChange,
+    onNodesRemoved,
   }
 })

@@ -269,6 +269,59 @@ describe('useWorkspaceStore: project lifecycle', () => {
   })
 })
 
+describe('useWorkspaceStore: removed nodes (LW-188)', () => {
+  function withTree(tree: ProjectManifest['tree']): ProjectManifest {
+    return { ...manifest('p1'), tree }
+  }
+  const leaf = (id: string, children: ProjectManifest['tree'] = []) =>
+    ({ id, title: id, slug: id, hasContent: true, excludeFromDefaultBuild: false, children })
+  function allTabs() {
+    const layout = useLayoutStore()
+    const out: { id: string, targetId: string }[] = []
+    const walk = (n: typeof layout.root): void => {
+      if (n.type === 'tabGroup') out.push(...n.tabs)
+      else {
+        walk(n.first)
+        walk(n.second)
+      }
+    }
+    walk(layout.root)
+    return out
+  }
+
+  it('closes the editor tabs of deleted nodes (subtree included) in every group and tells the hooks', () => {
+    const s = useWorkspaceStore()
+    const layout = useLayoutStore()
+    t.emit('project:manifest-updated', withTree([leaf('a', [leaf('a1')]), leaf('b')]))
+    layout.open({ id: 't-a1', kind: 'node-editor', targetId: 'a1', title: 'a1', pinned: false })
+    layout.open({ id: 't-b', kind: 'node-editor', targetId: 'b', title: 'b', pinned: false })
+    // A second group: t-b duplicated into it, plus t-a and a non-editor tab.
+    layout.split(layout.focusedGroupId, 'horizontal', 't-b', 'duplicate')
+    layout.open({ id: 't-a', kind: 'node-editor', targetId: 'a', title: 'a', pinned: false })
+    expect(layout.root.type).toBe('split')
+    layout.open({ id: 't-prof', kind: 'export-profiles', targetId: 'a', title: 'Profiles', pinned: false })
+    const removed: string[][] = []
+    s.onNodesRemoved((ids) => removed.push([...ids].sort()))
+
+    t.emit('project:manifest-updated', withTree([leaf('b')]))
+    expect(removed).toEqual([['a', 'a1']])
+    expect(allTabs().map((x) => x.targetId).filter((id) => id === 'a' || id === 'a1')).toEqual(['a'])
+    expect(allTabs().every((x) => x.id === 't-prof' || x.targetId === 'b')).toBe(true)
+  })
+
+  it('a manifest with the same tree, or another project, does not call the hooks', () => {
+    const s = useWorkspaceStore()
+    const tree = [leaf('a')]
+    t.emit('project:manifest-updated', withTree(tree))
+    let calls = 0
+    s.onNodesRemoved(() => calls++)
+    t.emit('project:manifest-updated', { ...withTree(tree), title: 'Renamed' })
+    t.emit('project:manifest-updated', withTree([leaf('a'), leaf('new')]))
+    t.emit('project:manifest-updated', { ...manifest('p2'), tree: [] })
+    expect(calls).toBe(0)
+  })
+})
+
 describe('useWorkspaceStore: project:manifest-updated', () => {
   it('replaces the manifest, including the echo of this window\'s own mutation (origin "")', () => {
     const s = useWorkspaceStore()

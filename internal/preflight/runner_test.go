@@ -424,6 +424,17 @@ func TestRunner_Composition_RealRules(t *testing.T) {
 		{"merged empty", runCompEmpty, nil, false, []string{
 			`project.luz.json|0:0|warning|PF-RUN-000|composition ` + runCompEmpty + ` selects no content node; there is nothing to export`,
 		}},
+		// LW-188: every node of an explicit split composition was deleted: no unit at all.
+		{"split explicit with no node left", runCompSplit, func(t *testing.T, dir string) {
+			emptySelection(t, dir, runCompSplit)
+		}, false, []string{
+			`project.luz.json|0:0|warning|PF-RUN-000|composition ` + runCompSplit + ` selects no content node; there is nothing to export`,
+		}},
+		{"merged explicit with no node left", runCompOnlyOne, func(t *testing.T, dir string) {
+			emptySelection(t, dir, runCompOnlyOne)
+		}, false, []string{
+			`project.luz.json|0:0|warning|PF-RUN-000|composition ` + runCompOnlyOne + ` selects no content node; there is nothing to export`,
+		}},
 		{"missing image in composition", runCompAll, func(t *testing.T, dir string) {
 			if err := os.Remove(filepath.Join(dir, "assets", "fig.png")); err != nil {
 				t.Fatal(err)
@@ -840,5 +851,38 @@ func TestRunner_ConcurrentRunsAreDeterministic(t *testing.T) {
 	close(errs)
 	for e := range errs {
 		t.Fatal(e)
+	}
+}
+
+// emptySelection rewrites composition id of the project in dir as an explicit selection with no
+// node left, as deleting every selected node leaves it (LW-188).
+func emptySelection(t *testing.T, dir, id string) {
+	t.Helper()
+	path := filepath.Join(dir, "project.luz.json")
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var m map[string]any
+	if err := json.Unmarshal(raw, &m); err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, c := range m["compositions"].([]any) {
+		comp := c.(map[string]any)
+		if comp["id"] == id {
+			comp["selection"] = map[string]any{"strategy": "explicit", "nodeIds": []string{}, "respectExcludeFlag": false}
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("composition %s not in the fixture", id)
+	}
+	out, err := json.Marshal(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, out, 0o644); err != nil {
+		t.Fatal(err)
 	}
 }
