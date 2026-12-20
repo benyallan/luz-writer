@@ -219,7 +219,8 @@ adopted and stays a fallback that needs an ADR amendment.
 
 ### 8. Unicode text: `golang.org/x/text` v0.45.0 (amendment, LW-243)
 
-- Used in `internal/exporter/epub` for OCF 3.2 file-name uniqueness: names in an EPUB must
+- Used through `internal/platform/textfold`. `CaselessKey` serves `internal/exporter/epub`
+  for OCF 3.2 file-name uniqueness: names in an EPUB must
   be unique after Unicode canonical normalisation and case folding. The key is
   `NFC(Fold(NFD(name)))`, the Unicode canonical caseless match, so `é` precomposed and
   `e`+U+0301 clash, and so do `ß` and `SS`.
@@ -230,9 +231,9 @@ adopted and stays a fallback that needs an ADR amendment.
   module cache.
 - The module was already in the graph as an indirect dependency (through Wails, at
   `v0.22.0`); this entry makes it direct and pins it.
-- Wrapper: the folding key is computed in one unexported function of `internal/exporter/epub`;
-  a second user should move it to `internal/platform/textfold` rather than import x/text
-  directly.
+- `Decompose` (NFKD) serves `workspace.Slugify`, which folds titles to ASCII (LW-122).
+- Wrapper: `internal/platform/textfold` is the only package that imports x/text; other
+  packages use it instead.
 
 ## Alternatives considered
 
