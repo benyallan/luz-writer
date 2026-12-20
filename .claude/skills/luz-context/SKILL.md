@@ -37,6 +37,8 @@ OFFLINE:Core 100% offline;network only via plugin permission network:https throu
 # 4. PACKAGE MAP (DERIVED decisions marked D-xx; see spec-gaps)
 internal/platform/ids:ULID gen(D-04)
 internal/platform/fsutil:AtomicWriteFile,SafeJoin(D-04)
+internal/platform/filemanager:Reveal(path) shows a file in the OS file manager(D-45)
+internal/platform/textfold:the only importer of golang.org/x/text(ADR-0001 #8)
 internal/domain/workspace:ProjectManifest,NodeItem,Author,EngineConfiguration,BuildComposition,CompositionSelection,ExportProfile,PageGeometry,PluginDataMap,WorkspaceSessionState(D-02,D-06)
 internal/workspace:project repo,tree ops,composition resolver,node doc store,session store,locks
 internal/workspace/companion:127.0.0.1 HTTP+WS companion server
