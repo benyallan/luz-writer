@@ -45,7 +45,9 @@ PluginAndWindowBridge:
  OpenCompanionWindow(tab workspace.WorkspaceTab)(*CompanionWindowInfo{windowId,url:"http://127.0.0.1:<port>/?companion=true&windowId=..&token=.."},error)|CloseCompanionWindow(windowID)error
 
 ## EVENTHUB (§4) internal/events
-hub.Publish(topic,payload)=>runtime.EventsEmit(ctx,topic,payload) AND JSON over WS to all authenticated companion windows
+hub.Publish(topic,payload)=>runtime.EventsEmit(ctx,topic,Envelope) AND the same Envelope as JSON over WS to all authenticated companion windows(D-41)
+ENVELOPE:{topic,originWindowId(omitted when empty),seq(uint64,assigned by the hub per Publish,strictly increasing,one counter for all topics),payload(the topic's payload below)};frontend transport unwraps it;emitters receive envelopes in seq order;app:before-close is a lifecycle event,not a hub topic,and carries no envelope
+LIFECYCLE(Wails runtime events of the main window,not hub topics,no data):app:before-close(Go=>window:save pending edits then runtime.Quit;Go quits anyway after closeGrace 5s);app:close-guard-ready(window=>Go,once its guard listens;until then OnBeforeClose lets a close through at once)(LW-204,LW-214)
 ECHO:UI-originated mutations carry originWindowID;emitter ignores own echo
 TOPICS:
 project:manifest-updated=>ProjectManifest(tree,compositions,profiles,engine changes)
