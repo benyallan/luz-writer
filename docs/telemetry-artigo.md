@@ -1,0 +1,75 @@
+# Development telemetry (SCAD article)
+
+Short log of each batch of merges, kept as raw data for the academic article on building Luz Writer
+with SCAD. Newest batch first. Update it at the end of every batch, in a few lines.
+
+**How the numbers are obtained**
+- PRs, times, lines and review verdicts come from GitHub. Times are UTC.
+- "Approved first time" counts code PRs whose first review by the `scad-reviewer` agent was `APPROVE`.
+- Tokens are measured, not estimated: the sum of the `usage` fields in the local Claude Code logs
+  between the batch's start and end, each API call counted once. They cover the main agent and its
+  subagents (mostly reviewers), including planning and conversation, so they cannot be split by PR.
+- *Output* is text generated; *cache write* and *cache read* are context sent to the model. Cache reads
+  repeat the same context on every call, so never add them to the other columns as if they were new text.
+- Human effort is the number of prompts the project owner wrote. Their reading and thinking time is not
+  recorded.
+
+## Template
+
+```markdown
+### Batch N: YYYY-MM-DD, short theme
+- **PRs:** #a to #b (n code, n contract/ADR; +added / -deleted lines)
+- **Cards closed:** LW-...
+- **Decisions:** D-xx, ADR-xxxx (one line each)
+- **Challenges and reviews:** x of y approved first time; what was rejected or escalated, and why
+- **Effort:** wall-clock time; human prompts; API calls; tokens (output / cache write / cache read)
+- **Not verified:** what no one has tested yet
+```
+
+## Batches
+
+### Batch 2: 2026-12-20 (13:44 to 18:39), the nine pending decisions
+- **PRs:** #176 to #185 (9 code, 1 contract; +3065 / -347)
+- **Cards closed:** LW-187, LW-189, LW-190, LW-194, LW-195, LW-210, LW-238, LW-240, LW-246; also LW-257
+  item 1, and LW-214 (its contract PR #127 was merged in batch 1)
+- **Decisions:** the owner settled all nine at once from a short list of options:
+  - D-43: the PDF language follows the project language
+  - D-44: revision check between windows
+  - D-45: export contract (batch-finished event, relative paths)
+  - D-46: detect TeX engines again without a restart
+  - D-47: keep unknown attributes, refuse unsafe integers
+  - D-48: WebP in EPUB
+  - D-49: closed set of tab kinds
+- **Challenges and reviews:** 6 of 9 approved first time.
+  - #182: a preflight message could still leak an absolute path (1 rejection).
+  - #184: one write path skipped the integer check (1 rejection).
+  - #185: Enter in the editor duplicated anchors, and the first two fixes left or added other duplications
+    or changes (2 rejections). The last review pressed Enter 15,172 times over 150 random documents.
+  - D-43 was corrected after it was written (`german` to `ngerman`, the current orthography).
+- **Effort:** about 4 h 55 min of wall-clock time, of which about 3 h 40 min was a pause at the usage limit;
+  4 human prompts, plus 1 to resume; 226 API calls; output 352 k / cache write 2.34 M / cache read 41.6 M
+- **Not verified:** the running app, "Show in folder" on each operating system, two real windows at once
+
+### Batch 1: 2026-12-20 (12:52 to 13:44), D-42 and the parked cards
+- **PRs:** #166 to #175 (8 code, 1 contract, 1 ADR; +1098 / -104). The older contract and ADR PRs #127,
+  #128 and #152 were merged at the start and are not in the line count.
+- **Cards closed:** LW-105, LW-110, LW-113, LW-115, LW-122, LW-123, LW-248, LW-252
+- **Decisions:**
+  - D-42 (#166): PDFs open with a title page made from the project title and authors, on by default.
+  - ADR-0001 amended (#175): `golang.org/x/text` is imported only by `internal/platform/textfold`.
+- **Challenges and reviews:** 5 of 8 approved first time.
+  - #170: escalated because the new code imported `x/text` directly, against ADR-0001. The code moved to the
+    shared wrapper, and #175 recorded it.
+  - #172: no defect found, but it changed `.claude/**`, which the reviewer may not merge. The owner approved it
+    together with #166 and #175.
+  - #174: rejected once, because parts of real Go stack traces reached the user, redaction took quadratic time on a
+    crafted project file, and some paths were no longer redacted.
+  - #171: validating deeply nested documents used O(d²) memory (876 MB at depth 8,000); nesting is now capped at 128.
+- **Effort:** about 52 min of wall-clock time; 2 human prompts; 293 API calls;
+  output 211 k / cache write 1.63 M / cache read 43.4 M
+- **Not verified:** the running app
+
+### Baseline: 2026-12-06 to 2026-12-20 12:52, everything before batch 1
+Totals only; the per-PR detail is on GitHub and in `decisions.min.md`.
+- **PRs:** 162 merged, the first opened on 2026-12-06
+- **Effort:** 9,499 API calls (3,739 by subagents); output 8.13 M / cache write 41.4 M / cache read 1.42 G
