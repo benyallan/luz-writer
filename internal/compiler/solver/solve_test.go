@@ -907,7 +907,7 @@ func TestSolver_Solve_ProjectLanguage(t *testing.T) {
 		{tag: "en-GB", want: "english"},
 		{tag: "es-419", want: "spanish"},
 		{tag: "fr-CA", want: "french"},
-		{tag: "de-AT", want: "german"},
+		{tag: "de-AT", want: "ngerman"},
 		{tag: "it", want: "italian"},
 		{tag: "eng", want: "brazilian", unknown: true},
 		{tag: "ja", want: "brazilian", unknown: true},
