@@ -60,6 +60,16 @@ type EngineConfiguration struct {
 	CustomPreambleFile *string        `json:"customPreambleFile"`
 }
 
+// MarshalJSON serialises the configuration, writing a nil PreambleOptions as {} (LW-115).
+func (c EngineConfiguration) MarshalJSON() ([]byte, error) {
+	type plain EngineConfiguration
+	p := plain(c)
+	if p.PreambleOptions == nil {
+		p.PreambleOptions = map[string]any{}
+	}
+	return json.Marshal(p)
+}
+
 // NodeItem is one node of the N-level project tree. HasContent=true means the
 // node owns nodes/<id>.ast.json; a node may have content and children at once.
 //

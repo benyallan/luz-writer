@@ -381,3 +381,53 @@ func TestPluginDataMap_CloneConcurrentReaders(t *testing.T) {
 		t.Error("original mutated by concurrent clones")
 	}
 }
+
+// LW-115: a nil preambleOptions is written as {}, never null; set options are unchanged.
+func TestEngineConfiguration_NilPreambleOptionsMarshalsAsObject(t *testing.T) {
+	t.Parallel()
+	got, err := json.Marshal(workspace.EngineConfiguration{DefaultEngine: "lualatex"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := `{"defaultEngine":"lualatex","preambleOptions":{},"customPreambleFile":null}`; string(got) != want {
+		t.Errorf("zero config = %s, want %s", got, want)
+	}
+	got, err = json.Marshal(workspace.ProjectManifest{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Contains(got, []byte(`"engineConfig":{"defaultEngine":"","preambleOptions":{},"customPreambleFile":null}`)) {
+		t.Errorf("zero manifest engineConfig: %s", got)
+	}
+	got, err = json.Marshal(workspace.EngineConfiguration{PreambleOptions: map[string]any{"core.tocdepth": 1}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Contains(got, []byte(`"preambleOptions":{"core.tocdepth":1}`)) {
+		t.Errorf("set options: %s", got)
+	}
+}
+
+// LW-115: Clone deep-copies JSON-shaped values; any other value is documented as shared.
+func TestPluginDataMap_CloneJSONShapedDeepTypedShared(t *testing.T) {
+	t.Parallel()
+	typed := []string{"a"}
+	src := workspace.PluginDataMap{
+		"x.json":  {"obj": map[string]any{"k": "v"}, "arr": []any{map[string]any{"n": json.Number("1")}}},
+		"x.typed": {"s": typed},
+		"x.nil":   nil,
+	}
+	c := src.Clone()
+	c["x.json"]["obj"].(map[string]any)["k"] = "changed"
+	c["x.json"]["arr"].([]any)[0].(map[string]any)["n"] = json.Number("2")
+	if src["x.json"]["obj"].(map[string]any)["k"] != "v" || src["x.json"]["arr"].([]any)[0].(map[string]any)["n"] != json.Number("1") {
+		t.Errorf("JSON-shaped values were shared: %v", src["x.json"])
+	}
+	c["x.typed"]["s"].([]string)[0] = "shared"
+	if typed[0] != "shared" {
+		t.Error("typed slices are documented as shared, but Clone copied it")
+	}
+	if ns, ok := c["x.nil"]; !ok || ns != nil {
+		t.Errorf("nil namespace = %v, %v", ns, ok)
+	}
+}
