@@ -13,6 +13,7 @@ import { PluginDataExtension } from './nodes/pluginData'
 import { SceneBreak } from './nodes/sceneBreak'
 import { SemanticContainer } from './nodes/semanticContainer'
 import { Table, TableCell, TableHeader, TableRow } from './nodes/table'
+import { SplitAttrsExtension } from './splitAttrs'
 import { UnknownAttrsExtension, knownAttrsOf, packUnknownAttrs, unpackUnknownAttrs, type KnownAttrs } from './unknownAttrs'
 
 /** Node types of the closed schema (02-ast.min.md §OTHER NODES, CLOSED_SCHEMA). */
@@ -82,6 +83,7 @@ export function createSchemaExtensions(options: SchemaOptions = {}): Extensions 
     UnknownAttrsExtension.configure({
       types: [...CLOSED_SCHEMA_NODES.filter((n) => n !== 'doc' && n !== 'text'), ...CLOSED_SCHEMA_MARKS],
     }),
+    SplitAttrsExtension,
     SemanticContainer,
     SceneBreak,
     BookImage,
