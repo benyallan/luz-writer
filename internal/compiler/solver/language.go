@@ -12,7 +12,8 @@ const IssueUnknownLanguage = "UNKNOWN_LANGUAGE"
 
 // BabelLanguage returns the core.babel choice for a BCP 47 language tag, ignoring case (D-43):
 // pt-PT is "portuguese", any other pt tag "brazilian", and en, es, fr, de and it tags map by
-// their primary subtag. ok is false for any other tag.
+// their primary subtag. German is "ngerman": babel's "german" is the pre-1996 orthography. ok
+// is false for any other tag.
 func BabelLanguage(tag string) (name string, ok bool) {
 	// "_" is not BCP 47, but hand-edited files use it ("pt_PT").
 	subtags := strings.Split(strings.ReplaceAll(strings.ToLower(strings.TrimSpace(tag)), "_", "-"), "-")
@@ -34,7 +35,7 @@ func BabelLanguage(tag string) (name string, ok bool) {
 	case "fr":
 		return "french", true
 	case "de":
-		return "german", true
+		return "ngerman", true
 	case "it":
 		return "italian", true
 	}
