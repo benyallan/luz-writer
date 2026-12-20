@@ -10,14 +10,14 @@ export function LoadNodeDocument(arg1) {
   return window['go']['bridge']['DocumentBridge']['LoadNodeDocument'](arg1);
 }
 
-export function ResolveAnnotationProposal(arg1, arg2, arg3) {
-  return window['go']['bridge']['DocumentBridge']['ResolveAnnotationProposal'](arg1, arg2, arg3);
+export function ResolveAnnotationProposal(arg1, arg2, arg3, arg4) {
+  return window['go']['bridge']['DocumentBridge']['ResolveAnnotationProposal'](arg1, arg2, arg3, arg4);
 }
 
 export function ResolveCrossRef(arg1, arg2) {
   return window['go']['bridge']['DocumentBridge']['ResolveCrossRef'](arg1, arg2);
 }
 
-export function SaveNodeDocument(arg1, arg2) {
-  return window['go']['bridge']['DocumentBridge']['SaveNodeDocument'](arg1, arg2);
+export function SaveNodeDocument(arg1, arg2, arg3) {
+  return window['go']['bridge']['DocumentBridge']['SaveNodeDocument'](arg1, arg2, arg3);
 }

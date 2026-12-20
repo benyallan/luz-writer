@@ -60,13 +60,14 @@ var ErrRevisionConflict = errors.New("workspace: node revision conflict")
 // A Load followed by a Save is not atomic: another Save of the same node can land in between and
 // be lost. Writers that derive a document from the stored one use Update, which loads, changes,
 // validates and saves under one exclusive node lock. Writers that receive a whole document built
-// from an earlier Load (the DocumentBridge, LW-078) use SaveIfRevision, an optimistic check that
-// refuses the write with ErrRevisionConflict when the node was saved since that Load. Neither
+// from an earlier Load use SaveIfRevision or, when the file must already exist, ReplaceIfRevision
+// (the DocumentBridge, LW-195): an optimistic check that refuses the write with
+// ErrRevisionConflict when the node was saved since that Load. Neither
 // method takes a second lock, so the LW-015 lock order (one node lock at a time, no re-entry) is
 // unchanged.
 //
 // Revisions are kept in memory, per node, for the lifetime of the store: they start at 0 and
-// every successful write (Save, SaveIfRevision, Update, Replace) and every Delete increments them
+// every successful write (Save, SaveIfRevision, Update, Replace, ReplaceIfRevision) and every Delete increments them
 // by one. Delete counts so that a node deleted and later restored under the same id never
 // returns to a revision a client may still hold from its earlier life (no ABA, LW-193); the
 // entry of a deleted node is kept for that. They are not persisted. Publishing
@@ -229,6 +230,21 @@ func (s *DocStore) SaveIfRevision(nodeID string, doc *ast.NodeDocument, expected
 // Delete cannot resurrect the node. doc is copied once on entry and the copy is validated and
 // written. Errors otherwise as Save.
 func (s *DocStore) Replace(doc ast.NodeDocument) (uint64, error) {
+	return s.replace(doc, nil)
+}
+
+// ReplaceIfRevision is Replace, but only if the node's current revision still equals
+// expectedRevision, the revision of the document the caller edited (LW-195). The check and the
+// write run under one exclusive lock on the node, so no other write can land between them.
+//
+// When the revision differs it returns ErrRevisionConflict together with the node's current
+// revision, and the file is left untouched.
+func (s *DocStore) ReplaceIfRevision(doc ast.NodeDocument, expectedRevision uint64) (uint64, error) {
+	return s.replace(doc, &expectedRevision)
+}
+
+// replace is Replace, with the revision check of ReplaceIfRevision when expected is not nil.
+func (s *DocStore) replace(doc ast.NodeDocument, expected *uint64) (uint64, error) {
 	if err := checkNodeID(doc.NodeID); err != nil {
 		return 0, err
 	}
@@ -253,6 +269,10 @@ func (s *DocStore) Replace(doc ast.NodeDocument) (uint64, error) {
 			s.locks.Forget(nodeID)
 		}
 		return 0, missingOr(nodeID, "replace", err)
+	}
+	if current := s.Revision(nodeID); expected != nil && current != *expected {
+		return current, fmt.Errorf("workspace: replace node %s: at revision %d, caller expected %d: %w",
+			nodeID, current, *expected, ErrRevisionConflict)
 	}
 	return s.writeLocked(own)
 }

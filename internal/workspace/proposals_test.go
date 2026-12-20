@@ -229,7 +229,7 @@ func TestProposalService_AcceptReplacesAnchoredTextAndPublishes(t *testing.T) {
 	f := newProposalFixture(t)
 	mustAdd(t, f, newProposal("p1", "a1", "the quick", "a swift"))
 
-	doc, err := f.svc.Resolve(f.nodeID, "p1", true, "win-1")
+	doc, _, err := f.svc.Resolve(f.nodeID, "p1", true, "win-1")
 	if err != nil {
 		t.Fatalf("Resolve: %v", err)
 	}
@@ -268,7 +268,7 @@ func TestProposalService_AcceptKeepsMarksOfFirstRune(t *testing.T) {
 	f := newProposalFixture(t)
 	mustAdd(t, f, newProposal("p2", "a2", "word", "term"))
 
-	doc, err := f.svc.Resolve(f.nodeID, "p2", true, "")
+	doc, _, err := f.svc.Resolve(f.nodeID, "p2", true, "")
 	if err != nil {
 		t.Fatalf("Resolve: %v", err)
 	}
@@ -285,7 +285,7 @@ func TestProposalService_RejectLeavesContentAndSetsStatus(t *testing.T) {
 	mustAdd(t, f, newProposal("p1", "a1", "the quick", "a swift"))
 	before := f.load(t).Doc
 
-	doc, err := f.svc.Resolve(f.nodeID, "p1", false, "win-2")
+	doc, _, err := f.svc.Resolve(f.nodeID, "p1", false, "win-2")
 	if err != nil {
 		t.Fatalf("Resolve: %v", err)
 	}
@@ -316,7 +316,7 @@ func TestProposalService_StaleProposalFailsAndLeavesFileUntouched(t *testing.T) 
 	before := f.fileBytes(t)
 	nEvents := len(f.envelopes())
 
-	_, err := f.svc.Resolve(f.nodeID, "p1", true, "win-1")
+	_, _, err := f.svc.Resolve(f.nodeID, "p1", true, "win-1")
 	if !errors.Is(err, ast.ErrStaleAnchorText) || !errors.Is(err, ast.ErrValidationFailed) {
 		t.Fatalf("err = %v, want ErrStaleAnchorText wrapping ErrValidationFailed", err)
 	}
@@ -330,7 +330,7 @@ func TestProposalService_StaleProposalFailsAndLeavesFileUntouched(t *testing.T) 
 		t.Fatalf("status = %q, want pending", a.Status)
 	}
 	// The user can still reject it.
-	if _, err := f.svc.Resolve(f.nodeID, "p1", false, ""); err != nil {
+	if _, _, err := f.svc.Resolve(f.nodeID, "p1", false, ""); err != nil {
 		t.Fatalf("reject stale proposal: %v", err)
 	}
 }
@@ -350,20 +350,20 @@ func TestProposalService_ResolveUnknownOrResolved(t *testing.T) {
 	}
 
 	for _, id := range []string{"missing", "c1"} {
-		if _, err := f.svc.Resolve(f.nodeID, id, true, ""); !errors.Is(err, workspace.ErrProposalNotFound) ||
+		if _, _, err := f.svc.Resolve(f.nodeID, id, true, ""); !errors.Is(err, workspace.ErrProposalNotFound) ||
 			!errors.Is(err, ast.ErrValidationFailed) {
 			t.Fatalf("Resolve(%s) err = %v, want ErrProposalNotFound", id, err)
 		}
 	}
-	if _, err := f.svc.Resolve(ids.New(), "p1", true, ""); !errors.Is(err, workspace.ErrNodeFileMissing) {
+	if _, _, err := f.svc.Resolve(ids.New(), "p1", true, ""); !errors.Is(err, workspace.ErrNodeFileMissing) {
 		t.Fatalf("unknown node err = %v", err)
 	}
 
-	if _, err := f.svc.Resolve(f.nodeID, "p1", false, ""); err != nil {
+	if _, _, err := f.svc.Resolve(f.nodeID, "p1", false, ""); err != nil {
 		t.Fatal(err)
 	}
 	for _, accept := range []bool{true, false} {
-		_, err := f.svc.Resolve(f.nodeID, "p1", accept, "")
+		_, _, err := f.svc.Resolve(f.nodeID, "p1", accept, "")
 		if !errors.Is(err, workspace.ErrProposalResolved) || !errors.Is(err, ast.ErrValidationFailed) {
 			t.Fatalf("second Resolve(accept=%v) err = %v, want ErrProposalResolved", accept, err)
 		}
@@ -412,12 +412,12 @@ func TestProposalService_ConcurrentResolveSameNode(t *testing.T) {
 		wg.Add(2)
 		go func() {
 			defer wg.Done()
-			_, err := f.svc.Resolve(f.nodeID, "p1", i%2 == 0, fmt.Sprintf("w%d", i))
+			_, _, err := f.svc.Resolve(f.nodeID, "p1", i%2 == 0, fmt.Sprintf("w%d", i))
 			errs <- err
 		}()
 		go func() {
 			defer wg.Done()
-			_, err := f.svc.Resolve(f.nodeID, "p2", true, "")
+			_, _, err := f.svc.Resolve(f.nodeID, "p2", true, "")
 			errs <- err
 		}()
 	}

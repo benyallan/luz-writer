@@ -5,11 +5,15 @@
 //   the document (DocumentBridge.LoadNodeDocument), the last release saves pending edits and
 //   drops the entry.
 // - update(nodeId, doc, sourceId) records an edit: the entry becomes dirty and is saved with
-//   SaveNodeDocument(doc, windowId) 400 ms after the last edit of a burst. Saves of one node never
+//   SaveNodeDocument(doc, baseRevision, windowId) 400 ms after the last edit of a burst. Saves of one node never
 //   overlap; edits made while a save runs are saved right after it.
 // - document:updated from another window (own echoes are dropped by useLuzEvent) reloads a clean
 //   entry, or marks a dirty one as in conflict: autosave stops until the author keeps their
 //   version (saved over the remote one) or loads the remote one.
+// - Every save names the revision it was edited from (D-44, LW-195). When another window saved
+//   since then, Go writes nothing and answers ERR_REVISION_CONFLICT: the entry is in conflict,
+//   even if the document:updated event has not arrived yet. Events for a revision this window
+//   already knows are ignored.
 // - Conflict edges (LW-203): a conflict raised while our save runs keeps the entry dirty, so
 //   "Keep mine" saves again over the remote write; edits typed while a reload runs raise a
 //   conflict instead of being replaced; closing the last pane of an entry in conflict keeps
@@ -41,6 +45,9 @@ export interface DocJSON {
   text?: string
 }
 
+/** baseRevision of a save that skips the revision check: the author kept their version. */
+export const OVERWRITE_REVISION = -1
+
 export type EntryStatus = 'loading' | 'ready' | 'error'
 
 export interface DocumentEntry {
@@ -63,6 +70,10 @@ interface Internal {
   timer: ReturnType<typeof setTimeout> | null
   /** Edit counter, to tell whether edits happened while a save was running. */
   edits: number
+  /** Revision the local content was edited from; OVERWRITE_REVISION after "Keep mine". */
+  base: number
+  /** Newest revision this window knows of: events up to it bring nothing new. */
+  known: number
   /** Running save, if any. */
   inflight: Promise<void> | null
   /** Bumped by every load, so a late load result never overwrites a newer one. */
@@ -83,6 +94,12 @@ function isDocumentUpdated(p: unknown): p is DocumentUpdatedPayload {
   return typeof p === 'object' && p !== null && typeof (p as { nodeId?: unknown }).nodeId === 'string'
 }
 
+/** The node's current revision in the details of an ERR_REVISION_CONFLICT; 0 when missing. */
+function currentRevision(e: BridgeError): number {
+  const r = (e.details as { currentRevision?: unknown } | undefined)?.currentRevision
+  return typeof r === 'number' ? r : 0
+}
+
 /** The `doc` of a NodeDocument as TipTap JSON. */
 export function docOf(document: ast.NodeDocument): DocJSON {
   return document.doc as unknown as DocJSON
@@ -98,7 +115,10 @@ export const useDocumentsStore = defineStore('documents', () => {
     if (payload.originWindowId !== undefined && payload.originWindowId === windowId) return
     const entry = entries.get(payload.nodeId)
     if (!entry || entry.status === 'loading') return
+    const i = internal(payload.nodeId)
+    if (payload.revision <= i.known) return
     if (entry.dirty || entry.saving) {
+      i.known = payload.revision
       entry.conflict = true
       cancelTimer(payload.nodeId)
       return
@@ -109,7 +129,7 @@ export const useDocumentsStore = defineStore('documents', () => {
   function internal(nodeId: string): Internal {
     let i = internals.get(nodeId)
     if (!i) {
-      i = { refs: 0, timer: null, edits: 0, inflight: null, loadSeq: 0, reloading: false, loading: null }
+      i = { refs: 0, timer: null, edits: 0, base: 0, known: 0, inflight: null, loadSeq: 0, reloading: false, loading: null }
       internals.set(nodeId, i)
     }
     return i
@@ -149,15 +169,17 @@ export const useDocumentsStore = defineStore('documents', () => {
     const edits = i.edits
     i.reloading = entry.status === 'ready'
     try {
-      const document = await DocumentBridge.LoadNodeDocument(nodeId)
+      const { document, revision } = await DocumentBridge.LoadNodeDocument(nodeId)
       if (i.loadSeq !== seq || entries.get(nodeId) !== entry) return
       i.reloading = false
+      i.known = revision
       if (i.edits !== edits) {
         // Edits were typed while this reload ran: replacing would lose them.
         entry.conflict = true
         cancelTimer(nodeId)
         return
       }
+      i.base = revision
       entry.document = document
       entry.status = 'ready'
       entry.dirty = false
@@ -267,14 +289,24 @@ export const useDocumentsStore = defineStore('documents', () => {
       entry.saving = true
       const run = (async () => {
         try {
-          await DocumentBridge.SaveNodeDocument(document, windowId)
+          const revision = await DocumentBridge.SaveNodeDocument(document, i.base, windowId)
+          i.base = revision
+          i.known = Math.max(i.known, revision)
           entry.error = null
           // A conflict raised during this save may be a remote write that landed after ours:
           // stay dirty, so "Keep mine" saves the local version again.
           if (i.edits === edits && !entry.conflict) entry.dirty = false
         } catch (e) {
           failed = true
-          report(entry, e)
+          const err = toBridgeError(e)
+          if (err.code === 'ERR_REVISION_CONFLICT') {
+            // Not an error to show: the conflict notice asks the author. With no pane left to
+            // show it, say it in the workspace.
+            entry.conflict = true
+            i.known = Math.max(i.known, currentRevision(err))
+            if (i.refs > 0) return
+          }
+          report(entry, err)
         } finally {
           entry.saving = false
         }
@@ -294,6 +326,7 @@ export const useDocumentsStore = defineStore('documents', () => {
     const entry = entries.get(nodeId)
     if (!entry?.conflict) return
     entry.conflict = false
+    internal(nodeId).base = OVERWRITE_REVISION
     await flush(nodeId)
   }
 

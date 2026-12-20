@@ -32,6 +32,7 @@ const (
 	ErrLicenseRequired   ErrorCode = "ERR_LICENSE_REQUIRED"
 	ErrPermissionDenied  ErrorCode = "ERR_PERMISSION_DENIED"
 	ErrValidationFailed  ErrorCode = "ERR_VALIDATION_FAILED"
+	ErrRevisionConflict  ErrorCode = "ERR_REVISION_CONFLICT"
 	ErrInternal          ErrorCode = "ERR_INTERNAL"
 )
 
@@ -54,7 +55,7 @@ func validCode(code ErrorCode) bool {
 	switch code {
 	case ErrProjectNotOpen, ErrLastNodeProtected, ErrPathTraversal, ErrCyclicDependency,
 		ErrPreFlightFailed, ErrEngineNotFound, ErrPluginSignature, ErrLicenseRequired,
-		ErrPermissionDenied, ErrValidationFailed, ErrInternal:
+		ErrPermissionDenied, ErrValidationFailed, ErrRevisionConflict, ErrInternal:
 		return true
 	}
 	return false
@@ -176,6 +177,8 @@ func genericMessage(code ErrorCode) string {
 		return "permission denied"
 	case ErrValidationFailed:
 		return "the data is not valid"
+	case ErrRevisionConflict:
+		return "the document was changed in another window"
 	}
 	return internalMessage
 }
