@@ -1,7 +1,7 @@
 import { Extension, extensions, getSplittedAttributes, type CommandProps, type Editor, type RawCommands } from '@tiptap/core'
-import type { Mark, Node as PMNode } from '@tiptap/pm/model'
+import { Fragment, type Mark, type Node as PMNode } from '@tiptap/pm/model'
 import type { Transaction } from '@tiptap/pm/state'
-import { ReplaceStep } from '@tiptap/pm/transform'
+import { ReplaceAroundStep, ReplaceStep } from '@tiptap/pm/transform'
 
 /*
  * Enter never duplicates an attr that declares keepOnSplit: false, such as anchorId (LW-257).
@@ -12,6 +12,8 @@ import { ReplaceStep } from '@tiptap/pm/transform'
  * - cursor at the start: the text moves to the second block and keeps its attrs; the empty block
  *   left above it is the new one.
  * - anywhere else: the first block keeps its attrs and the second is the new one.
+ * Enter in an empty block inside a blockquote, semanticContainer or list splits that wrapper
+ * (liftEmptyBlock): its first half keeps the attrs.
  * A semanticSpan cut in two keeps its anchor in the first half only, for the same reason.
  */
 
@@ -41,18 +43,41 @@ function splitMark(editor: Editor, mark: Mark): Mark | null {
   return empty ? null : next
 }
 
-/** Cleans the marks that run across the cut on the inline nodes right after it. */
+/**
+ * Cleans the marks that run across the cut on the inline nodes right after it. The nodes are
+ * replaced, not re-marked: removeMark and addMark would also change the text inside a footnote.
+ */
 function cleanMarks(tr: Transaction, editor: Editor, pos: number, start: number): void {
   const before = tr.doc.resolve(pos).nodeBefore
   const block = tr.doc.resolve(start).parent
+  const nodes: PMNode[] = []
+  block.forEach((node) => nodes.push(node))
+  let changed = 0
   for (const mark of before?.marks ?? []) {
-    let end = start
-    for (let i = 0; i < block.childCount && mark.isInSet(block.child(i).marks); i++) end += block.child(i).nodeSize
-    if (end === start) continue
     const next = splitMark(editor, mark)
     if (next === mark) continue
-    tr.removeMark(start, end, mark)
-    if (next) tr.addMark(start, end, next)
+    for (let i = 0; i < nodes.length && mark.isInSet(nodes[i]!.marks); i++) {
+      const rest = mark.removeFromSet(nodes[i]!.marks)
+      nodes[i] = nodes[i]!.mark(next ? next.addToSet(rest) : rest)
+      changed = Math.max(changed, i + 1)
+    }
+  }
+  if (changed === 0) return
+  const clean = Fragment.from(nodes.slice(0, changed))
+  tr.replaceWith(start, start + clean.size, clean)
+}
+
+/** Cleans the second half of every wrapper that a lift made since `firstStep` cut in two. */
+function cleanLift({ tr, editor }: CommandProps, firstStep: number): void {
+  const step = tr.steps.slice(firstStep).find((s) => s instanceof ReplaceAroundStep)
+  if (!step) return
+  // The lifted content sits between `openStart` closing tokens and `openEnd` opening ones,
+  // outermost wrapper first. A wrapper closed before it and opened after it was cut in two.
+  const { openStart, openEnd } = step.slice
+  const after = step.from + openStart + (step.gapTo - step.gapFrom)
+  for (let i = 0; i < Math.min(openStart, openEnd); i++) {
+    const node = tr.doc.nodeAt(after + i)
+    if (node) cleanNode(tr, editor, node, after + i)
   }
 }
 
@@ -84,6 +109,18 @@ function cleanSplit({ tr, editor }: CommandProps, firstStep: number, item: PMNod
   if (storedMarks) tr.setStoredMarks(storedMarks.map((m) => splitMark(editor, m)).filter((m) => m !== null))
 }
 
+/**
+ * Enter in the empty last item of a nested list moves it one level up: TipTap deletes it and
+ * creates another, where the cursor is. It is the same item, so it keeps its attrs.
+ */
+function keepOutdented(tr: Transaction, block: PMNode, item: PMNode): void {
+  const { $from } = tr.selection
+  if ($from.depth < 2 || $from.parent.type !== block.type || $from.node(-1).type !== item.type) return
+  const [blockPos, itemPos] = [$from.before(), $from.before($from.depth - 1)]
+  tr.setNodeMarkup(blockPos, undefined, block.attrs)
+  tr.setNodeMarkup(itemPos, undefined, item.attrs)
+}
+
 export const SplitAttrsExtension = Extension.create({
   name: 'luzSplitAttrs',
 
@@ -95,12 +132,20 @@ export const SplitAttrsExtension = Extension.create({
         cleanSplit(props, steps, undefined)
         return true
       },
+      liftEmptyBlock: () => (props) => {
+        const steps = props.tr.steps.length
+        if (!original.liftEmptyBlock()(props)) return false
+        cleanSplit(props, steps, undefined)
+        cleanLift(props, steps)
+        return true
+      },
       splitListItem: (type, overrideAttrs) => (props) => {
         const steps = props.tr.steps.length
         const { $from } = props.state.selection
         const item = $from.depth > 1 ? $from.node(-1) : undefined
         if (!original.splitListItem(type, overrideAttrs)(props)) return false
-        cleanSplit(props, steps, item)
+        if (findSplit(props.tr, steps)) cleanSplit(props, steps, item)
+        else if (item && props.tr.steps.length > steps) keepOutdented(props.tr, $from.parent, item)
         return true
       },
     }

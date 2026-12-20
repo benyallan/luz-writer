@@ -155,3 +155,111 @@ describe('Enter inside a semanticSpan (LW-257)', () => {
     expect(anchors(nodes)).toEqual([[['Ti', undefined]], [['tle', 's1']]])
   })
 })
+
+describe('Enter in an empty block inside a wrapper (LW-257)', () => {
+  const p = (t: string): JSONContent => ({ type: 'paragraph', content: t ? [text(t)] : [] })
+
+  it.each(['blockquote', 'semanticContainer'])('splits a %s and keeps its attrs in the first half', (type) => {
+    const editor = makeEditor({ type, attrs: { ...STRUCTURE, ...STYLE }, content: [p('ab'), p('cd')] })
+    enter(editor, 4)
+    const nodes = enter(editor, editor.state.selection.from)
+    expect(nodes.map(textOf)).toEqual(['ab', 'cd'])
+    expect(nodes.map((n) => n.attrs)).toEqual([{ ...STRUCTURE, ...STYLE }, { ...RESET, ...STYLE }])
+  })
+
+  it('splits a list at an empty item and keeps its pluginData in the first half', () => {
+    const item = (t: string): JSONContent => ({ type: 'listItem', content: [p(t)] })
+    const list = { type: 'orderedList', attrs: ITEM, content: [item('a'), item(''), item('b')] }
+    // list > item "a" (5 tokens) > item > paragraph
+    const nodes = enter(makeEditor(list), 8)
+    expect(nodes.map((n) => [n.type, textOf(n)])).toEqual([['orderedList', 'a'], ['paragraph', ''], ['orderedList', 'b']])
+    expect([nodes[0]!.attrs!.pluginData, nodes[2]!.attrs!.pluginData]).toEqual([ITEM.pluginData, {}])
+  })
+})
+
+describe('Enter in the empty last item of a nested list (LW-257)', () => {
+  it('moves the item one level up with its attrs', () => {
+    const empty = { type: 'listItem', attrs: ITEM, content: [{ ...block('paragraph'), content: [] }] }
+    const inner = { type: 'bulletList', content: [{ type: 'listItem', content: [{ type: 'paragraph', content: [text('b')] }] }, empty] }
+    const outer = { type: 'bulletList', content: [{ type: 'listItem', content: [{ type: 'paragraph', content: [text('a')] }, inner] }] }
+    const editor = makeEditor(outer)
+    // list > item > paragraph "a" (3), then list > item "b" (5) > item > paragraph
+    const [list] = enter(editor, 13)
+    expect(list!.content).toHaveLength(2)
+    expect(list!.content![1]!.attrs).toMatchObject(ITEM)
+    expect(list!.content![1]!.content![0]!.attrs).toEqual({ ...STRUCTURE, ...STYLE })
+    type(editor, 'x')
+    expect(textOf(editor.getJSON().content![0]!.content![1]!)).toBe('x')
+  })
+})
+
+describe('Enter before a footnote inside a semanticSpan (LW-257)', () => {
+  it.each([
+    ['anchor only', { anchorId: 's1' }],
+    ['anchor and colour', { anchorId: 's1', textColor: '#112233' }],
+  ])('%s: the text of the note does not change, and undo is exact', (_name, attrs) => {
+    const span = { type: 'semanticSpan', attrs }
+    const note = { type: 'footnote', attrs: { id: 'f1' }, marks: [span], content: [text('note')] }
+    const editor = makeEditor({ type: 'paragraph', content: [text('abcd', span), note, text('ef', span)] })
+    const before = editor.getJSON()
+    const [first, second] = enter(editor, 3)
+    expect(JSON.stringify(first)).toContain('s1')
+    expect(JSON.stringify(second)).not.toContain('s1')
+    expect(second!.content!.find((n) => n.type === 'footnote')!.content).toEqual([{ type: 'text', text: 'note' }])
+    expect(editor.state.selection.from).toBe(5)
+    editor.commands.undo()
+    expect(editor.getJSON()).toEqual(before)
+  })
+})
+
+describe('Enter anywhere in a full document (LW-257)', () => {
+  let ids = 0
+  const own = (): Record<string, unknown> => ({ anchorId: `a${++ids}` })
+  const data = (): Record<string, unknown> => ({ pluginData: { 'org.x': { id: `d${++ids}` } } })
+  const p = (t: string): JSONContent => ({ type: 'paragraph', attrs: { ...own(), ...data() }, content: t ? [text(t)] : [] })
+  const item = (...content: JSONContent[]): JSONContent => ({ type: 'listItem', attrs: data(), content })
+  const list = (...content: JSONContent[]): JSONContent => ({ type: 'bulletList', attrs: data(), content })
+  const span = { type: 'semanticSpan', attrs: own() }
+  const DOC: JSONContent[] = [
+    { type: 'heading', attrs: { level: 1, ...own(), ...data() }, content: [text('He')] },
+    { type: 'paragraph', attrs: own(), content: [text('x'), text('yz', span), text('w')] },
+    p(''),
+    { type: 'blockquote', attrs: { ...own(), ...data() }, content: [p('ab'), p(''), p('cd'), p('')] },
+    { type: 'semanticContainer', attrs: own(), content: [p(''), { type: 'blockquote', attrs: own(), content: [p(''), p('ef'), p('')] }, p('gh')] },
+    list(item(p('i')), item(p('')), item(p('j'), list(item(p('k')), item(p('')), item(p('l')), item(p('')))), item(p('m'), p(''), p('n')), item(p(''))),
+    { type: 'blockquote', attrs: own(), content: [list(item(p('o')), item(p('')), item(p('q')))] },
+    { type: 'table', content: [{ type: 'tableRow', content: [{ type: 'tableCell', attrs: data(), content: [p('r'), p(''), p('s')] }] }] },
+    p('end'),
+  ]
+
+  const collect = (editor: Editor): string[] => JSON.stringify(editor.getJSON()).match(/"[ad]\d+"/g) ?? []
+  const allText = (editor: Editor): string => editor.state.doc.textContent
+
+  it('one to four presses never repeat an id nor lose text or an anchor', () => {
+    const probe = makeEditor(...structuredClone(DOC))
+    const start = collect(probe)
+    const wholeText = allText(probe)
+    expect(new Set(start).size).toBe(start.length)
+    const positions: number[] = []
+    probe.state.doc.descendants((node, pos) => {
+      if (node.isTextblock) for (let i = 0; i <= node.content.size; i++) positions.push(pos + 1 + i)
+    })
+    expect(positions.length).toBeGreaterThan(50)
+    for (const pos of positions) {
+      const editor = makeEditor(...structuredClone(DOC))
+      const before = editor.getJSON()
+      editor.commands.setTextSelection(pos)
+      for (let press = 1; press <= 4; press++) {
+        const where = `position ${pos}, press ${press}`
+        enter(editor, editor.state.selection.from)
+        const now = collect(editor)
+        expect(now.filter((id, i) => now.indexOf(id) !== i), where).toEqual([])
+        expect(start.filter((id) => id.startsWith('"a') && !now.includes(id)), where).toEqual([])
+        expect(allText(editor), where).toBe(wholeText)
+        editor.state.doc.check()
+      }
+      while (editor.can().undo()) editor.commands.undo()
+      expect(editor.getJSON(), `undo at ${pos}`).toEqual(before)
+    }
+  })
+})
