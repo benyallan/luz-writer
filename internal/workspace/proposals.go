@@ -103,7 +103,7 @@ func (s *ProposalService) Add(nodeID string, p AnnotationProposal) error {
 }
 
 // Resolve accepts or rejects the pending proposal proposalID of nodeID and returns the saved
-// document.
+// document with its new revision.
 //
 // Accept replaces the anchored text with ProposedText (ast.ReplaceAfterAnchor: the new text keeps
 // the marks of the first replaced rune) and sets status accepted. Reject sets status rejected and
@@ -113,7 +113,7 @@ func (s *ProposalService) Add(nodeID string, p AnnotationProposal) error {
 // A stale proposal (the anchored text no longer equals OriginalText) returns an error wrapping
 // ast.ErrStaleAnchorText and leaves the file untouched; the proposal stays pending. An unknown id
 // returns ErrProposalNotFound and an accepted or rejected one ErrProposalResolved.
-func (s *ProposalService) Resolve(nodeID, proposalID string, accept bool, origin string) (*ast.NodeDocument, error) {
+func (s *ProposalService) Resolve(nodeID, proposalID string, accept bool, origin string) (*ast.NodeDocument, uint64, error) {
 	doc, rev, err := s.store.UpdateWithRevision(nodeID, func(doc *ast.NodeDocument) error {
 		idx := -1
 		for i, a := range doc.Annotations {
@@ -143,12 +143,12 @@ func (s *ProposalService) Resolve(nodeID, proposalID string, accept bool, origin
 		return nil
 	})
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	s.hub.Publish(events.TopicDocumentUpdated, origin, DocumentUpdatedPayload{
 		NodeID: nodeID, OriginWindowID: origin, Revision: rev,
 	})
-	return doc, nil
+	return doc, rev, nil
 }
 
 // checkProposal checks the fields of a proposal submitted by a plugin.

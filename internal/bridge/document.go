@@ -124,6 +124,7 @@ func registerDocumentErrors() {
 			code ErrorCode
 		}{
 			{workspace.ErrNodeFileMissing, ErrValidationFailed},
+			{workspace.ErrRevisionConflict, ErrRevisionConflict},
 		} {
 			Register(r.err, r.code)
 		}
@@ -150,66 +151,100 @@ func (b *DocumentBridge) docs() (*workspace.DocStore, error) {
 	return d, nil
 }
 
-// LoadNodeDocument returns the AST of content node nodeID, as stored in nodes/<nodeID>.ast.json.
+// LoadedNodeDocument is a node document with the revision it was read or written at (D-44),
+// which the window passes back as the baseRevision of SaveNodeDocument. Revisions live in
+// memory: they are only valid while the project stays open.
+type LoadedNodeDocument struct {
+	Document ast.NodeDocument `json:"document"`
+	Revision uint64           `json:"revision"`
+}
+
+// LoadNodeDocument returns the AST of content node nodeID, as stored in nodes/<nodeID>.ast.json,
+// and its current revision.
 // The document is not run through the validator, so a node that names a plugin role that is not
 // loaded still opens.
 //
 // Errors: no project open is ERR_PROJECT_NOT_OPEN; an id that is not a ULID is
 // ERR_PATH_TRAVERSAL; a node with no file is ERR_VALIDATION_FAILED; a corrupt file is
 // ERR_INTERNAL.
-func (b *DocumentBridge) LoadNodeDocument(nodeID string) (*ast.NodeDocument, error) {
+func (b *DocumentBridge) LoadNodeDocument(nodeID string) (*LoadedNodeDocument, error) {
 	docs, err := b.docs()
 	if err != nil {
 		return nil, MapError(err)
 	}
-	doc, err := docs.Load(nodeID)
+	doc, rev, err := docs.LoadWithRevision(nodeID)
 	if err != nil {
 		return nil, MapError(err)
 	}
-	return &doc, nil
+	return &LoadedNodeDocument{Document: *doc, Revision: rev}, nil
 }
 
-// SaveNodeDocument validates doc (02-ast closed schema) and writes it atomically to
+// OverwriteRevision is the baseRevision of SaveNodeDocument that skips the revision check.
+const OverwriteRevision int64 = -1
+
+// SaveNodeDocument validates doc (02-ast closed schema), writes it atomically to
 // nodes/<doc.nodeId>.ast.json under the exclusive lock of that node only (06-ipc §CONCURRENCY),
-// then publishes document:updated {nodeId, originWindowId, revision} with origin
-// originWindowID, so the window that saved can ignore its own echo.
+// and returns the node's new revision. It then publishes document:updated {nodeId,
+// originWindowId, revision} with origin originWindowID, so the window that saved can ignore its
+// own echo.
 //
-// The write is a DocStore.Replace of a private copy of doc (LW-193): it takes the node's
+// baseRevision is the revision doc was edited from (D-44): the one LoadNodeDocument or the
+// window's previous save returned. When another window saved the node since then, nothing is
+// written and the error is ERR_REVISION_CONFLICT with Details {"currentRevision"}.
+// OverwriteRevision (-1) skips the check: the user chose to overwrite the other version, or the
+// stored file is corrupt.
+//
+// The write is a DocStore replace of a private copy of doc (LW-193): it takes the node's
 // exclusive lock, so it serializes with every other writer of the node (concurrent saves,
 // ProposalService); it does not decode the stored file, so the editor can overwrite a corrupt
 // one; and it never creates a file, so a save that races with DeleteNode cannot resurrect the
-// deleted node. The contract carries no base revision, so the last save wins; the revision in
-// the event is the exact revision of this write, returned by Replace.
+// deleted node.
 //
-// Errors: an invalid document is ERR_VALIDATION_FAILED and the file is left untouched; no
-// project open is ERR_PROJECT_NOT_OPEN; a nodeId that is not a ULID is ERR_PATH_TRAVERSAL; a
-// node with no file is ERR_VALIDATION_FAILED.
-func (b *DocumentBridge) SaveNodeDocument(doc ast.NodeDocument, originWindowID string) error {
+// Errors, besides the conflict: an invalid document or a baseRevision below -1 is
+// ERR_VALIDATION_FAILED and the file is left untouched; no project open is
+// ERR_PROJECT_NOT_OPEN; a nodeId that is not a ULID is ERR_PATH_TRAVERSAL; a node with no file
+// is ERR_VALIDATION_FAILED.
+func (b *DocumentBridge) SaveNodeDocument(doc ast.NodeDocument, baseRevision int64, originWindowID string) (uint64, error) {
 	end, err := b.beginWrite()
 	if err != nil {
-		return err
+		return 0, err
 	}
 	defer end()
 	docs, err := b.docs()
 	if err != nil {
-		return MapError(err)
+		return 0, MapError(err)
+	}
+	if baseRevision < OverwriteRevision {
+		return 0, &BridgeError{Code: ErrValidationFailed, Message: fmt.Sprintf("invalid base revision %d", baseRevision)}
 	}
 	next, err := cloneNodeDocument(doc)
 	if err != nil {
-		return MapError(fmt.Errorf("bridge: save node %s: %w", doc.NodeID, errors.Join(ast.ErrValidationFailed, err)))
+		return 0, MapError(fmt.Errorf("bridge: save node %s: %w", doc.NodeID, errors.Join(ast.ErrValidationFailed, err)))
 	}
 
 	nodeID := doc.NodeID
-	revision, err := docs.Replace(next)
+	var revision uint64
+	if baseRevision == OverwriteRevision {
+		revision, err = docs.Replace(next)
+	} else {
+		revision, err = docs.ReplaceIfRevision(next, uint64(baseRevision))
+	}
+	if errors.Is(err, workspace.ErrRevisionConflict) {
+		return 0, &BridgeError{
+			Code:    ErrRevisionConflict,
+			Message: genericMessage(ErrRevisionConflict),
+			Details: map[string]any{"currentRevision": revision},
+		}
+	}
 	if err != nil {
-		return MapError(err)
+		return 0, MapError(err)
 	}
 	b.hub.Publish(events.TopicDocumentUpdated, originWindowID, workspace.DocumentUpdatedPayload{
 		NodeID:         nodeID,
 		OriginWindowID: originWindowID,
 		Revision:       revision,
 	})
-	return nil
+	return revision, nil
 }
 
 // ListAllAnchors returns every cross-reference anchor of the open project's content nodes, in
@@ -270,16 +305,14 @@ func (b *DocumentBridge) anchorIndex() (*workspace.AnchorIndex, error) {
 }
 
 // ResolveAnnotationProposal accepts or rejects the pending EP-06 proposal proposalID of node
-// nodeID through workspace.ProposalService and returns the saved document. Accept applies the
+// nodeID through workspace.ProposalService and returns the saved document and its revision. Accept applies the
 // proposed text to the AST; reject only marks the proposal rejected. Both save the node
-// atomically and publish document:updated.
-//
-// The contract signature (06-ipc §DocumentBridge) carries no originWindowID, so the event is
-// published with origin "": every window, the caller included, reloads the node.
+// atomically and publish document:updated with origin originWindowID, so the calling window
+// ignores its own echo and uses the returned document (D-44).
 //
 // Errors: an unknown, already resolved or stale proposal is ERR_VALIDATION_FAILED and the file
 // is left untouched; no project open is ERR_PROJECT_NOT_OPEN.
-func (b *DocumentBridge) ResolveAnnotationProposal(nodeID, proposalID string, accept bool) (*ast.NodeDocument, error) {
+func (b *DocumentBridge) ResolveAnnotationProposal(nodeID, proposalID string, accept bool, originWindowID string) (*LoadedNodeDocument, error) {
 	end, err := b.beginWrite()
 	if err != nil {
 		return nil, err
@@ -289,11 +322,11 @@ func (b *DocumentBridge) ResolveAnnotationProposal(nodeID, proposalID string, ac
 	if err != nil {
 		return nil, MapError(err)
 	}
-	doc, err := workspace.NewProposalService(docs, b.hub).Resolve(nodeID, proposalID, accept, "")
+	doc, rev, err := workspace.NewProposalService(docs, b.hub).Resolve(nodeID, proposalID, accept, originWindowID)
 	if err != nil {
 		return nil, MapError(err)
 	}
-	return doc, nil
+	return &LoadedNodeDocument{Document: *doc, Revision: rev}, nil
 }
 
 // cloneNodeDocument returns a deep copy of doc that shares no map or slice with it, through the

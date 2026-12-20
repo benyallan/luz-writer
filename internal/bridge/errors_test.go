@@ -44,10 +44,11 @@ func TestErrorCode_ConstantsMatchContract(t *testing.T) {
 		{bridge.ErrLicenseRequired, "ERR_LICENSE_REQUIRED"},
 		{bridge.ErrPermissionDenied, "ERR_PERMISSION_DENIED"},
 		{bridge.ErrValidationFailed, "ERR_VALIDATION_FAILED"},
+		{bridge.ErrRevisionConflict, "ERR_REVISION_CONFLICT"},
 		{bridge.ErrInternal, "ERR_INTERNAL"},
 	}
-	if len(cases) != 11 {
-		t.Fatalf("contract has 11 codes, table has %d", len(cases))
+	if len(cases) != 12 {
+		t.Fatalf("contract has 12 codes, table has %d", len(cases))
 	}
 	for _, c := range cases {
 		if string(c.got) != c.want {
@@ -478,7 +479,7 @@ func TestMapError_RedactsHomeAndProjectRoot(t *testing.T) {
 func TestMapError_NeverEmpty(t *testing.T) {
 	codes := []bridge.ErrorCode{bridge.ErrProjectNotOpen, bridge.ErrLastNodeProtected, bridge.ErrPathTraversal,
 		bridge.ErrCyclicDependency, bridge.ErrPreFlightFailed, bridge.ErrEngineNotFound, bridge.ErrPluginSignature,
-		bridge.ErrLicenseRequired, bridge.ErrPermissionDenied, bridge.ErrValidationFailed}
+		bridge.ErrLicenseRequired, bridge.ErrPermissionDenied, bridge.ErrValidationFailed, bridge.ErrRevisionConflict}
 	seen := map[string]bool{}
 	for _, code := range codes {
 		for _, text := range []string{"", " \n\t", "goroutine 1 [running]:\nmain.main()\n\t/src/main.go:12 +0x1d"} {

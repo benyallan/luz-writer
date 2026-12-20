@@ -163,11 +163,11 @@ func TestDocumentBridge_BoundMethodsMatchContract(t *testing.T) {
 		"ResolveAnnotationProposal": (*DocumentBridge).ResolveAnnotationProposal,
 	}
 	wantSigs := map[string]reflect.Type{
-		"LoadNodeDocument":          reflect.TypeOf(func(*DocumentBridge, string) (*ast.NodeDocument, error) { return nil, nil }),
-		"SaveNodeDocument":          reflect.TypeOf(func(*DocumentBridge, ast.NodeDocument, string) error { return nil }),
+		"LoadNodeDocument":          reflect.TypeOf(func(*DocumentBridge, string) (*LoadedNodeDocument, error) { return nil, nil }),
+		"SaveNodeDocument":          reflect.TypeOf(func(*DocumentBridge, ast.NodeDocument, int64, string) (uint64, error) { return 0, nil }),
 		"ListAllAnchors":            reflect.TypeOf(func(*DocumentBridge) ([]wsvc.AnchorSummary, error) { return nil, nil }),
 		"ResolveCrossRef":           reflect.TypeOf(func(*DocumentBridge, string, string) (*wsvc.CrossRefTarget, error) { return nil, nil }),
-		"ResolveAnnotationProposal": reflect.TypeOf(func(*DocumentBridge, string, string, bool) (*ast.NodeDocument, error) { return nil, nil }),
+		"ResolveAnnotationProposal": reflect.TypeOf(func(*DocumentBridge, string, string, bool, string) (*LoadedNodeDocument, error) { return nil, nil }),
 	}
 	for name, fn := range sigs {
 		if got := reflect.TypeOf(fn); got != wantSigs[name] {
@@ -194,12 +194,12 @@ func TestDocumentBridge_NoProjectOpen(t *testing.T) {
 	f := newDocFixture(t, false)
 	id := ids.New()
 	calls := map[string]func() error{
-		"LoadNodeDocument": func() error { _, err := f.b.LoadNodeDocument(id); return err },
-		"SaveNodeDocument": func() error { return f.b.SaveNodeDocument(docParagraph(id, "x"), "w1") },
+		"LoadNodeDocument": func() error { _, err := f.load(id); return err },
+		"SaveNodeDocument": func() error { return f.save(docParagraph(id, "x"), "w1") },
 		"ListAllAnchors":   func() error { _, err := f.b.ListAllAnchors(); return err },
 		"ResolveCrossRef":  func() error { _, err := f.b.ResolveCrossRef(id, "a"); return err },
 		"ResolveAnnotationProposal": func() error {
-			_, err := f.b.ResolveAnnotationProposal(id, "p", true)
+			_, err := f.b.ResolveAnnotationProposal(id, "p", true, "w1")
 			return err
 		},
 	}
@@ -215,7 +215,7 @@ func TestLoadNodeDocument(t *testing.T) {
 	t.Parallel()
 	f := newDocFixture(t, true)
 
-	doc, err := f.b.LoadNodeDocument(f.nodeID)
+	doc, err := f.load(f.nodeID)
 	if err != nil {
 		t.Fatalf("LoadNodeDocument: %v", err)
 	}
@@ -223,8 +223,8 @@ func TestLoadNodeDocument(t *testing.T) {
 		t.Fatalf("loaded %+v, want the document of node %s", doc, f.nodeID)
 	}
 
-	docWantCode(t, func() error { _, err := f.b.LoadNodeDocument(ids.New()); return err }(), ErrValidationFailed)
-	docWantCode(t, func() error { _, err := f.b.LoadNodeDocument("../escape"); return err }(), ErrPathTraversal)
+	docWantCode(t, func() error { _, err := f.load(ids.New()); return err }(), ErrValidationFailed)
+	docWantCode(t, func() error { _, err := f.load("../escape"); return err }(), ErrPathTraversal)
 }
 
 func TestSaveNodeDocument_WritesAndPublishesWithOrigin(t *testing.T) {
@@ -232,11 +232,11 @@ func TestSaveNodeDocument_WritesAndPublishesWithOrigin(t *testing.T) {
 	f := newDocFixture(t, true)
 
 	want := docParagraph(f.nodeID, "Hello & welcome")
-	if err := f.b.SaveNodeDocument(want, "win-main"); err != nil {
+	if err := f.save(want, "win-main"); err != nil {
 		t.Fatalf("SaveNodeDocument: %v", err)
 	}
 
-	got, err := f.b.LoadNodeDocument(f.nodeID)
+	got, err := f.load(f.nodeID)
 	if err != nil {
 		t.Fatalf("LoadNodeDocument: %v", err)
 	}
@@ -265,7 +265,7 @@ func TestSaveNodeDocument_WritesAndPublishesWithOrigin(t *testing.T) {
 	}
 
 	// A second save bumps the revision by exactly one.
-	if err := f.b.SaveNodeDocument(docParagraph(f.nodeID, "again"), ""); err != nil {
+	if err := f.save(docParagraph(f.nodeID, "again"), ""); err != nil {
 		t.Fatalf("second SaveNodeDocument: %v", err)
 	}
 	envs = f.rec.got()
@@ -281,7 +281,7 @@ func TestSaveNodeDocument_KeepsNoReferenceToCallerDocument(t *testing.T) {
 	f := newDocFixture(t, true)
 	doc := docParagraph(f.nodeID, "original")
 	doc.PluginData = domain.PluginDataMap{"com.example": {"k": "v"}}
-	if err := f.b.SaveNodeDocument(doc, ""); err != nil {
+	if err := f.save(doc, ""); err != nil {
 		t.Fatalf("SaveNodeDocument: %v", err)
 	}
 	before := f.readFile(t, f.nodeID)
@@ -321,7 +321,7 @@ func TestSaveNodeDocument_InvalidASTLeavesFileUntouched(t *testing.T) {
 	}
 	for name, doc := range cases {
 		t.Run(name, func(t *testing.T) {
-			docWantCode(t, f.b.SaveNodeDocument(doc, "w1"), ErrValidationFailed)
+			docWantCode(t, f.save(doc, "w1"), ErrValidationFailed)
 			if after := f.readFile(t, f.nodeID); !bytes.Equal(before, after) {
 				t.Fatalf("node file changed:\nbefore %s\nafter  %s", before, after)
 			}
@@ -336,11 +336,11 @@ func TestSaveNodeDocument_UnknownNodeIsNotCreated(t *testing.T) {
 	t.Parallel()
 	f := newDocFixture(t, true)
 	id := ids.New()
-	docWantCode(t, f.b.SaveNodeDocument(docParagraph(id, "x"), "w1"), ErrValidationFailed)
+	docWantCode(t, f.save(docParagraph(id, "x"), "w1"), ErrValidationFailed)
 	if _, err := os.Stat(f.nodeFile(id)); !os.IsNotExist(err) {
 		t.Fatalf("save of an unknown node created its file (stat err %v)", err)
 	}
-	docWantCode(t, f.b.SaveNodeDocument(docParagraph("../../etc", "x"), "w1"), ErrPathTraversal)
+	docWantCode(t, f.save(docParagraph("../../etc", "x"), "w1"), ErrPathTraversal)
 	if n := len(f.rec.got()); n != 0 {
 		t.Fatalf("%d events published for rejected saves", n)
 	}
@@ -362,7 +362,7 @@ func TestSaveNodeDocument_ConcurrentSavesSerialize(t *testing.T) {
 		text := fmt.Sprintf("writer %02d", i)
 		texts[text] = true
 		wg.Go(func() {
-			errs <- f.b.SaveNodeDocument(docParagraph(f.nodeID, text), fmt.Sprintf("win-%02d", i))
+			errs <- f.save(docParagraph(f.nodeID, text), fmt.Sprintf("win-%02d", i))
 		})
 	}
 	wg.Wait()
@@ -419,7 +419,7 @@ func TestListAllAnchorsAndResolveCrossRef(t *testing.T) {
 		t.Fatalf("ListAllAnchors on a new project = %#v, want an empty non-nil slice", got)
 	}
 
-	if err := f.b.SaveNodeDocument(docFromJSON(t, docAnchorsJSON, f.nodeID), ""); err != nil {
+	if err := f.save(docFromJSON(t, docAnchorsJSON, f.nodeID), ""); err != nil {
 		t.Fatalf("SaveNodeDocument: %v", err)
 	}
 	got, err = f.b.ListAllAnchors()
@@ -463,7 +463,7 @@ func TestResolveAnnotationProposal(t *testing.T) {
 		t.Run(fmt.Sprintf("accept=%v", accept), func(t *testing.T) {
 			t.Parallel()
 			f := newDocFixture(t, true)
-			if err := f.b.SaveNodeDocument(docFromJSON(t, docAnchorsJSON, f.nodeID), ""); err != nil {
+			if err := f.save(docFromJSON(t, docAnchorsJSON, f.nodeID), ""); err != nil {
 				t.Fatalf("SaveNodeDocument: %v", err)
 			}
 			proposalID := ids.New()
@@ -476,7 +476,7 @@ func TestResolveAnnotationProposal(t *testing.T) {
 				t.Fatalf("Add proposal: %v", err)
 			}
 
-			doc, err := f.b.ResolveAnnotationProposal(f.nodeID, proposalID, accept)
+			doc, err := f.b.ResolveAnnotationProposal(f.nodeID, proposalID, accept, "win-a")
 			if err != nil {
 				t.Fatalf("ResolveAnnotationProposal: %v", err)
 			}
@@ -484,10 +484,10 @@ func TestResolveAnnotationProposal(t *testing.T) {
 			if accept {
 				wantStatus, wantText = ast.StatusAccepted, "a swift fox"
 			}
-			if st := doc.Annotations[0].Status; st != wantStatus {
+			if st := doc.Document.Annotations[0].Status; st != wantStatus {
 				t.Fatalf("status = %q, want %q", st, wantStatus)
 			}
-			stored, err := f.b.LoadNodeDocument(f.nodeID)
+			stored, err := f.load(f.nodeID)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -500,11 +500,18 @@ func TestResolveAnnotationProposal(t *testing.T) {
 			if last.NodeID != f.nodeID || last.Revision != f.ws.Docs().Revision(f.nodeID) {
 				t.Fatalf("last document:updated = %+v", last)
 			}
+			// LW-195: the caller can ignore its echo, and its next save starts from this revision.
+			if o := envs[len(envs)-1].OriginWindowID; o != "win-a" || last.OriginWindowID != "win-a" {
+				t.Errorf("origin = %q, payload origin %q; want win-a", o, last.OriginWindowID)
+			}
+			if doc.Revision != last.Revision {
+				t.Errorf("returned revision %d, event revision %d", doc.Revision, last.Revision)
+			}
 
 			// A resolved proposal cannot be resolved again; the file stays as it is.
 			before := f.readFile(t, f.nodeID)
 			docWantCode(t, func() error {
-				_, err := f.b.ResolveAnnotationProposal(f.nodeID, proposalID, accept)
+				_, err := f.b.ResolveAnnotationProposal(f.nodeID, proposalID, accept, "win-a")
 				return err
 			}(), ErrValidationFailed)
 			if after := f.readFile(t, f.nodeID); !bytes.Equal(before, after) {
@@ -517,7 +524,7 @@ func TestResolveAnnotationProposal(t *testing.T) {
 		t.Parallel()
 		f := newDocFixture(t, true)
 		docWantCode(t, func() error {
-			_, err := f.b.ResolveAnnotationProposal(f.nodeID, ids.New(), true)
+			_, err := f.b.ResolveAnnotationProposal(f.nodeID, ids.New(), true, "")
 			return err
 		}(), ErrValidationFailed)
 	})
@@ -579,16 +586,16 @@ func TestWaitForDocumentWrites_RefusesNewWrites(t *testing.T) {
 
 	// Through the bound methods: refused before any project access.
 	f := newDocFixture(t, true)
-	doc, err := f.b.LoadNodeDocument(f.nodeID)
+	doc, err := f.load(f.nodeID)
 	if err != nil {
 		t.Fatalf("LoadNodeDocument: %v", err)
 	}
 	WaitForDocumentWrites(f.b, time.Millisecond)
-	err = f.b.SaveNodeDocument(*doc, "")
+	err = f.save(*doc, "")
 	if be := wantCode(t, err, ErrProjectNotOpen); be != nil && !strings.Contains(be.Message, "closing") {
 		t.Errorf("message = %q, want it to say the app is closing", be.Message)
 	}
-	if _, err := f.b.ResolveAnnotationProposal(f.nodeID, "x", true); err == nil {
+	if _, err := f.b.ResolveAnnotationProposal(f.nodeID, "x", true, ""); err == nil {
 		t.Fatal("ResolveAnnotationProposal accepted after shutdown began")
 	} else {
 		wantCode(t, err, ErrProjectNotOpen)
@@ -618,13 +625,13 @@ func TestSaveNodeDocument_OverwritesCorruptFile(t *testing.T) {
 	if err := os.WriteFile(f.nodeFile(f.nodeID), []byte("{not json"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := f.b.LoadNodeDocument(f.nodeID); err == nil {
+	if _, err := f.load(f.nodeID); err == nil {
 		t.Fatal("setup: a corrupt file loaded")
 	}
-	if err := f.b.SaveNodeDocument(docParagraph(f.nodeID, "recovered"), "win-main"); err != nil {
+	if err := f.save(docParagraph(f.nodeID, "recovered"), "win-main"); err != nil {
 		t.Fatalf("SaveNodeDocument over a corrupt file: %v", err)
 	}
-	got, err := f.b.LoadNodeDocument(f.nodeID)
+	got, err := f.load(f.nodeID)
 	if err != nil {
 		t.Fatalf("LoadNodeDocument after the save: %v", err)
 	}
@@ -634,5 +641,106 @@ func TestSaveNodeDocument_OverwritesCorruptFile(t *testing.T) {
 	envs := f.rec.got()
 	if len(envs) != 1 || envs[0].Payload.(wsvc.DocumentUpdatedPayload).Revision != f.ws.Docs().Revision(f.nodeID) {
 		t.Fatalf("events %+v, want one with the current revision", envs)
+	}
+}
+
+// save overwrites a node document without a revision check.
+func (f *docFixture) save(doc ast.NodeDocument, origin string) error {
+	_, err := f.b.SaveNodeDocument(doc, OverwriteRevision, origin)
+	return err
+}
+
+// load returns a node document without its revision.
+func (f *docFixture) load(nodeID string) (*ast.NodeDocument, error) {
+	l, err := f.b.LoadNodeDocument(nodeID)
+	if err != nil {
+		return nil, err
+	}
+	return &l.Document, nil
+}
+
+// LW-195: two windows edit the same node. The second to save from a stale revision is refused
+// and may then overwrite on purpose.
+func TestSaveNodeDocument_RevisionConflict(t *testing.T) {
+	t.Parallel()
+	f := newDocFixture(t, true)
+	a, err := f.b.LoadNodeDocument(f.nodeID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := f.b.LoadNodeDocument(f.nodeID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a.Revision != b.Revision {
+		t.Fatalf("revisions %d and %d of one document", a.Revision, b.Revision)
+	}
+	base := int64(a.Revision)
+
+	r1, err := f.b.SaveNodeDocument(docParagraph(f.nodeID, "window a"), base, "a")
+	if err != nil || r1 != a.Revision+1 {
+		t.Fatalf("first save = %d, %v; want revision %d", r1, err, a.Revision+1)
+	}
+	// Window a goes on from the revision its save returned.
+	r2, err := f.b.SaveNodeDocument(docParagraph(f.nodeID, "window a again"), int64(r1), "a")
+	if err != nil || r2 != r1+1 {
+		t.Fatalf("second save = %d, %v; want revision %d", r2, err, r1+1)
+	}
+
+	before, events := f.readFile(t, f.nodeID), len(f.rec.got())
+	_, err = f.b.SaveNodeDocument(docParagraph(f.nodeID, "window b"), base, "b")
+	be := wantCode(t, err, ErrRevisionConflict)
+	if got, _ := json.Marshal(be.Details); string(got) != fmt.Sprintf(`{"currentRevision":%d}`, r2) {
+		t.Errorf("details = %s, want currentRevision %d", got, r2)
+	}
+	if after := f.readFile(t, f.nodeID); !bytes.Equal(before, after) {
+		t.Errorf("a refused save changed the file: %s", after)
+	}
+	if n := len(f.rec.got()); n != events {
+		t.Errorf("a refused save published %d events", n-events)
+	}
+
+	r3, err := f.b.SaveNodeDocument(docParagraph(f.nodeID, "window b wins"), OverwriteRevision, "b")
+	if err != nil || r3 != r2+1 {
+		t.Fatalf("overwrite = %d, %v; want revision %d", r3, err, r2+1)
+	}
+	got, err := f.b.LoadNodeDocument(f.nodeID)
+	if err != nil || got.Revision != r3 || got.Document.Doc.Content[0].Content[0].Text != "window b wins" {
+		t.Fatalf("stored = %+v, %v; want window b's text at revision %d", got, err, r3)
+	}
+
+	_, err = f.b.SaveNodeDocument(docParagraph(f.nodeID, "x"), -2, "b")
+	wantCode(t, err, ErrValidationFailed)
+	// An unknown node stays a validation failure, whatever the base revision.
+	_, err = f.b.SaveNodeDocument(docParagraph(ids.New(), "x"), 7, "b")
+	wantCode(t, err, ErrValidationFailed)
+}
+
+// LW-195: of many saves from one base revision exactly one wins (run with -race).
+func TestSaveNodeDocument_OneConcurrentSaveWins(t *testing.T) {
+	t.Parallel()
+	f := newDocFixture(t, true)
+	base := int64(f.ws.Docs().Revision(f.nodeID))
+	const n = 20
+	errs := make(chan error, n)
+	var wg sync.WaitGroup
+	for i := range n {
+		wg.Go(func() {
+			_, err := f.b.SaveNodeDocument(docParagraph(f.nodeID, fmt.Sprint(i)), base, "w")
+			errs <- err
+		})
+	}
+	wg.Wait()
+	close(errs)
+	won := 0
+	for err := range errs {
+		if err == nil {
+			won++
+			continue
+		}
+		wantCode(t, err, ErrRevisionConflict)
+	}
+	if won != 1 || len(f.rec.got()) != 1 {
+		t.Errorf("%d saves won with %d events, want 1 and 1", won, len(f.rec.got()))
 	}
 }

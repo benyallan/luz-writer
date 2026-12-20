@@ -345,9 +345,12 @@ func TestApp_OnShutdownWaitsForSaveInProgress(t *testing.T) {
 	<-locked
 
 	saved := make(chan error, 1)
-	next := *doc
+	next := doc.Document
 	next.Doc = ast.Node{Type: "doc", Content: []ast.Node{{Type: "paragraph", Content: []ast.Node{{Type: "text", Text: "kept at shutdown"}}}}}
-	go func() { saved <- a.Document.SaveNodeDocument(next, "w") }()
+	go func() {
+		_, err := a.Document.SaveNodeDocument(next, bridge.OverwriteRevision, "w")
+		saved <- err
+	}()
 	time.Sleep(20 * time.Millisecond) // the save is now waiting for the node lock
 
 	shut := make(chan struct{})
