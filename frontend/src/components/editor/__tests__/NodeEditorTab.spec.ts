@@ -19,10 +19,12 @@ class FakeTransport implements Transport {
   text = 'Hello world'
   private subs = new Map<string, Set<(p: unknown) => void>>()
   private seq = 0
+  private loads = 0
   call<T>(method: string, args: unknown[]): Promise<T> {
     this.calls.push([method, args])
     if (method === 'DocumentBridge.LoadNodeDocument') {
-      return Promise.resolve({ schemaVersion: '1.0.0', nodeId: args[0], doc: para(this.text), annotations: [], pluginData: {} } as T)
+      const document = { schemaVersion: '1.0.0', nodeId: args[0], doc: para(this.text), annotations: [], pluginData: {} }
+      return Promise.resolve({ document, revision: this.loads += 1 } as T)
     }
     if (method === 'ProjectBridge.GetActiveProject') return Promise.reject({ code: 'ERR_PROJECT_NOT_OPEN', message: 'x' })
     return Promise.resolve(undefined as T)
@@ -94,7 +96,7 @@ describe('NodeEditorTab', () => {
     vi.advanceTimersByTime(SAVE_DELAY_MS)
     await flushPromises()
     expect(t.saves()).toHaveLength(1)
-    expect(t.saves()[0]![1]).toBe('main')
+    expect(t.saves()[0]!.slice(1)).toEqual([1, 'main'])
   })
 
   it('two panes on one node share the entry and mirror each other\'s edits', async () => {

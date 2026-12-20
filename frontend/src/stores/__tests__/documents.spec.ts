@@ -9,8 +9,9 @@ function para(text: string): DocJSON {
   return { type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text }] }] }
 }
 
-function nodeDoc(nodeId: string, text: string) {
-  return { schemaVersion: '1.0.0', nodeId, doc: para(text), annotations: [], pluginData: {} }
+/** A LoadNodeDocument result. */
+function nodeDoc(nodeId: string, text: string, revision: number) {
+  return { document: { schemaVersion: '1.0.0', nodeId, doc: para(text), annotations: [], pluginData: {} }, revision }
 }
 
 type Handler = (args: unknown[]) => unknown
@@ -62,7 +63,8 @@ async function ready(store: ReturnType<typeof useDocumentsStore>, nodeId = 'n1')
 
 beforeEach(() => {
   t = new FakeTransport()
-  t.handlers['DocumentBridge.LoadNodeDocument'] = ([id]) => nodeDoc(String(id), `remote ${t.loads()}`)
+  t.handlers['DocumentBridge.LoadNodeDocument'] = ([id]) => nodeDoc(String(id), `remote ${t.loads()}`, t.loads())
+  t.handlers['DocumentBridge.SaveNodeDocument'] = ([, base]) => (base === -1 ? 100 : Number(base) + 1)
   setTransport(t)
   setActivePinia(createPinia())
 })
@@ -97,7 +99,7 @@ describe('useDocumentsStore: load and share', () => {
 })
 
 describe('useDocumentsStore: debounced save', () => {
-  it('saves once per 400 ms burst with (doc, windowId)', async () => {
+  it('saves once per 400 ms burst with (doc, baseRevision, windowId)', async () => {
     const s = useDocumentsStore()
     const e = await ready(s)
     vi.useFakeTimers()
@@ -111,7 +113,8 @@ describe('useDocumentsStore: debounced save', () => {
     vi.advanceTimersByTime(SAVE_DELAY_MS)
     await settle()
     expect(t.saves()).toHaveLength(1)
-    const [doc, origin] = t.saves()[0]!
+    const [doc, base, origin] = t.saves()[0]!
+    expect(base).toBe(1)
     expect(origin).toBe('main')
     expect((doc as { doc: DocJSON; nodeId: string }).doc).toEqual(para('abc'))
     expect((doc as { nodeId: string }).nodeId).toBe('n1')
@@ -121,6 +124,8 @@ describe('useDocumentsStore: debounced save', () => {
     vi.advanceTimersByTime(SAVE_DELAY_MS)
     await settle()
     expect(t.saves()).toHaveLength(2)
+    // The second save starts from the revision the first one returned.
+    expect(t.saves()[1]![1]).toBe(2)
   })
 
   it('saves pending edits when the last pane releases (tab close) and drops the entry', async () => {
@@ -225,13 +230,78 @@ describe('useDocumentsStore: document:updated', () => {
     expect((t.saves()[0]![0] as { doc: DocJSON }).doc).toEqual(para('mine 2'))
 
     s.update('n1', para('mine 3'), 'p')
-    t.emit('document:updated', { nodeId: 'n1', originWindowId: 'w2', revision: 3 }, 'w2')
+    t.emit('document:updated', { nodeId: 'n1', originWindowId: 'w2', revision: 101 }, 'w2')
     expect(e.conflict).toBe(true)
     vi.useRealTimers()
     await s.loadTheirs('n1')
     expect(e.conflict).toBe(false)
     expect(e.dirty).toBe(false)
     expect(docOf(e.document!)).toEqual(para('remote 2'))
+  })
+})
+
+describe('useDocumentsStore: revision conflicts (LW-195)', () => {
+  const conflict = (currentRevision: number) => () => {
+    throw { code: 'ERR_REVISION_CONFLICT', message: 'changed', details: { currentRevision } }
+  }
+
+  it('a refused save raises the conflict, and Keep mine overwrites', async () => {
+    const s = useDocumentsStore()
+    const e = await ready(s)
+    const save = t.handlers['DocumentBridge.SaveNodeDocument']!
+    t.handlers['DocumentBridge.SaveNodeDocument'] = conflict(5)
+    s.update('n1', para('mine'), 'p')
+    await s.flush('n1')
+    expect(e.conflict).toBe(true)
+    expect(e.dirty).toBe(true)
+    // The notice asks; it is not shown as an error too.
+    expect(e.error).toBeNull()
+    expect(useWorkspaceStore().lastError).toBeNull()
+
+    t.handlers['DocumentBridge.SaveNodeDocument'] = save
+    const keeping = s.keepMine('n1')
+    // The event of the write that caused the conflict arrives late: nothing new to ask.
+    t.emit('document:updated', { nodeId: 'n1', originWindowId: 'w2', revision: 5 }, 'w2')
+    await keeping
+    expect(t.saves().map((a) => a[1])).toEqual([1, -1])
+    expect(e.conflict).toBe(false)
+    expect(e.dirty).toBe(false)
+
+    // Later saves are checked again, from the revision the overwrite returned.
+    s.update('n1', para('mine 2'), 'p')
+    await s.flush('n1')
+    expect(t.saves()[2]![1]).toBe(100)
+  })
+
+  it('Load theirs takes the other version and its revision', async () => {
+    const s = useDocumentsStore()
+    const e = await ready(s)
+    const save = t.handlers['DocumentBridge.SaveNodeDocument']!
+    t.handlers['DocumentBridge.SaveNodeDocument'] = conflict(2)
+    s.update('n1', para('mine'), 'p')
+    await s.flush('n1')
+    await s.loadTheirs('n1')
+    expect(e.conflict).toBe(false)
+    expect(docOf(e.document!)).toEqual(para('remote 2'))
+    t.emit('document:updated', { nodeId: 'n1', originWindowId: 'w2', revision: 2 }, 'w2')
+    await settle()
+    expect(t.loads()).toBe(2)
+
+    t.handlers['DocumentBridge.SaveNodeDocument'] = save
+    s.update('n1', para('on top'), 'p')
+    await s.flush('n1')
+    expect(t.saves()[1]![1]).toBe(2)
+  })
+
+  it('a save refused while the last pane closes keeps the edits and tells the author', async () => {
+    const s = useDocumentsStore()
+    const e = await ready(s)
+    t.handlers['DocumentBridge.SaveNodeDocument'] = conflict(2)
+    s.update('n1', para('mine'), 'p')
+    await s.release('n1')
+    expect(s.get('n1')).toBe(e)
+    expect(e.conflict).toBe(true)
+    expect(useWorkspaceStore().lastError?.code).toBe('ERR_REVISION_CONFLICT')
   })
 })
 
@@ -267,7 +337,7 @@ describe('useDocumentsStore: conflict edges (LW-203)', () => {
     await settle()
     expect(t.loads()).toBe(2)
     s.update('n1', para('typed during reload'), 'p')
-    resolveLoad(nodeDoc('n1', 'remote 2'))
+    resolveLoad(nodeDoc('n1', 'remote 2', 2))
     await settle()
     expect(e.conflict).toBe(true)
     expect(e.dirty).toBe(true)
@@ -285,7 +355,7 @@ describe('useDocumentsStore: conflict edges (LW-203)', () => {
     const released = s.release('n1')
     await settle()
     expect(t.saves()).toEqual([])
-    resolveLoad(nodeDoc('n1', 'remote 2'))
+    resolveLoad(nodeDoc('n1', 'remote 2', 2))
     await released
     await settle()
     expect(t.saves()).toEqual([])
@@ -304,7 +374,7 @@ describe('useDocumentsStore: conflict edges (LW-203)', () => {
     const released = s.release('n1')
     await settle()
     expect(s.get('n1')).toBeDefined()
-    resolveLoad(nodeDoc('n1', 'remote 2'))
+    resolveLoad(nodeDoc('n1', 'remote 2', 2))
     await released
     expect(s.get('n1')).toBeUndefined()
     expect(t.saves()).toEqual([])
@@ -346,7 +416,7 @@ describe('useDocumentsStore: reloads and project switch (LW-213)', () => {
     vi.advanceTimersByTime(SAVE_DELAY_MS * 3)
     await settle()
     expect(t.saves()).toEqual([])
-    resolveLoad(nodeDoc('n1', 'remote 2'))
+    resolveLoad(nodeDoc('n1', 'remote 2', 2))
     await settle()
     expect(e.conflict).toBe(true)
     expect(t.saves()).toEqual([])
@@ -416,7 +486,7 @@ describe('useDocumentsStore: reloads and project switch (LW-213)', () => {
     const flushed = s.flushAll()
     await settle()
     expect(t.saves()).toEqual([])
-    resolveLoad(nodeDoc('n1', 'remote 2'))
+    resolveLoad(nodeDoc('n1', 'remote 2', 2))
     await flushed
     expect(t.saves()).toEqual([])
     expect(e.conflict).toBe(true)
