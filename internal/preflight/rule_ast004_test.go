@@ -595,3 +595,27 @@ func TestAssetRule_AbsoluteSymlinkInsideProject(t *testing.T) {
 		}
 	}
 }
+
+// A file that cannot be checked is reported by its project-relative path only: the absolute
+// project path must not reach the UI (I-01, LW-257).
+func TestAssetRule_UncheckableFileHidesTheProjectPath(t *testing.T) {
+	root := astProject(t, "assets/")
+	astSymlink(t, root, "assets/loop.png", "loop.png")
+	long := "assets/" + strings.Repeat("a", 300) + ".png"
+	got := AssetRule{}.Check(Input{
+		FilePath: astTex, ProjectRoot: root,
+		Source: "\\includegraphics{assets/loop.png}\n\\input{" + long + "}",
+		Docs:   []ast.Document{astDoc("assets/loop.png", long)},
+	})
+	if len(got) != 4 {
+		t.Fatalf("got %d diagnostics, want 4: %+v", len(got), got)
+	}
+	for _, d := range got {
+		if !strings.Contains(d.Message, "cannot be checked: ") {
+			t.Errorf("message %q does not say the file cannot be checked", d.Message)
+		}
+		if strings.Contains(d.Message+d.Suggestion+d.FilePath, root) {
+			t.Errorf("the message holds the project path: %q", d.Message)
+		}
+	}
+}

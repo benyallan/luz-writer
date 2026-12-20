@@ -85,6 +85,9 @@ export const usePreambleStore = defineStore('preamble', () => {
   const refreshing = ref(false)
   const error = ref<BridgeError | null>(null)
   let pending: Promise<void> | null = null
+  let refresh: Promise<boolean> | null = null
+  /** The error came from refreshEngines, so that is what retry() repeats. */
+  let refreshFailed = false
 
   const groups = computed(() => groupOptions(catalog.value))
   const optionById = computed(() => new Map(catalog.value.map((o) => [o.id, o])))
@@ -97,13 +100,17 @@ export const usePreambleStore = defineStore('preamble', () => {
     loading.value = true
     pending = (async () => {
       try {
+        // A refresh still running finds newer engines than the list this would read now.
+        await refresh
         const [e, c] = await Promise.all([TypographyBridge.ListEngines(), TypographyBridge.GetPreambleCatalog()])
         engines.value = e ?? []
         catalog.value = c ?? []
         loaded.value = true
         error.value = null
+        refreshFailed = false
       } catch (err) {
         error.value = toBridgeError(err)
+        refreshFailed = false
       } finally {
         loading.value = false
         pending = null
@@ -113,24 +120,44 @@ export const usePreambleStore = defineStore('preamble', () => {
   }
 
   /** Looks for the TeX engines again, e.g. after installing TeX (D-46). True when it worked. */
-  async function refreshEngines(): Promise<boolean> {
-    if (refreshing.value) return false
+  function refreshEngines(): Promise<boolean> {
+    if (refresh) return Promise.resolve(false)
     refreshing.value = true
-    try {
-      // A load still running would put the old list back.
-      await pending
-      engines.value = (await TypographyBridge.RefreshEngines()) ?? []
-      error.value = null
-      return true
-    } catch (err) {
-      error.value = toBridgeError(err)
-      return false
-    } finally {
-      refreshing.value = false
-    }
+    refresh = (async () => {
+      try {
+        // A load still running would put the old list back.
+        await pending
+        // When that load failed the catalog is missing too: get it now, or clearing the error
+        // would leave a form with no options.
+        const [e, c] = await Promise.all([
+          TypographyBridge.RefreshEngines(),
+          loaded.value ? null : TypographyBridge.GetPreambleCatalog(),
+        ])
+        engines.value = e ?? []
+        if (!loaded.value) catalog.value = c ?? []
+        loaded.value = true
+        error.value = null
+        refreshFailed = false
+        return true
+      } catch (err) {
+        error.value = toBridgeError(err)
+        refreshFailed = true
+        return false
+      } finally {
+        refreshing.value = false
+        refresh = null
+      }
+    })()
+    return refresh
   }
 
-  return { engines, catalog, groups, optionById, defaultEngineId, loaded, loading, refreshing, error, load, refreshEngines }
+  /** Repeats what failed: detecting the engines, or loading everything. */
+  async function retry(): Promise<void> {
+    if (refreshFailed) await refreshEngines()
+    else await load(true)
+  }
+
+  return { engines, catalog, groups, optionById, defaultEngineId, loaded, loading, refreshing, error, load, refreshEngines, retry }
 })
 
 /** Why an engine cannot be picked, or null when it can. */

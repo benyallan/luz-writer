@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { nextTick } from 'vue'
+import { EditorView } from '@tiptap/pm/view'
 import { setTransport, type Transport } from '../../../bridge'
 import { SAVE_DELAY_MS, useDocumentsStore, type DocJSON } from '../../../stores/documents'
 import { requestAnchor } from '../../../editor/revealAnchor'
@@ -109,7 +110,7 @@ describe('NodeEditorTab', () => {
       content: [
         {
           type: 'paragraph',
-          attrs: { role: 'section', futureCoreKey: future, luzUnknownAttrs: 1 },
+          attrs: { role: 'section', futureCoreKey: future, luzUnknownAttrs: 1, hasOwnProperty: 'kept' },
           content: [{ type: 'text', text: 'Hello', marks: [{ type: 'bold', attrs: { weight: 600 } }] }, { type: 'hardBreak', attrs: { page: true } }],
         },
       ],
@@ -130,6 +131,7 @@ describe('NodeEditorTab', () => {
     expect(saved.attrs).toEqual({ futureDoc: 'kept' })
     const p = saved.content![0]!
     expect(p.attrs).toMatchObject({ role: 'section', futureCoreKey: future, luzUnknownAttrs: 1 })
+    expect(Object.entries(p.attrs!)).toContainEqual(['hasOwnProperty', 'kept'])
     expect(p.content!.map((n) => n.text).join('')).toContain('!')
     expect(p.content![0]!.marks).toEqual([{ type: 'bold', attrs: { weight: 600 } }])
     expect(p.content!.at(-1)).toEqual({ type: 'hardBreak', attrs: { page: true } })
@@ -208,6 +210,29 @@ describe('NodeEditorTab', () => {
       expect(t.saves()).toEqual([])
     } finally {
       Element.prototype.scrollIntoView = had
+    }
+  })
+
+  it('opening at an anchor leaves the focus alone when the author moved on (LW-257)', async () => {
+    const [opener, elsewhere] = [document.createElement('button'), document.createElement('input')]
+    document.body.append(opener, elsewhere)
+    const focus = vi.spyOn(EditorView.prototype, 'focus')
+    try {
+      opener.focus()
+      requestAnchor('t1', 'a1')
+      mountTab('t1')
+      await flushPromises()
+      expect(focus).toHaveBeenCalledTimes(1)
+      requestAnchor('t2', 'a1')
+      mountTab('t2')
+      elsewhere.focus()
+      await flushPromises()
+      expect(focus).toHaveBeenCalledTimes(1)
+      expect(document.activeElement).toBe(elsewhere)
+    } finally {
+      focus.mockRestore()
+      opener.remove()
+      elsewhere.remove()
     }
   })
 

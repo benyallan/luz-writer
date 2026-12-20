@@ -32,8 +32,11 @@ export function findAnchor(doc: PMNode, anchorId: string): number | null {
   return found
 }
 
-/** Puts the cursor at `anchorId` and scrolls it into view; false when the text has no such anchor. */
-export function revealAnchor(editor: Editor, anchorId: string): boolean {
+/**
+ * Puts the cursor at `anchorId` and scrolls it into view; false when the text has no such anchor.
+ * With `focus` false the keyboard focus stays where it is.
+ */
+export function revealAnchor(editor: Editor, anchorId: string, focus = true): boolean {
   const { state, view } = editor
   const pos = findAnchor(state.doc, anchorId)
   if (pos === null) return false
@@ -42,7 +45,7 @@ export function revealAnchor(editor: Editor, anchorId: string): boolean {
     ? NodeSelection.create(state.doc, pos)
     : TextSelection.near(state.doc.resolve(pos))
   view.dispatch(state.tr.setSelection(selection))
-  view.focus()
+  if (focus) view.focus()
   const dom = view.nodeDOM(pos)
   const element = dom instanceof HTMLElement ? dom : dom?.parentElement
   element?.scrollIntoView?.({ block: 'center' })

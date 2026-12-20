@@ -12,15 +12,18 @@ import (
 	"time"
 )
 
-// showItemsTimeout bounds the D-Bus call; a file manager that has to start takes a moment.
-const showItemsTimeout = 5 * time.Second
+// showItemsTimeout bounds the D-Bus call; a file manager that has to start takes a moment. A
+// variable only for the tests.
+var showItemsTimeout = 5 * time.Second
 
 // reveal asks the desktop's file manager over D-Bus (org.freedesktop.FileManager1) to select
-// path. When none answers it opens the parent directory with xdg-open, with nothing selected.
+// path. When there is none it opens the parent directory with xdg-open, with nothing selected.
+// When one was asked but has not answered in time, it is left to open its window: xdg-open
+// would open a second one.
 func reveal(path string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), showItemsTimeout)
 	defer cancel()
-	if exec.CommandContext(ctx, "dbus-send", showItemsArgs(path)...).Run() == nil {
+	if exec.CommandContext(ctx, "dbus-send", showItemsArgs(path)...).Run() == nil || ctx.Err() != nil {
 		return nil
 	}
 	cmd := exec.Command("xdg-open", filepath.Dir(path))

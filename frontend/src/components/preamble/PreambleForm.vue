@@ -182,7 +182,7 @@ const asString = (v: unknown) => (v === null || v === undefined ? '' : String(v)
       <code>{{ store.error.code }}</code> {{ store.error.message }}
       <button
         type="button"
-        @click="store.load(true)"
+        @click="store.retry()"
       >
         Retry
       </button>
