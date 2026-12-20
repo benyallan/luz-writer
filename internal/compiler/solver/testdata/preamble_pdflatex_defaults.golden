@@ -22,4 +22,5 @@
 \providecommand{\phantomsection}{}%
 \providecommand{\texorpdfstring}[2]{#1}%
 }
+\newcommand{\luzmaketitle}{\maketitle}
 \setcounter{tocdepth}{2}

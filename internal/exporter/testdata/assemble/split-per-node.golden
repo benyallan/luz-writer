@@ -30,10 +30,16 @@
 }
 \usepackage{endnotes}
 \usepackage{marginnote}
+\newcommand{\luzmaketitle}{\maketitle}
 \setcounter{tocdepth}{2}
 === main-one.tex (nodeSlug "one")
 \input{preamble.generated.tex}
 \begin{document}
+\title{The Harbour \& the Sea}
+\author{Ana Lima \and Rui\_Costa}
+\date{}
+\ifdefined\luzmaketitle\luzmaketitle\fi
+
 \chapter*{Chapter one}
 
 Body\endnote{An endnote.} and \uline{underlined} text.
@@ -54,6 +60,11 @@ Body\endnote{An endnote.} and \uline{underlined} text.
 === main-pictures.tex (nodeSlug "pictures")
 \input{preamble.generated.tex}
 \begin{document}
+\title{The Harbour \& the Sea}
+\author{Ana Lima \and Rui\_Costa}
+\date{}
+\ifdefined\luzmaketitle\luzmaketitle\fi
+
 \chapter*{Pictures}
 
 \begin{figure}[htbp]
@@ -67,6 +78,11 @@ Specials \textbackslash{} \{ \} \$ \& \# \textasciicircum{} \_ \% \textasciitild
 === main-three.tex (nodeSlug "three")
 \input{preamble.generated.tex}
 \begin{document}
+\title{The Harbour \& the Sea}
+\author{Ana Lima \and Rui\_Costa}
+\date{}
+\ifdefined\luzmaketitle\luzmaketitle\fi
+
 \chapter*{Three}
 
 Last root.

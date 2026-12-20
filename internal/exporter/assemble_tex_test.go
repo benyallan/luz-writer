@@ -220,7 +220,7 @@ func TestAssembleTex_Golden(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
 			ld := newFakeLoader()
-			a, err := AssembleTex(context.Background(), testProfile(), nil, c.units(), ld, coreSolver(t))
+			a, err := AssembleTex(context.Background(), testProfile(), nil, c.units(), ld, coreSolver(t), testBook)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -267,7 +267,7 @@ func TestAssembleTex_Golden(t *testing.T) {
 // The child node (depth 1) has its chapter emitted one level down.
 func TestAssembleTex_NestedNodeHeadingsShift(t *testing.T) {
 	t.Parallel()
-	a, err := AssembleTex(context.Background(), testProfile(), nil, mergedUnits(), newFakeLoader(), coreSolver(t))
+	a, err := AssembleTex(context.Background(), testProfile(), nil, mergedUnits(), newFakeLoader(), coreSolver(t), testBook)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -278,7 +278,7 @@ func TestAssembleTex_NestedNodeHeadingsShift(t *testing.T) {
 	// Split: the child keeps the offset relative to its unit root.
 	b, err := AssembleTex(context.Background(), testProfile(), nil, []wsvc.ResolvedUnit{{
 		RootNodeID: idChild, RootSlug: "child", Nodes: []workspace.NodeItem{item(idChild, "child")}, Depths: []int{3},
-	}}, newFakeLoader(), coreSolver(t))
+	}}, newFakeLoader(), coreSolver(t), testBook)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -292,7 +292,7 @@ func TestAssembleTex_NoAnnotationFeatures(t *testing.T) {
 	t.Parallel()
 	p := testProfile()
 	p.AnnotationLayers = nil
-	a, err := AssembleTex(context.Background(), p, nil, mergedUnits(), newFakeLoader(), coreSolver(t))
+	a, err := AssembleTex(context.Background(), p, nil, mergedUnits(), newFakeLoader(), coreSolver(t), testBook)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -306,12 +306,12 @@ func TestAssembleTex_NoAnnotationFeatures(t *testing.T) {
 
 func TestAssembleTex_Deterministic(t *testing.T) {
 	t.Parallel()
-	first, err := AssembleTex(context.Background(), testProfile(), nil, splitUnits(), newFakeLoader(), coreSolver(t))
+	first, err := AssembleTex(context.Background(), testProfile(), nil, splitUnits(), newFakeLoader(), coreSolver(t), testBook)
 	if err != nil {
 		t.Fatal(err)
 	}
 	for range 5 {
-		again, err := AssembleTex(context.Background(), testProfile(), nil, splitUnits(), newFakeLoader(), coreSolver(t))
+		again, err := AssembleTex(context.Background(), testProfile(), nil, splitUnits(), newFakeLoader(), coreSolver(t), testBook)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -326,11 +326,11 @@ func TestAssembleTex_PluginPresetUsesSolver(t *testing.T) {
 	p := testProfile()
 	p.PreambleSource = workspace.PreambleSourcePluginPreset
 	p.SourcePresetID = "com.example.preset"
-	got, err := AssembleTex(context.Background(), p, nil, mergedUnits(), newFakeLoader(), coreSolver(t))
+	got, err := AssembleTex(context.Background(), p, nil, mergedUnits(), newFakeLoader(), coreSolver(t), testBook)
 	if err != nil {
 		t.Fatal(err)
 	}
-	want, err := AssembleTex(context.Background(), testProfile(), nil, mergedUnits(), newFakeLoader(), coreSolver(t))
+	want, err := AssembleTex(context.Background(), testProfile(), nil, mergedUnits(), newFakeLoader(), coreSolver(t), testBook)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -350,7 +350,7 @@ func TestAssembleTex_CustomFile(t *testing.T) {
 	p.PreambleSource = workspace.PreambleSourceCustomFile
 	p.CustomPreamblePath = "preambles/my-book.tex"
 	p.AnnotationLayers = nil
-	a, err := AssembleTex(context.Background(), p, root, mergedUnits(), newFakeLoader(), coreSolver(t))
+	a, err := AssembleTex(context.Background(), p, root, mergedUnits(), newFakeLoader(), coreSolver(t), testBook)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -392,7 +392,7 @@ func TestAssembleTex_CustomFileDocumentClass(t *testing.T) {
 			p.CustomPreamblePath = "preambles/my-book.tex"
 			p.PreambleValues = c.values
 			for name, units := range map[string][]wsvc.ResolvedUnit{"merged": mergedUnits(), "split": splitUnits()} {
-				a, err := AssembleTex(context.Background(), p, root, units, newFakeLoader(), coreSolver(t))
+				a, err := AssembleTex(context.Background(), p, root, units, newFakeLoader(), coreSolver(t), testBook)
 				if err != nil {
 					t.Fatalf("%s: %v", name, err)
 				}
@@ -444,7 +444,7 @@ func TestAssembleTex_CustomFileClassBandExtras(t *testing.T) {
 	// A class/global option renders with the class, in solver order; other bands do not.
 	s := classSolver(t, classOpt("com.example.global", 140, `\PassOptionsToPackage{hyphens}{url}`),
 		classOpt("com.example.pkg", 500, `\usepackage{pkg}`))
-	a, err := AssembleTex(context.Background(), p, root, mergedUnits(), newFakeLoader(), s)
+	a, err := AssembleTex(context.Background(), p, root, mergedUnits(), newFakeLoader(), s, testBook)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -455,7 +455,7 @@ func TestAssembleTex_CustomFileClassBandExtras(t *testing.T) {
 
 	// Switched-off class: the default class goes first, before the other class lines.
 	p.PreambleValues = map[string]any{solver.CoreDocumentClassID: nil}
-	if a, err = AssembleTex(context.Background(), p, root, mergedUnits(), newFakeLoader(), s); err != nil {
+	if a, err = AssembleTex(context.Background(), p, root, mergedUnits(), newFakeLoader(), s, testBook); err != nil {
 		t.Fatal(err)
 	}
 	want = "\\documentclass{book}\n\\PassOptionsToPackage{hyphens}{url}\n\\input{my-book.tex}\n"
@@ -466,7 +466,7 @@ func TestAssembleTex_CustomFileClassBandExtras(t *testing.T) {
 	// Two \documentclass lines in the category.
 	p.PreambleValues = nil
 	two := classSolver(t, classOpt("com.example.cls", 120, `\documentclass{scrbook}`))
-	if _, err := AssembleTex(context.Background(), p, root, mergedUnits(), newFakeLoader(), two); !errors.Is(err, ErrInvalidAssembly) {
+	if _, err := AssembleTex(context.Background(), p, root, mergedUnits(), newFakeLoader(), two, testBook); !errors.Is(err, ErrInvalidAssembly) {
 		t.Errorf("two classes: err = %v, want ErrInvalidAssembly", err)
 	}
 
@@ -474,17 +474,17 @@ func TestAssembleTex_CustomFileClassBandExtras(t *testing.T) {
 	c1 := classOpt("com.example.c1", 130, "% c1")
 	c1.ConflictsWith = []string{"com.example.c2"}
 	conflict := classSolver(t, c1, classOpt("com.example.c2", 131, "% c2"))
-	if _, err := AssembleTex(context.Background(), p, root, mergedUnits(), newFakeLoader(), conflict); !errors.Is(err, solver.ErrPreambleConflict) {
+	if _, err := AssembleTex(context.Background(), p, root, mergedUnits(), newFakeLoader(), conflict, testBook); !errors.Is(err, solver.ErrPreambleConflict) {
 		t.Errorf("conflict: err = %v, want ErrPreambleConflict", err)
 	}
 
 	// Unknown engine and nil solver.
 	bad := p
 	bad.EngineID = "nope"
-	if _, err := AssembleTex(context.Background(), bad, root, mergedUnits(), newFakeLoader(), coreSolver(t)); err == nil {
+	if _, err := AssembleTex(context.Background(), bad, root, mergedUnits(), newFakeLoader(), coreSolver(t), testBook); err == nil {
 		t.Error("unknown engine: no error")
 	}
-	if _, err := AssembleTex(context.Background(), p, root, mergedUnits(), newFakeLoader(), nil); err == nil {
+	if _, err := AssembleTex(context.Background(), p, root, mergedUnits(), newFakeLoader(), nil, testBook); err == nil {
 		t.Error("nil solver: no error")
 	}
 }
@@ -527,7 +527,7 @@ func TestAssembleTex_CustomFileEscapes(t *testing.T) {
 			p := testProfile()
 			p.PreambleSource = workspace.PreambleSourceCustomFile
 			p.CustomPreamblePath = c.rel
-			a, err := AssembleTex(context.Background(), p, root, mergedUnits(), newFakeLoader(), nil)
+			a, err := AssembleTex(context.Background(), p, root, mergedUnits(), newFakeLoader(), nil, testBook)
 			if err == nil {
 				t.Fatalf("no error, preamble %q", a.Preamble)
 			}
@@ -547,7 +547,7 @@ func TestAssembleTex_CustomFileNameCollidesWithUnit(t *testing.T) {
 	p := testProfile()
 	p.PreambleSource = workspace.PreambleSourceCustomFile
 	p.CustomPreamblePath = "preambles/main.tex"
-	if _, err := AssembleTex(context.Background(), p, root, mergedUnits(), newFakeLoader(), coreSolver(t)); !errors.Is(err, ErrInvalidAssembly) {
+	if _, err := AssembleTex(context.Background(), p, root, mergedUnits(), newFakeLoader(), coreSolver(t), testBook); !errors.Is(err, ErrInvalidAssembly) {
 		t.Errorf("err = %v, want ErrInvalidAssembly", err)
 	}
 }
@@ -571,7 +571,7 @@ func TestAssembleTex_SolverConflictPropagated(t *testing.T) {
 	}
 	p := testProfile()
 	p.PreambleValues = map[string]any{"com.example.a": true, "com.example.b": true}
-	_, err := AssembleTex(context.Background(), p, nil, mergedUnits(), newFakeLoader(), solver.NewSolver(cat, nil))
+	_, err := AssembleTex(context.Background(), p, nil, mergedUnits(), newFakeLoader(), solver.NewSolver(cat, nil), testBook)
 	if !errors.Is(err, solver.ErrPreambleConflict) {
 		t.Errorf("err = %v, want ErrPreambleConflict", err)
 	}
@@ -613,7 +613,7 @@ func TestAssembleTex_Errors(t *testing.T) {
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
-			_, err := AssembleTex(c.ctx, c.p, nil, c.units, newFakeLoader(), c.s)
+			_, err := AssembleTex(c.ctx, c.p, nil, c.units, newFakeLoader(), c.s, testBook)
 			if err == nil {
 				t.Fatal("no error")
 			}
@@ -687,7 +687,7 @@ func TestAssembleTex_TeXSmoke(t *testing.T) {
 	}
 	for name, c := range cases {
 		t.Run(name, func(t *testing.T) {
-			a, err := AssembleTex(context.Background(), c.p, root, c.units(), newFakeLoader(), coreSolver(t))
+			a, err := AssembleTex(context.Background(), c.p, root, c.units(), newFakeLoader(), coreSolver(t), testBook)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -791,15 +791,79 @@ func TestHeadingLevels_PlaceRelativeToParent(t *testing.T) {
 // \theendnotes; an author preamble (custom_file, classTex set) keeps its own \enoteheading.
 func TestUnitContent_EndnotesHeading(t *testing.T) {
 	t.Parallel()
-	gen := string(unitContent("", "preamble.generated.tex", []string{"x\n"}, true))
+	gen := string(unitContent("", "preamble.generated.tex", "", []string{"x\n"}, true))
 	if !strings.HasSuffix(gen, endnotesAsChapter+"\\theendnotes\n\\end{document}\n") {
 		t.Errorf("generated preamble unit:\n%s", gen)
 	}
-	custom := string(unitContent("\\documentclass{book}\n", "mine.tex", []string{"x\n"}, true))
+	custom := string(unitContent("\\documentclass{book}\n", "mine.tex", "", []string{"x\n"}, true))
 	if strings.Contains(custom, `\enoteheading`) || !strings.HasSuffix(custom, "\\theendnotes\n\\end{document}\n") {
 		t.Errorf("custom preamble unit:\n%s", custom)
 	}
-	if none := string(unitContent("", "preamble.generated.tex", []string{"x\n"}, false)); strings.Contains(none, `\enoteheading`) {
+	if none := string(unitContent("", "preamble.generated.tex", "", []string{"x\n"}, false)); strings.Contains(none, `\enoteheading`) {
 		t.Errorf("unit without endnotes:\n%s", none)
+	}
+}
+
+// testBook is the title page data of the assembler tests.
+var testBook = BookInfo{Title: "The Harbour & the Sea", Authors: []string{"Ana Lima", "Rui_Costa"}}
+
+// D-42: the title of each output, shared by the PDF title page and the EPUB metadata.
+func TestUnitBookTitle(t *testing.T) {
+	t.Parallel()
+	titled := func(title string) workspace.NodeItem {
+		n := item(idOne, "one")
+		n.Title = title
+		return n
+	}
+	cases := []struct {
+		name, project string
+		unit          wsvc.ResolvedUnit
+		want          string
+	}{
+		{"merged", " Book ", wsvc.ResolvedUnit{Nodes: []workspace.NodeItem{titled("Ch")}}, "Book"},
+		{"split", "Book", wsvc.ResolvedUnit{RootNodeID: idOne, Nodes: []workspace.NodeItem{titled(" Ch ")}}, "Book: Ch"},
+		{"split untitled node", "Book", wsvc.ResolvedUnit{RootNodeID: idOne, Nodes: []workspace.NodeItem{titled("")}}, "Book"},
+		{"split untitled project", "", wsvc.ResolvedUnit{RootNodeID: idOne, Nodes: []workspace.NodeItem{titled("Ch")}}, "Ch"},
+		{"nothing", "  ", wsvc.ResolvedUnit{}, "Untitled"},
+	}
+	for _, c := range cases {
+		if got := unitBookTitle(c.project, c.unit); got != c.want {
+			t.Errorf("%s: unitBookTitle = %q, want %q", c.name, got, c.want)
+		}
+	}
+}
+
+func TestBookInfoOf_TrimsAndDropsEmptyAuthors(t *testing.T) {
+	t.Parallel()
+	m := workspace.ProjectManifest{Title: "T", Authors: []workspace.Author{{Name: " A "}, {Name: " "}, {Name: "B"}}}
+	got := BookInfoOf(m)
+	if got.Title != "T" || !slices.Equal(got.Authors, []string{"A", "B"}) {
+		t.Errorf("BookInfoOf = %+v", got)
+	}
+}
+
+func TestTitleBlock(t *testing.T) {
+	t.Parallel()
+	want := "\\title{50\\% off}\n\\author{A\\&B \\and C}\n\\date{}\n\\ifdefined\\luzmaketitle\\luzmaketitle\\fi\n"
+	if got := titleBlock("50% off", []string{"A&B", "C"}); got != want {
+		t.Errorf("titleBlock:\n%s\nwant:\n%s", got, want)
+	}
+	if got := titleBlock("T", nil); !strings.Contains(got, "\\author{}\n") {
+		t.Errorf("no authors:\n%s", got)
+	}
+}
+
+// D-42: a custom author preamble gets no title block; a generated one gets it right after
+// \begin{document}.
+func TestUnitContent_TitleOnlyUnderAGeneratedPreamble(t *testing.T) {
+	t.Parallel()
+	block := titleBlock("T", nil)
+	gen := string(unitContent("", "preamble.generated.tex", block, []string{"x\n"}, false))
+	if !strings.Contains(gen, "\\begin{document}\n"+block+"\nx\n") {
+		t.Errorf("generated:\n%s", gen)
+	}
+	custom := string(unitContent("\\documentclass{book}\n", "mine.tex", block, []string{"x\n"}, false))
+	if strings.Contains(custom, "\\title{") {
+		t.Errorf("custom:\n%s", custom)
 	}
 }

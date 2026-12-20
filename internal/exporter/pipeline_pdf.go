@@ -207,7 +207,7 @@ func (pp *pdfPipeline) Run(ctx context.Context, p workspace.ExportProfile, progr
 	report(StagePreflight, pctPreflight)
 	seen := &capture{}
 	assemble := func(ctx context.Context, p workspace.ExportProfile, units []wsvc.ResolvedUnit) (preflight.GeneratedFile, []preflight.GeneratedFile, error) {
-		asm, err := AssembleTex(ctx, p, projRoot, units, docs, d.Solver)
+		asm, err := AssembleTex(ctx, p, projRoot, units, docs, d.Solver, BookInfoOf(*m))
 		if err != nil {
 			return preflight.GeneratedFile{}, nil, err
 		}

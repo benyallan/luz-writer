@@ -39,6 +39,11 @@ func (pp *ProjectPreflight) Run(ctx context.Context, p workspace.ExportProfile) 
 	if docs == nil {
 		return preflight.Report{}, wsvc.ErrProjectNotOpen
 	}
+	m, err := pp.ws.Active()
+	if err != nil {
+		return preflight.Report{}, err
+	}
+	book := BookInfoOf(*m)
 	projRoot, err := os.OpenRoot(rootDir)
 	if err != nil {
 		return preflight.Report{}, fmt.Errorf("exporter: preflight: open project root: %w", err)
@@ -46,7 +51,7 @@ func (pp *ProjectPreflight) Run(ctx context.Context, p workspace.ExportProfile) 
 	defer projRoot.Close()
 
 	assemble := func(ctx context.Context, p workspace.ExportProfile, units []wsvc.ResolvedUnit) (preflight.GeneratedFile, []preflight.GeneratedFile, error) {
-		asm, err := AssembleTex(ctx, p, projRoot, units, docs, pp.solve)
+		asm, err := AssembleTex(ctx, p, projRoot, units, docs, pp.solve, book)
 		if err != nil {
 			return preflight.GeneratedFile{}, nil, err
 		}

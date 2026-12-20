@@ -1,6 +1,11 @@
 === main.tex
 \input{preamble.generated.tex}
 \begin{document}
+\title{The Harbour Town}
+\author{Ana Lima}
+\date{}
+\ifdefined\luzmaketitle\luzmaketitle\fi
+
 \chapter{The Harbour}\label{ch-one}
 
 Ships came in at dawn\footnote{A footnote about the harbour.}, as they always had.
@@ -66,5 +71,6 @@ The storm passed and the harbour was quiet again.
 \providecommand{\texorpdfstring}[2]{#1}%
 }
 \usepackage{endnotes}
+\newcommand{\luzmaketitle}{\maketitle}
 \setcounter{tocdepth}{2}
 \usepackage[hidelinks]{hyperref}
