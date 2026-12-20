@@ -116,10 +116,11 @@ func TestTopics_MatchSpec(t *testing.T) {
 		events.TopicExportProgress:         "export:progress",
 		events.TopicExportCompleted:        "export:completed",
 		events.TopicExportFailed:           "export:failed",
+		events.TopicExportBatchFinished:    "export:batch-finished",
 		events.TopicPluginProposalAdded:    "plugin:proposal-added",
 	}
-	if len(got) != 9 {
-		t.Fatalf("topic constants are not distinct: %d unique of 9", len(got))
+	if len(got) != 10 {
+		t.Fatalf("topic constants are not distinct: %d unique of 10", len(got))
 	}
 	for k, v := range got {
 		if k != v {

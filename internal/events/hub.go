@@ -15,6 +15,7 @@ const (
 	TopicExportProgress         = "export:progress"
 	TopicExportCompleted        = "export:completed"
 	TopicExportFailed           = "export:failed"
+	TopicExportBatchFinished    = "export:batch-finished"
 	TopicPluginProposalAdded    = "plugin:proposal-added"
 )
 

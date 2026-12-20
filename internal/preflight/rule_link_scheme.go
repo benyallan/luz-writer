@@ -63,7 +63,8 @@ func (LinkSchemeRule) Check(in Input) []PreFlightDiagnostic {
 					continue // the same link continued in the next text node
 				}
 				prev, havePrev = url, true
-				at := fmt.Sprintf("externalLink %q at %s in node %s", url, nodePath(append(append([]int(nil), p...), i)), doc.NodeID)
+				path := append(append([]int(nil), p...), i)
+				at := fmt.Sprintf("externalLink %q at %s in node %s", url, nodePath(path), doc.NodeID)
 				sev, msg, sugg := linkProblem(url)
 				if msg == "" {
 					continue
@@ -74,6 +75,7 @@ func (LinkSchemeRule) Check(in Input) []PreFlightDiagnostic {
 					FilePath:   file,
 					Message:    at + " " + msg,
 					Suggestion: sugg,
+					AnchorID:   nearestAnchor(doc.Doc, path),
 				})
 			}
 			return true

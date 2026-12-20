@@ -11,6 +11,7 @@ export type EventTopic =
   | 'export:progress'
   | 'export:completed'
   | 'export:failed'
+  | 'export:batch-finished'
   | 'plugin:proposal-added'
 
 /** What the hub sends for every topic: one argument, this envelope. */

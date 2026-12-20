@@ -135,6 +135,7 @@ func checkDocAssets(r *assetResolver, doc ast.Document) []PreFlightDiagnostic {
 				FilePath:   file,
 				Message:    fmt.Sprintf("%s references %q, %s", at, rel, msg),
 				Suggestion: sugg,
+				AnchorID:   nearestAnchor(doc.Doc, p),
 			})
 		}
 		st, err := r.resolve(rel)
@@ -151,7 +152,7 @@ func checkDocAssets(r *assetResolver, doc ast.Document) []PreFlightDiagnostic {
 		case st == resolveMissing:
 			report("which is not found", astMissingSuggestion)
 		case st == resolveError:
-			report(fmt.Sprintf("which cannot be checked: %v", err), astMissingSuggestion)
+			report(fmt.Sprintf("which cannot be checked: %s", fsReason(err)), astMissingSuggestion)
 		}
 		return true
 	})
@@ -206,7 +207,7 @@ func checkTexFiles(r *assetResolver, in Input) []PreFlightDiagnostic {
 			case resolveAbsLink:
 				report(fmt.Sprintf("%s file %q "+astAbsLinkMsg, ref.cmd, c, r.absLink), astAbsLinkSuggestion)
 			default:
-				report(fmt.Sprintf("%s file %q cannot be checked: %v", ref.cmd, c, err), astMissingSuggestion)
+				report(fmt.Sprintf("%s file %q cannot be checked: %s", ref.cmd, c, fsReason(err)), astMissingSuggestion)
 			}
 			decided = true
 			break
@@ -495,6 +496,9 @@ const (
 // errNoProjectRoot is reported when Input.ProjectRoot is empty.
 var errNoProjectRoot = errors.New("no project root to resolve it against")
 
+// errProjectRootClosed is the resolveError cause when the project root cannot be opened.
+var errProjectRootClosed = errors.New("project root cannot be opened")
+
 // assetResolver resolves project-relative paths for one Check call. The
 // *os.Root is opened on first use and closed by close.
 type assetResolver struct {
@@ -525,7 +529,7 @@ func (r *assetResolver) resolve(rel string) (resolveStatus, error) {
 		r.root, r.rootErr = os.OpenRoot(r.rootPath)
 	}
 	if r.rootErr != nil {
-		return resolveError, fmt.Errorf("project root cannot be opened: %w", r.rootErr)
+		return resolveError, errProjectRootClosed
 	}
 	clean := filepath.Clean(filepath.FromSlash(rel))
 	info, err := r.root.Stat(clean)

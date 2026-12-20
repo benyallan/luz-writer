@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"path/filepath"
 	"runtime"
 	"sync"
 
@@ -86,6 +87,9 @@ type Publisher interface {
 type BatchDeps struct {
 	// Manifest is the profile store: the open project's manifest. Required.
 	Manifest ManifestReader
+	// Root returns the open project's directory. BuildCompletedEvent.OutputPath is relative to
+	// it; without it, only the file name of an output is published.
+	Root func() (string, error)
 	// Pipelines maps targetFormat to a Pipeline. Required.
 	Pipelines *PipelineRegistry
 	// Hub receives the export:* events. Nil publishes nothing.
@@ -139,6 +143,7 @@ func (b *BatchExporter) OnBuildCompleted(fn func(BuildCompletedEvent)) {
 func (b *BatchExporter) RunBatch(ctx context.Context, profileIDs []string) (batchID string, results []ProfileResult) {
 	batchID = b.newID()
 	profiles, errs, projectID := b.selectProfiles(profileIDs)
+	root := b.root()
 	results = make([]ProfileResult, len(profiles))
 	if len(profiles) == 0 {
 		return batchID, results
@@ -152,7 +157,7 @@ func (b *BatchExporter) RunBatch(ctx context.Context, profileIDs []string) (batc
 		go func() {
 			defer wg.Done()
 			for i := range jobs {
-				results[i] = b.runOne(ctx, batchID, projectID, profiles[i], errs[i])
+				results[i] = b.runOne(ctx, batchID, projectID, root, profiles[i], errs[i])
 			}
 		}()
 	}
@@ -174,6 +179,31 @@ feed:
 		results[i] = b.fail(batchID, profiles[i].ID, fmt.Errorf("exporter: batch cancelled: %w", ctx.Err()))
 	}
 	return batchID, results
+}
+
+// root returns the open project's directory, or "" when it is not known.
+func (b *BatchExporter) root() string {
+	if b.deps.Root == nil {
+		return ""
+	}
+	root, err := b.deps.Root()
+	if err != nil {
+		return ""
+	}
+	return root
+}
+
+// projectRelative returns the absolute path out relative to root, with "/" separators. An out
+// that is not inside root gives its file name only: an absolute path never leaves Go (I-01).
+func projectRelative(root, out string) string {
+	if root != "" {
+		if abs, err := filepath.Abs(root); err == nil {
+			if rel, err := filepath.Rel(abs, out); err == nil && filepath.IsLocal(rel) {
+				return filepath.ToSlash(rel)
+			}
+		}
+	}
+	return filepath.Base(out)
 }
 
 func (b *BatchExporter) newID() string {
@@ -246,7 +276,7 @@ func (b *BatchExporter) selectProfiles(profileIDs []string) (profiles []workspac
 
 // runOne runs one profile on the calling worker. It never panics: a panicking pipeline fails
 // this profile only.
-func (b *BatchExporter) runOne(ctx context.Context, batchID, projectID string, p workspace.ExportProfile, pre error) (res ProfileResult) {
+func (b *BatchExporter) runOne(ctx context.Context, batchID, projectID, root string, p workspace.ExportProfile, pre error) (res ProfileResult) {
 	if pre != nil {
 		return b.fail(batchID, p.ID, pre)
 	}
@@ -292,7 +322,7 @@ func (b *BatchExporter) runOne(ctx context.Context, batchID, projectID string, p
 			ProfileID:    p.ID,
 			ProfileName:  p.Name,
 			TargetFormat: p.TargetFormat,
-			OutputPath:   a.OutputPath,
+			OutputPath:   projectRelative(root, a.OutputPath),
 			PageCount:    a.PageCount,
 			TrimWidthMm:  p.PageGeometry.TrimWidthMm,
 			TrimHeightMm: p.PageGeometry.TrimHeightMm,

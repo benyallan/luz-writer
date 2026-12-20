@@ -1,6 +1,7 @@
 <script setup lang="ts">
 // Preflight diagnostics grouped by severity (LW-101). A diagnostic whose file is a node
-// document (nodes/<id>.ast.json) is a button: it emits `open` with that node id.
+// document (nodes/<id>.ast.json) is a button: it emits `open` with that node id and
+// the anchor of the exact place, when it has one.
 import { computed } from 'vue'
 import { diagnosticNodeId, groupBySeverity, type Diagnostic, type Severity } from '../../stores/batchExport'
 
@@ -10,7 +11,7 @@ const props = defineProps<{
   nodeTitle?: (nodeId: string) => string | null
 }>()
 
-const emit = defineEmits<{ open: [nodeId: string] }>()
+const emit = defineEmits<{ open: [nodeId: string, anchorId?: string] }>()
 
 const LABELS: Record<Severity, string> = { error: 'Errors', warning: 'Warnings', hint: 'Hints' }
 const ICONS: Record<Severity, string> = { error: '⛔', warning: '⚠', hint: 'ℹ' }
@@ -54,7 +55,7 @@ function location(d: Diagnostic): string {
             class="luz-diags__item"
             :class="{ 'is-link': diagnosticNodeId(d) }"
             data-testid="luz-diagnostic"
-            @click="diagnosticNodeId(d) && emit('open', diagnosticNodeId(d)!)"
+            @click="diagnosticNodeId(d) && emit('open', diagnosticNodeId(d)!, d.anchorId)"
           >
             <span class="luz-diags__msg">{{ d.message }}</span>
             <span class="luz-diags__meta">{{ d.ruleCode }} · {{ location(d) }}</span>
