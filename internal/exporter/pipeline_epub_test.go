@@ -461,3 +461,34 @@ func mustUUID(t *testing.T, id string) string {
 	}
 	return u
 }
+
+// LW-252: an EPUB section gets the same heading shift as the PDF: a chapter node under a
+// chapter node renders its chapter as h2, a section under a chapter stays h2, and a sibling
+// chapter returns to h1.
+func TestBuildEPUB_ShiftsChildNodeHeadings(t *testing.T) {
+	ids := []string{"01JD0000000000000000000N01", "01JD0000000000000000000N02", "01JD0000000000000000000N03", "01JD0000000000000000000N04"}
+	roles := []string{ast.RoleChapter, ast.RoleChapter, ast.RoleSection, ast.RoleChapter}
+	u := wsvc.ResolvedUnit{Depths: []int{0, 1, 1, 0}}
+	docs := map[string]ast.NodeDocument{}
+	for i, id := range ids {
+		u.Nodes = append(u.Nodes, workspace.NodeItem{ID: id, Title: "n" + id[len(id)-1:]})
+		d := ast.NewEmptyDocument(id)
+		d.Doc.Content = []ast.Node{paraN(map[string]any{ast.AttrRole: roles[i]}, txtN("T"+id[len(id)-1:]))}
+		docs[id] = d
+	}
+	m := workspace.ProjectManifest{ProjectID: "01JD000000000000000000000P", Title: "B", DefaultLanguage: "en"}
+	data, err := buildEPUB(nil, m, u, docs, nil, time.Unix(0, 0).UTC())
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := filepath.Join(t.TempDir(), "b.epub")
+	if err := os.WriteFile(f, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	b := openEPUB(t, f)
+	for sec, want := range map[string]string{"01": "<h1>T1</h1>", "02": "<h2>T2</h2>", "03": "<h2>T3</h2>", "04": "<h1>T4</h1>"} {
+		if got := b.files["EPUB/sections/sec-"+sec+".xhtml"]; !bytes.Contains(got, []byte(want)) {
+			t.Errorf("sec-%s: want %s in\n%s", sec, want, got)
+		}
+	}
+}

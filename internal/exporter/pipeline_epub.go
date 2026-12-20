@@ -334,9 +334,14 @@ func buildEPUB(projRoot *os.Root, m workspace.ProjectManifest, u wsvc.ResolvedUn
 	}
 	spine := make([]string, 0, len(u.Nodes))
 	sections := make([]navNode, 0, len(u.Nodes))
+	var levels headingLevels
 	for i, n := range u.Nodes {
 		doc := docs[n.ID]
-		data, err := epub.RenderSection(doc, n.Title, xctx)
+		// The same heading shift as the PDF (assemble_tex.go): a node's top heading sits one
+		// level below its parent node's (LW-252).
+		sctx := xctx
+		sctx.HeadingOffset = levels.place(u.Depths[i], doc)
+		data, err := epub.RenderSection(doc, n.Title, sctx)
 		if err != nil {
 			return nil, fmt.Errorf("node %s: %w", n.ID, err)
 		}

@@ -236,10 +236,11 @@ func unitFileNames(units []wsvc.ResolvedUnit) ([]string, error) {
 }
 
 // endnotesAsChapter gives the endnotes package's "Notes" heading the chapter level in classes
-// that have chapters, so the notes are not a section of the last chapter (LW-248). It is a
+// that have chapters, so the notes are not a section of the last chapter (LW-248), and sets
+// both running heads to the uppercased \notesname as endnotes.sty's own heading does (LW-252). It is a
 // no-op without \chapter or without the endnotes package, and is written only under a
 // generated preamble: an author preamble keeps its own \enoteheading.
-const endnotesAsChapter = "\\ifdefined\\chapter\\ifdefined\\enoteheading\\renewcommand{\\enoteheading}{\\chapter*{\\notesname}}\\fi\\fi\n"
+const endnotesAsChapter = "\\ifdefined\\chapter\\ifdefined\\enoteheading\\renewcommand{\\enoteheading}{\\chapter*{\\notesname}\\markboth{\\MakeUppercase{\\notesname}}{\\MakeUppercase{\\notesname}}}\\fi\\fi\n"
 
 // BookInfo is the title page data of an export (D-42): the project title and its authors'
 // names, in manifest order.

@@ -867,3 +867,12 @@ func TestUnitContent_TitleOnlyUnderAGeneratedPreamble(t *testing.T) {
 		t.Errorf("custom:\n%s", custom)
 	}
 }
+
+// LW-252: the chapter-level notes heading also sets both running heads.
+func TestEndnotesAsChapter_SetsRunningHeads(t *testing.T) {
+	t.Parallel()
+	want := `\chapter*{\notesname}\markboth{\MakeUppercase{\notesname}}{\MakeUppercase{\notesname}}`
+	if !strings.Contains(endnotesAsChapter, want) {
+		t.Errorf("endnotesAsChapter = %q, want it to contain %q", endnotesAsChapter, want)
+	}
+}

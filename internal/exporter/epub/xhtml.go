@@ -60,6 +60,11 @@ type XHTMLContext struct {
 	// relative to the section; "" means "../" (sections in EPUB/sections/, assets in
 	// EPUB/assets/).
 	AssetBase string
+	// HeadingOffset (0..5, clamped) moves every sectioning heading (role chapter, section or
+	// subsection, or a heading with role none) down by this many levels, capped at h6, as
+	// texgen's BaseHeadingOffset does in the PDF: a node below a chapter gets its headings
+	// one level below the chapter's (LW-252).
+	HeadingOffset int
 }
 
 // RenderSection renders one node document as a standalone XHTML5 content document
@@ -67,8 +72,9 @@ type XHTMLContext struct {
 //
 // Mapping (references/02):
 //   - Role chapter, section and subsection on a paragraph or heading become h1, h2 and h3; a
-//     heading with role none uses its level (1..6, default 1). Other roles become a class
-//     (epigraph, verse) or, for plugin roles, data-role.
+//     heading with role none uses its level (1..6, default 1). Both move down by
+//     ctx.HeadingOffset, capped at h6. Other roles become a class (epigraph, verse) or, for
+//     plugin roles, data-role; a heading with such a role keeps its level unshifted.
 //   - anchorId becomes id; textColor becomes style color; textAlign left, center, right or
 //     justify becomes style text-align.
 //   - Marks nest inner→outer in the texgen order: code, sup/sub, em, strong, u, s,
@@ -92,6 +98,7 @@ type XHTMLContext struct {
 // All text and attribute values are XML-escaped. On error no output is returned.
 func RenderSection(doc ast.Document, title string, ctx XHTMLContext) ([]byte, error) {
 	r := &renderer{ctx: ctx, nodeID: doc.NodeID, spanIDs: map[string]bool{}}
+	r.ctx.HeadingOffset = min(max(r.ctx.HeadingOffset, 0), 5)
 	if r.ctx.AssetBase == "" {
 		r.ctx.AssetBase = "../"
 	}
@@ -129,6 +136,9 @@ type renderer struct {
 var hexColor = regexp.MustCompile(`^#[0-9A-Fa-f]{6}$`)
 
 var headingTag = map[string]string{ast.RoleChapter: "h1", ast.RoleSection: "h2", ast.RoleSubsection: "h3"}
+
+// headingLevel is the unshifted heading level of a sectioning role.
+var headingLevel = map[string]int{ast.RoleChapter: 1, ast.RoleSection: 2, ast.RoleSubsection: 3}
 
 var roleClass = map[string]string{ast.RoleEpigraph: "epigraph", ast.RoleVerse: "verse"}
 
@@ -202,7 +212,12 @@ func (r *renderer) textBlock(b *strings.Builder, n ast.Node, path string) error 
 			}
 			lvl = l
 		}
+		if a.Role == ast.RoleNone {
+			lvl = min(lvl+r.ctx.HeadingOffset, 6)
+		}
 		tag = "h" + strconv.Itoa(lvl)
+	} else if lvl, sectioning := headingLevel[a.Role]; sectioning && textual {
+		tag = "h" + strconv.Itoa(min(lvl+r.ctx.HeadingOffset, 6))
 	}
 	if n.Type == ast.NodeSemanticContainer {
 		classes = append([]string{"semantic-container"}, classes...)
