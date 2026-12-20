@@ -18,8 +18,11 @@ func (m PluginDataMap) Namespace(id string) map[string]any {
 	return m[id]
 }
 
-// Clone returns a deep copy of m: nested maps and slices are copied, so
-// mutating the clone never affects m. Clone of a nil map is nil.
+// Clone returns a deep copy of m for JSON-shaped values, the only shape UnmarshalJSON
+// produces: nested map[string]any and []any are copied, so mutating them in the clone never
+// affects m. Scalars (string, bool, float64, json.Number, nil) are values. Any other value,
+// such as a typed slice or map put in by Go code, is not supported: it is copied as is and
+// so stays shared with m (LW-115). Clone of a nil map is nil; a nil namespace stays nil.
 func (m PluginDataMap) Clone() PluginDataMap {
 	if m == nil {
 		return nil
