@@ -61,6 +61,7 @@ var coreBWant = map[string]struct {
 	CoreMarginnotes:    {coreBBandDomain, true},
 	CoreFancyhdr:       {coreBBandHeadings, false},
 	CoreTitlesec:       {coreBBandHeadings, false},
+	CoreTitlePage:      {coreBBandHeadings, false},
 	CoreTocdepth:       {coreBBandHeadings, false},
 	CoreHyperref:       {coreBBandPostLoad, true},
 	CoreBookmark:       {coreBBandPostLoad, false},
@@ -351,6 +352,7 @@ LUZMACROS
 \usepackage{fancyhdr}
 \pagestyle{fancy}
 \usepackage{titlesec}
+\newcommand{\luzmaketitle}{\maketitle}
 \setcounter{tocdepth}{2}
 \usepackage[hidelinks]{hyperref}
 \usepackage{bookmark}
@@ -370,6 +372,7 @@ LUZMACROS
 \usepackage{fancyhdr}
 \pagestyle{fancy}
 \usepackage{titlesec}
+\newcommand{\luzmaketitle}{\maketitle}
 \setcounter{tocdepth}{2}
 \usepackage[hidelinks]{hyperref}
 \usepackage{bookmark}
@@ -389,6 +392,7 @@ LUZMACROS
 \usepackage{fancyhdr}
 \pagestyle{fancy}
 \usepackage{titlesec}
+\newcommand{\luzmaketitle}{\maketitle}
 \setcounter{tocdepth}{2}
 \usepackage[hidelinks]{hyperref}
 \usepackage{bookmark}
@@ -456,7 +460,7 @@ func TestCoreOptionsB_BookmarkAutoActivatesHyperref(t *testing.T) {
 		}
 	}
 	slices.Sort(on)
-	want := []string{CoreLuzMacros, CoreMicrotype, CoreParagraphStyle, CoreSetspace, CoreTocdepth}
+	want := []string{CoreLuzMacros, CoreMicrotype, CoreParagraphStyle, CoreSetspace, CoreTitlePage, CoreTocdepth}
 	if !slices.Equal(on, want) {
 		t.Errorf("active by default %v, want %v", on, want)
 	}

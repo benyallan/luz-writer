@@ -382,20 +382,14 @@ func buildEPUB(projRoot *os.Root, m workspace.ProjectManifest, u wsvc.ResolvedUn
 		}
 	}
 
-	title := strings.TrimSpace(m.Title)
+	// One book per split unit: each needs its own title and identifier.
+	title := unitBookTitle(m.Title, u)
 	ident, err := epub.DefaultIdentifier(m.ProjectID)
 	if err != nil {
 		return nil, err
 	}
 	if u.RootNodeID != "" {
-		// One book per split unit: each needs its own title and identifier.
-		if len(u.Nodes) > 0 && strings.TrimSpace(u.Nodes[0].Title) != "" {
-			title += ": " + strings.TrimSpace(u.Nodes[0].Title)
-		}
 		ident = "urn:luz-writer:" + m.ProjectID + ":" + u.RootNodeID
-	}
-	if title == "" {
-		title = "Untitled"
 	}
 	if lang == "" {
 		lang = "und"

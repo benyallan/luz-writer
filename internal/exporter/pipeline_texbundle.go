@@ -181,7 +181,7 @@ func (bp *texBundlePipeline) Run(ctx context.Context, p workspace.ExportProfile,
 	seen := &bundleCapture{}
 	assemble := func(ctx context.Context, p workspace.ExportProfile, units []wsvc.ResolvedUnit) (preflight.GeneratedFile, []preflight.GeneratedFile, error) {
 		rec := &recordingLoader{docs: docs, got: map[string]ast.NodeDocument{}}
-		asm, err := AssembleTex(ctx, p, projRoot, units, rec, d.Solver)
+		asm, err := AssembleTex(ctx, p, projRoot, units, rec, d.Solver, BookInfoOf(*m))
 		if err != nil {
 			return preflight.GeneratedFile{}, nil, err
 		}

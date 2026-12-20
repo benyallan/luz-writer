@@ -26,6 +26,7 @@ const (
 	CoreMarginnotes    = "core.marginnotes"
 	CoreFancyhdr       = "core.fancyhdr"
 	CoreTitlesec       = "core.titlesec"
+	CoreTitlePage      = "core.titlepage"
 	CoreTocdepth       = "core.tocdepth"
 	CoreHyperref       = "core.hyperref"
 	CoreBookmark       = "core.bookmark"
@@ -216,6 +217,19 @@ func CoreOptionsB() []PreambleOption {
 			DefaultValue: false,
 			Weight:       720,
 			EmitByEngine: map[string]string{EmitFallbackEngine: `\usepackage{titlesec}`},
+		},
+		{
+			// D-42 (LW-248): the exporter writes \title, \author and \date{} at the start
+			// of the body and calls \luzmaketitle when it is defined; this option defines it.
+			ID:           CoreTitlePage,
+			Namespace:    "core",
+			Category:     coreBCategoryHeadings,
+			Label:        "Title page",
+			Description:  "Opens the book with a title page showing the project title and authors.",
+			Control:      ControlToggle,
+			DefaultValue: true,
+			Weight:       750,
+			EmitByEngine: map[string]string{EmitFallbackEngine: `\newcommand{\luzmaketitle}{\maketitle}`},
 		},
 		{
 			ID:           CoreTocdepth,

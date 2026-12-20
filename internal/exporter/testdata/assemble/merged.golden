@@ -30,10 +30,16 @@
 }
 \usepackage{endnotes}
 \usepackage{marginnote}
+\newcommand{\luzmaketitle}{\maketitle}
 \setcounter{tocdepth}{2}
 === main.tex (nodeSlug "")
 \input{preamble.generated.tex}
 \begin{document}
+\title{The Harbour \& the Sea}
+\author{Ana Lima \and Rui\_Costa}
+\date{}
+\ifdefined\luzmaketitle\luzmaketitle\fi
+
 \chapter*{Chapter one}
 
 Body\endnote{An endnote.} and \uline{underlined} text.

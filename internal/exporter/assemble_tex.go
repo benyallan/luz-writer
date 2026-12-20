@@ -120,7 +120,7 @@ type TexAssembly struct {
 //
 // Each node document is loaded once, even when split units share it. ctx is checked
 // before each node. The output is deterministic for the same inputs.
-func AssembleTex(ctx context.Context, p workspace.ExportProfile, projectRoot *os.Root, units []wsvc.ResolvedUnit, docs DocLoader, s *solver.Solver) (TexAssembly, error) {
+func AssembleTex(ctx context.Context, p workspace.ExportProfile, projectRoot *os.Root, units []wsvc.ResolvedUnit, docs DocLoader, s *solver.Solver, book BookInfo) (TexAssembly, error) {
 	var out TexAssembly
 
 	files, err := unitFileNames(units)
@@ -202,7 +202,7 @@ func AssembleTex(ctx context.Context, p workspace.ExportProfile, projectRoot *os
 		out.Units[i] = TexUnit{
 			FileName: files[i],
 			NodeSlug: u.RootSlug,
-			Content:  unitContent(classTex, out.PreambleFile, bodies[i], endnotes[i]),
+			Content:  unitContent(classTex, out.PreambleFile, titleBlock(unitBookTitle(book.Title, u), book.Authors), bodies[i], endnotes[i]),
 		}
 	}
 	out.Assets = make([]string, 0, len(assets))
@@ -241,12 +241,70 @@ func unitFileNames(units []wsvc.ResolvedUnit) ([]string, error) {
 // generated preamble: an author preamble keeps its own \enoteheading.
 const endnotesAsChapter = "\\ifdefined\\chapter\\ifdefined\\enoteheading\\renewcommand{\\enoteheading}{\\chapter*{\\notesname}}\\fi\\fi\n"
 
-// unitContent writes one unit body file. classTex is "" except for custom_file.
-func unitContent(classTex, preambleFile string, bodies []string, endnotes bool) []byte {
+// BookInfo is the title page data of an export (D-42): the project title and its authors'
+// names, in manifest order.
+type BookInfo struct {
+	Title   string
+	Authors []string
+}
+
+// BookInfoOf returns the BookInfo of manifest m.
+func BookInfoOf(m workspace.ProjectManifest) BookInfo {
+	b := BookInfo{Title: m.Title}
+	for _, a := range m.Authors {
+		if name := strings.TrimSpace(a.Name); name != "" {
+			b.Authors = append(b.Authors, name)
+		}
+	}
+	return b
+}
+
+// unitBookTitle is the title of one output of a composition, shared by the PDF title page
+// and the EPUB metadata: the trimmed project title, followed by ": <root node title>" for a
+// split unit whose first node has a title, and "Untitled" when that is empty.
+func unitBookTitle(projectTitle string, u wsvc.ResolvedUnit) string {
+	title := strings.TrimSpace(projectTitle)
+	if u.RootNodeID != "" && len(u.Nodes) > 0 {
+		if node := strings.TrimSpace(u.Nodes[0].Title); node != "" {
+			if title != "" {
+				title += ": "
+			}
+			title += node
+		}
+	}
+	if title == "" {
+		title = "Untitled"
+	}
+	return title
+}
+
+// titleBlock is the start of a unit body under a generated preamble (D-42): \title, \author
+// (names joined by \and) and an empty \date, then \luzmaketitle when core.titlepage defined
+// it. With the option off the three declarations print nothing.
+func titleBlock(title string, authors []string) string {
+	esc := make([]string, len(authors))
+	for i, a := range authors {
+		esc[i] = texgen.EscapeTeX(a)
+	}
+	return "\\title{" + texgen.EscapeTeX(title) + "}\n" +
+		"\\author{" + strings.Join(esc, " \\and ") + "}\n" +
+		"\\date{}\n" +
+		"\\ifdefined\\luzmaketitle\\luzmaketitle\\fi\n"
+}
+
+// unitContent writes one unit body file. classTex is "" except for custom_file, whose author
+// preamble decides itself about a title page, so title is written only when classTex is "".
+func unitContent(classTex, preambleFile, title string, bodies []string, endnotes bool) []byte {
 	var b strings.Builder
 	b.WriteString(classTex)
 	b.WriteString(`\input{` + preambleFile + "}\n")
 	b.WriteString("\\begin{document}\n")
+	if classTex == "" && title != "" {
+		b.WriteString(title)
+		if len(bodies) > 0 {
+			b.WriteString("\n")
+		}
+	}
 	for i, body := range bodies {
 		if i > 0 {
 			b.WriteString("\n")
