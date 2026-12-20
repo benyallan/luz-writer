@@ -54,3 +54,24 @@ func TestReveal_FallsBackToTheParentDirectory(t *testing.T) {
 		time.Sleep(5 * time.Millisecond)
 	}
 }
+
+// A file manager that is slow to answer was asked already: no second window is opened.
+func TestReveal_SlowFileManagerGetsNoSecondWindow(t *testing.T) {
+	old := showItemsTimeout
+	showItemsTimeout = 100 * time.Millisecond
+	t.Cleanup(func() { showItemsTimeout = old })
+	bin, out := t.TempDir(), filepath.Join(t.TempDir(), "called")
+	for name, body := range map[string]string{"dbus-send": "exec /bin/sleep 5", "xdg-open": `: > "` + out + `"`} {
+		if err := os.WriteFile(filepath.Join(bin, name), []byte("#!/bin/sh\n"+body+"\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("PATH", bin)
+	if err := Reveal("/books/exports/book.pdf"); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(200 * time.Millisecond) // xdg-open would run in the background
+	if _, err := os.Stat(out); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("xdg-open was called too (stat: %v)", err)
+	}
+}

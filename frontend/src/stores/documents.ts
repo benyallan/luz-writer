@@ -26,7 +26,7 @@
 // - Every content change bumps `rev` and records its `source`, so each editor applies changes
 //   that came from elsewhere (another pane, a reload) and ignores its own.
 import { defineStore } from 'pinia'
-import { reactive } from 'vue'
+import { reactive, toRaw } from 'vue'
 import { DocumentBridge, toBridgeError, useLuzEvent, windowId, type ast, type BridgeError } from '../bridge'
 import type { NodeItem } from '../types/manifest'
 import { useWorkspaceStore } from './workspace'
@@ -100,9 +100,12 @@ function currentRevision(e: BridgeError): number {
   return typeof r === 'number' ? r : 0
 }
 
-/** The `doc` of a NodeDocument as TipTap JSON. */
+/**
+ * The `doc` of a NodeDocument as TipTap JSON, without Vue's reactive proxy: a proxy answers its own
+ * function for a key named "hasOwnProperty", so an attr with that name would be lost.
+ */
 export function docOf(document: ast.NodeDocument): DocJSON {
-  return document.doc as unknown as DocJSON
+  return toRaw(document).doc as unknown as DocJSON
 }
 
 export const useDocumentsStore = defineStore('documents', () => {
@@ -284,7 +287,8 @@ export const useDocumentsStore = defineStore('documents', () => {
       }
       if (entries.get(nodeId) !== entry || !entry.dirty || !entry.document || entry.conflict) return
       const edits = i.edits
-      const document = entry.document
+      // Not the reactive proxy, which would lose an attr named "hasOwnProperty" (see docOf).
+      const document = toRaw(entry.document)
       let failed = false
       entry.saving = true
       const run = (async () => {

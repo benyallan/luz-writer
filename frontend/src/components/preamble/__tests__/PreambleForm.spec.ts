@@ -122,6 +122,12 @@ describe('PreambleForm', () => {
     expect(detected()).toBe('')
     expect(w.get('[data-testid="luz-preamble-load-error"]').text()).toContain('boom')
     expect(button.attributes('disabled')).toBeUndefined()
+    // Retry detects again; it does not read the old list (LW-257).
+    t.refreshed = ENGINES
+    await w.get('[data-testid="luz-preamble-load-error"] button').trigger('click')
+    await flushPromises()
+    expect([t.count('RefreshEngines'), t.count('ListEngines')]).toEqual([4, 1])
+    expect(w.find('[data-testid="luz-preamble-load-error"]').exists()).toBe(false)
     // Looking for engines never edits the profile.
     expect(model.value.engineId).toBe('lualatex')
   })

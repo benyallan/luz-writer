@@ -53,6 +53,71 @@ describe('usePreambleStore', () => {
     expect(s.catalog).toHaveLength(CATALOG.length)
   })
 
+  describe('after a failure (LW-257)', () => {
+    /** Makes the next call of `method` fail. */
+    function failOnce(method: string): void {
+      const call = t.call.bind(t)
+      t.call = <T,>(m: string, args: unknown[]): Promise<T> => {
+        if (m !== `TypographyBridge.${method}`) return call<T>(m, args)
+        t.call = call
+        t.calls.push([m, args])
+        return Promise.reject({ code: 'ERR_INTERNAL', message: method })
+      }
+    }
+
+    it('a refresh after a failed load also gets the catalog', async () => {
+      const s = usePreambleStore()
+      failOnce('GetPreambleCatalog')
+      await s.load()
+      expect(s.error?.message).toBe('GetPreambleCatalog')
+      expect(await s.refreshEngines()).toBe(true)
+      expect(s.error).toBeNull()
+      expect(s.catalog).toHaveLength(CATALOG.length)
+      expect(s.loaded).toBe(true)
+      await s.refreshEngines()
+      expect(t.count('GetPreambleCatalog')).toBe(2)
+    })
+
+    it('retry repeats a failed refresh, and a failed load', async () => {
+      const s = usePreambleStore()
+      await s.load()
+      failOnce('RefreshEngines')
+      expect(await s.refreshEngines()).toBe(false)
+      await s.retry()
+      expect([t.count('RefreshEngines'), t.count('ListEngines')]).toEqual([2, 1])
+      expect(s.error).toBeNull()
+      failOnce('ListEngines')
+      await s.load(true)
+      await s.retry()
+      expect([t.count('RefreshEngines'), t.count('ListEngines')]).toEqual([2, 3])
+      expect(s.error).toBeNull()
+      // A load that fails after a failed refresh is what retry repeats.
+      failOnce('RefreshEngines')
+      await s.refreshEngines()
+      failOnce('ListEngines')
+      await s.load(true)
+      await s.retry()
+      expect([t.count('RefreshEngines'), t.count('ListEngines')]).toEqual([3, 5])
+    })
+
+    it('a load started during a refresh reads the engines after it', async () => {
+      const s = usePreambleStore()
+      await s.load()
+      let finish = (): void => {}
+      const call = t.call.bind(t)
+      t.call = <T,>(m: string, args: unknown[]): Promise<T> =>
+        m === 'TypographyBridge.RefreshEngines' ? new Promise<T>((r) => { finish = () => r(ENGINES as T) }) : call<T>(m, args)
+      const refreshing = s.refreshEngines()
+      await Promise.resolve()
+      const loading = s.load(true)
+      await new Promise((r) => setTimeout(r))
+      expect(t.count('ListEngines')).toBe(1)
+      finish()
+      await Promise.all([refreshing, loading])
+      expect(t.count('ListEngines')).toBe(2)
+    })
+  })
+
   it('gives a reason for unavailable engines', () => {
     expect(engineUnavailableReason(ENGINES[1] as never)).toBe('XeLaTeX is not installed on this computer')
     expect(engineUnavailableReason(ENGINES[0] as never)).toBeNull()

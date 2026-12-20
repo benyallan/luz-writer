@@ -15,6 +15,9 @@ import { ReplaceAroundStep, ReplaceStep } from '@tiptap/pm/transform'
  * Enter in an empty block inside a blockquote, semanticContainer or list splits that wrapper
  * (liftEmptyBlock): its first half keeps the attrs.
  * A semanticSpan cut in two keeps its anchor in the first half only, for the same reason.
+ *
+ * Two more commands of TipTap are corrected here: Enter over a selection of several blocks, which
+ * threw inside a wrapper, and a change of block type over several blocks, which reset their attrs.
  */
 
 const original = (extensions.Commands.config.addCommands as unknown as () => RawCommands)()
@@ -151,15 +154,75 @@ function outdentEmptyBlock({ tr, state, dispatch, editor }: CommandProps, type: 
   return true
 }
 
+/**
+ * Deletes a selection that starts in one block and ends in another, for Enter. True when the two
+ * blocks are left apart, so there is nothing more to split.
+ */
+function deleteAcrossBlocks(tr: Transaction): boolean {
+  const { $from, $to } = tr.selection
+  const { pos: from } = $from
+  const { pos: to } = $to
+  const shared = $from.sharedDepth(to)
+  // When nothing but the selected text comes before the second block in its wrappers, what is left
+  // of the two blocks is already the result of the split, and each keeps its own attrs.
+  let apart = true
+  for (let d = shared + 1; d < $to.depth; d++) apart = apart && $to.index(d) === 0
+  if (!apart) {
+    tr.delete(from, to)
+    return false
+  }
+  // From the end backwards, so that no deletion moves the next one.
+  tr.delete($to.start(), to)
+  tr.delete($from.after(shared + 1), $to.before(shared + 1))
+  for (let d = shared + 1; d < $from.depth; d++) tr.delete($from.after(d + 1), $from.end(d))
+  tr.delete(from, $from.end())
+  tr.setSelection(TextSelection.create(tr.doc, tr.selection.to)).scrollIntoView()
+  return true
+}
+
+/** The text blocks between two positions, in order. */
+function textblocksBetween(doc: PMNode, from: number, to: number): { node: PMNode; pos: number }[] {
+  const out: { node: PMNode; pos: number }[] = []
+  doc.nodesBetween(from, to, (node, pos) => {
+    if (node.isTextblock) out.push({ node, pos })
+    return !node.isTextblock
+  })
+  return out
+}
+
 export const SplitAttrsExtension = Extension.create({
   name: 'luzSplitAttrs',
 
   addCommands() {
     return {
       splitBlock: (options) => (props) => {
-        const steps = props.tr.steps.length
+        const { tr, dispatch } = props
+        const { selection } = tr
+        if (selection instanceof TextSelection && !selection.$from.sameParent(selection.$to)) {
+          if (!dispatch) return true
+          // A selection that ends inside the text of a footnote: deleting it would cut the note.
+          if (!selection.$from.parent.isTextblock || !selection.$to.parent.isTextblock) return true
+          if (deleteAcrossBlocks(tr)) return true
+        }
+        const steps = tr.steps.length
         if (!original.splitBlock(options)(props)) return false
         cleanSplit(props, steps, undefined)
+        return true
+      },
+      setNode: (typeOrName, attributes = {}) => (props) => {
+        const { tr, dispatch } = props
+        const type = getNodeType(typeOrName, props.state.schema)
+        const { from, to } = tr.selection
+        const blocks = textblocksBetween(tr.doc, from, to)
+        if (!original.setNode(typeOrName, attributes)(props)) return false
+        if (!dispatch || blocks.length < 2) return true
+        // The blocks may have left a list, but they are the same ones in the same order.
+        const after = textblocksBetween(tr.doc, tr.selection.from, tr.selection.to)
+        if (after.length !== blocks.length) return true
+        after.forEach(({ node, pos }, i) => {
+          const own = node.type === type ? attributes : {}
+          tr.setNodeMarkup(pos, undefined, { ...node.attrs, ...blocks[i]!.node.attrs, ...own }, node.marks)
+        })
         return true
       },
       liftEmptyBlock: () => (props) => {

@@ -23,6 +23,15 @@ const sourceId = `${props.groupId}:${props.tab.id}:${Math.random().toString(36).
 const editor = shallowRef<Editor | null>(null)
 let applying = false
 
+/** What had the focus when the tab opened; a chapter may take a while to load. */
+const focusedAtOpen = document.activeElement
+
+/** Whether the author has gone to another field since: opening at an anchor must not take it. */
+function focusMoved(): boolean {
+  const now = document.activeElement
+  return now !== null && now !== document.body && now !== focusedAtOpen
+}
+
 function createEditor(content: DocJSON): Editor {
   return new Editor({
     extensions: createSchemaExtensions(),
@@ -59,7 +68,7 @@ watch(
       editor.value = createEditor(content)
       const anchorId = takeAnchor(props.tab.id)
       // After the render that puts the editor in the page, so it can scroll.
-      if (anchorId) void nextTick(() => editor.value && revealAnchor(editor.value, anchorId))
+      if (anchorId) void nextTick(() => editor.value && revealAnchor(editor.value, anchorId, !focusMoved()))
       return
     }
     if (entry.source !== sourceId) applyContent(editor.value, content)
