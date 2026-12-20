@@ -5,6 +5,8 @@ import {workspace} from '../models';
 
 export function CancelActiveBatchExport():Promise<void>;
 
+export function RevealExport(arg1:string):Promise<void>;
+
 export function RunBatchExport(arg1:Array<string>):Promise<string>;
 
 export function RunPreFlight(arg1:string):Promise<Array<preflight.PreFlightDiagnostic>>;

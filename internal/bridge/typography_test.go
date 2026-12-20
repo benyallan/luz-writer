@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/benyallan/luz-writer/internal/compiler/engines"
@@ -24,6 +25,7 @@ import (
 type fakeProbe struct{ statuses []engines.EngineStatus }
 
 func (p fakeProbe) ProbeAll(context.Context) []engines.EngineStatus { return p.statuses }
+func (p fakeProbe) Refresh(context.Context) []engines.EngineStatus  { return p.statuses }
 
 // recorder collects the project:manifest-updated events a hub publishes.
 type recorder struct {
@@ -122,19 +124,21 @@ func TestTypographyBridge_BoundMethodsMatchContract(t *testing.T) {
 	for m := range typ.Methods() {
 		got = append(got, m.Name)
 	}
-	want := []string{"GetPreambleCatalog", "ListEngines", "SaveEngineConfig", "SolvePreamble"}
+	want := []string{"GetPreambleCatalog", "ListEngines", "RefreshEngines", "SaveEngineConfig", "SolvePreamble"}
 	if !slices.Equal(got, want) {
 		t.Fatalf("exported methods = %v, want exactly %v (06-ipc §TypographyBridge)", got, want)
 	}
 
 	sigs := map[string]any{
 		"ListEngines":        (*TypographyBridge).ListEngines,
+		"RefreshEngines":     (*TypographyBridge).RefreshEngines,
 		"GetPreambleCatalog": (*TypographyBridge).GetPreambleCatalog,
 		"SolvePreamble":      (*TypographyBridge).SolvePreamble,
 		"SaveEngineConfig":   (*TypographyBridge).SaveEngineConfig,
 	}
 	wantSigs := map[string]reflect.Type{
 		"ListEngines":        reflect.TypeOf(func(*TypographyBridge) ([]engines.EngineStatus, error) { return nil, nil }),
+		"RefreshEngines":     reflect.TypeOf(func(*TypographyBridge) ([]engines.EngineStatus, error) { return nil, nil }),
 		"GetPreambleCatalog": reflect.TypeOf(func(*TypographyBridge) ([]solver.PreambleOption, error) { return nil, nil }),
 		"SolvePreamble":      reflect.TypeOf(func(*TypographyBridge, string, map[string]any) (*solver.SolveResult, error) { return nil, nil }),
 		"SaveEngineConfig":   reflect.TypeOf(func(*TypographyBridge, workspace.EngineConfiguration) error { return nil }),
@@ -189,6 +193,55 @@ func TestListEngines(t *testing.T) {
 	data, _ := json.Marshal(got)
 	if string(data) != "[]" {
 		t.Fatalf("JSON = %s, want []", data)
+	}
+}
+
+// installRunner finds the engines only once they are "installed".
+type installRunner struct {
+	failingRunner
+	installed atomic.Bool
+}
+
+func (r *installRunner) LookPath(name string) (string, error) {
+	if !r.installed.Load() {
+		return r.failingRunner.LookPath(name)
+	}
+	return "/opt/tex/" + name, nil
+}
+
+// LW-189: TeX installed while the app runs shows up after RefreshEngines, and only then.
+func TestRefreshEngines(t *testing.T) {
+	t.Parallel()
+	r := &installRunner{}
+	b, err := NewTypographyBridge(TypographyDeps{Workspace: wsvc.NewService(nil, nil), Events: events.NewHub(), Probe: engines.NewEngineProbe(r)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := func(call func() ([]engines.EngineStatus, error)) bool {
+		t.Helper()
+		st, err := call()
+		if err != nil || len(st) != len(engines.DefaultRegistry().All()) {
+			t.Fatalf("statuses = %+v, %v", st, err)
+		}
+		return st[0].BinaryPath != ""
+	}
+	if found(b.ListEngines) {
+		t.Fatal("setup: an engine was found before it was installed")
+	}
+	r.installed.Store(true)
+	if found(b.ListEngines) {
+		t.Error("ListEngines probed again; it must return the cached result")
+	}
+	if !found(b.RefreshEngines) {
+		t.Error("RefreshEngines did not find the installed engine")
+	}
+	if !found(b.ListEngines) {
+		t.Error("ListEngines does not return the refreshed result")
+	}
+
+	empty, _ := NewTypographyBridge(TypographyDeps{Workspace: wsvc.NewService(nil, nil), Events: events.NewHub(), Probe: fakeProbe{}})
+	if got, err := empty.RefreshEngines(); err != nil || got == nil {
+		t.Errorf("RefreshEngines with no statuses = %#v, %v; want an empty non-nil slice", got, err)
 	}
 }
 
@@ -577,6 +630,8 @@ func (p *ctxProbe) ProbeAll(ctx context.Context) []engines.EngineStatus {
 	p.got = ctx
 	return nil
 }
+
+func (p *ctxProbe) Refresh(ctx context.Context) []engines.EngineStatus { return p.ProbeAll(ctx) }
 
 func TestTypographyBridge_ListEnginesUsesAppContext(t *testing.T) {
 	t.Parallel()

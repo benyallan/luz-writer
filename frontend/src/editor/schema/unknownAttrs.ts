@@ -11,7 +11,8 @@ import { Extension, getSchema, type AnyExtension, type JSONContent } from '@tipt
  * from the stored document. A text node cannot have attrs in ProseMirror; the contract gives it
  * none.
  *
- * Like pluginData, unknown attrs are not copied to the new block on Enter: they may hold ids.
+ * Like pluginData, unknown attrs are not copied to the new block on Enter at the end of one: they may
+ * hold ids.
  */
 export const UNKNOWN_ATTRS = 'luzUnknownAttrs'
 

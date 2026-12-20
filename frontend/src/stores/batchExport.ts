@@ -13,16 +13,18 @@
 //     export:failed     the profile failed (a pre-start failure has no export:started)
 //   Every started profile ends with export:failed or export:completed (LW-207). A profile can
 //   get export:completed and then export:failed (files written, then a cleanup failure): the
-//   failure wins. A split_per_node profile gets one export:completed per file, with no event
-//   saying the last one came: the batch ends when every requested profile has a terminal event
-//   AND no event of the build arrived for SETTLE_QUIET_MS (LW-211).
+//   failure wins. A split_per_node profile gets one export:completed per file.
+//     export:batch-finished  the batch ended, once, after all the others (D-45)
+//   The batch ends when it came and every requested profile has a terminal event. Profiles
+//   that still have none after FINISH_GRACE_MS (the batch broke in Go) are then failed.
 // - Events may reach the window in any order across topics, and before RunBatchExport
 //   resolves: while the batch id is unknown, events of the requested profiles are accepted
 //   and the first one fixes the id (never the id of an earlier batch); later, events of another
 //   build are ignored.
 // - Cancel ⇒ CancelActiveBatchExport. The profiles still running or queued then fail with a
 //   cancelled error (details.cancelled), shown as "cancelled".
-// - I-01: export:completed carries the output's absolute path. Only its file name is kept.
+// - I-01: export:completed carries the output's project-relative path. Its file name is shown;
+//   the path only goes back to Go, in RevealExport ("Show in folder").
 import { defineStore } from 'pinia'
 import { computed, ref, shallowRef } from 'vue'
 import { ExportBridge, toBridgeError, useLuzEvent, type BridgeError } from '../bridge'
@@ -40,12 +42,16 @@ export interface Diagnostic {
   column?: number
   message: string
   suggestion?: string
+  /** Anchor to open in the node of filePath (D-45); absent when the place has none. */
+  anchorId?: string
 }
 
 export type BatchStatus = 'idle' | 'running' | 'completed' | 'failed' | 'cancelled'
 export type RunStatus = 'queued' | 'running' | 'completed' | 'failed' | 'cancelled'
 
 export interface RunOutput {
+  /** Project-relative, as RevealExport takes it. */
+  path: string
   fileName: string
   pageCount: number
   durationMs: number
@@ -65,10 +71,12 @@ interface ProgressPayload { buildId: string, profileId: string, stage: string }
 interface PreflightPayload { buildId: string, profileId: string, blocked: boolean, diagnostics: Diagnostic[] | null }
 interface CompletedPayload { buildId: string, profileId: string, outputPath: string, pageCount: number, durationMs: number }
 interface FailedPayload { buildId: string, profileId: string, error: unknown }
-type Topic = 'started' | 'progress' | 'preflight' | 'completed' | 'failed'
+interface BatchFinishedPayload { buildId: string, cancelled: boolean }
+type Topic = 'started' | 'progress' | 'preflight' | 'completed' | 'failed' | 'batch-finished'
 
-/** Quiet time after the last event of a batch before it is reported finished (LW-211). */
-export const SETTLE_QUIET_MS = 400
+/** After export:batch-finished, how long the store waits for profiles that still have no
+ *  terminal event before it fails them: events of other topics may arrive a little later. */
+export const FINISH_GRACE_MS = 1000
 /** After Cancel returns (Go waited for the batch), how long the store waits for the batch's
  *  terminal events before it ends the batch as cancelled by itself (LW-217). */
 export const CANCEL_GRACE_MS = 3000
@@ -152,13 +160,19 @@ export const useBatchExportStore = defineStore('batchExport', () => {
   /** Events received while RunBatchExport has not returned this batch's id yet (LW-213):
    *  replayed once the id is known, so a foreign build can never claim the batch. */
   let pending: [Topic, { buildId?: string }][] = []
-  let settleTimer: ReturnType<typeof setTimeout> | null = null
+  /** export:batch-finished of the current batch, once it arrived. */
+  let finished: BatchFinishedPayload | null = null
+  const revealError = ref<BridgeError | null>(null)
+  let finishTimer: ReturnType<typeof setTimeout> | null = null
   let cancelGraceTimer: ReturnType<typeof setTimeout> | null = null
 
-  function clearSettle(): void {
-    if (settleTimer !== null) {
-      clearTimeout(settleTimer)
-      settleTimer = null
+  /** Forgets how the last batch ended. */
+  function clearFinished(): void {
+    finished = null
+    revealError.value = null
+    if (finishTimer !== null) {
+      clearTimeout(finishTimer)
+      finishTimer = null
     }
   }
 
@@ -218,7 +232,7 @@ export const useBatchExportStore = defineStore('batchExport', () => {
     const ids = runnableIds.value
     const names = new Map(enabledProfiles.value.map((p) => [p.id, p.name]))
     runs.value = ids.map((id) => ({ profileId: id, name: names.get(id) ?? id, status: 'queued', stage: null, outputs: [], error: null }))
-    clearSettle()
+    clearFinished()
     clearCancelGrace()
     if (buildId.value !== null) pastBuildIds.add(buildId.value)
     buildId.value = null
@@ -293,27 +307,35 @@ export const useBatchExportStore = defineStore('batchExport', () => {
     handlers[topic](p as never)
   }
 
-  /** Called after every accepted event: (re)starts the quiet window once every run is
-   *  terminal, and reports the batch when it elapses. A late failure after the batch was
-   *  reported updates it again. */
+  /** Called after every accepted event: reports the batch once it finished and every run is
+   *  terminal. A late failure after the batch was reported updates it again. */
   function settle(): void {
-    clearSettle()
+    if (finished === null && status.value === 'running') return
     if (runs.value.some((r) => !TERMINAL.has(r.status))) return
-    if (status.value !== 'running') {
-      finish()
-      return
+    if (finishTimer !== null) {
+      clearTimeout(finishTimer)
+      finishTimer = null
     }
-    settleTimer = setTimeout(() => {
-      settleTimer = null
-      finish()
-    }, SETTLE_QUIET_MS)
-  }
-
-  function finish(): void {
-    if (runs.value.some((r) => !TERMINAL.has(r.status))) return
-    if (cancelRequested.value || runs.value.some((r) => r.status === 'cancelled')) status.value = 'cancelled'
+    if (finished?.cancelled || runs.value.some((r) => r.status === 'cancelled')) status.value = 'cancelled'
     else if (runs.value.some((r) => r.status === 'failed')) status.value = 'failed'
     else status.value = 'completed'
+  }
+
+  function batchFinished(p: BatchFinishedPayload): void {
+    if (p.buildId !== buildId.value || finished !== null) return
+    finished = p
+    settle()
+    if (status.value !== 'running') return
+    finishTimer = setTimeout(() => {
+      finishTimer = null
+      for (const r of runs.value) {
+        if (TERMINAL.has(r.status)) continue
+        r.status = p.cancelled ? 'cancelled' : 'failed'
+        r.stage = null
+        if (!p.cancelled) r.error = { code: 'ERR_INTERNAL', message: 'the export stopped unexpectedly' }
+      }
+      settle()
+    }, FINISH_GRACE_MS)
   }
 
   /** Event handlers by topic (export:<topic>); events reach them through receive(). */
@@ -338,7 +360,7 @@ export const useBatchExportStore = defineStore('batchExport', () => {
     completed: (p: CompletedPayload) => {
       const r = accept(p)
       if (!r) return
-      r.outputs.push({ fileName: baseName(p.outputPath ?? ''), pageCount: p.pageCount ?? 0, durationMs: p.durationMs ?? 0 })
+      r.outputs.push({ path: p.outputPath ?? '', fileName: baseName(p.outputPath ?? ''), pageCount: p.pageCount ?? 0, durationMs: p.durationMs ?? 0 })
       if (r.status !== 'failed' && r.status !== 'cancelled') {
         r.status = 'completed'
         r.stage = null
@@ -354,16 +376,27 @@ export const useBatchExportStore = defineStore('batchExport', () => {
       r.stage = null
       settle()
     },
+    'batch-finished': batchFinished,
   }
 
   for (const topic of Object.keys(handlers) as Topic[]) {
     useLuzEvent<{ buildId?: string }>(`export:${topic}`, (p) => receive(topic, p))
   }
 
+  /** Shows an output in the file manager of the system. */
+  async function reveal(output: RunOutput): Promise<void> {
+    revealError.value = null
+    try {
+      await ExportBridge.RevealExport(output.path)
+    } catch (e) {
+      revealError.value = toBridgeError(e)
+    }
+  }
+
   /** Back to idle (keeps the diagnostics). Not while a batch runs. */
   function reset(): void {
     if (running.value) return
-    clearSettle()
+    clearFinished()
     clearCancelGrace()
     if (buildId.value !== null) pastBuildIds.add(buildId.value)
     status.value = 'idle'
@@ -379,7 +412,7 @@ export const useBatchExportStore = defineStore('batchExport', () => {
 
   // Another project: the old one's diagnostics and batch results mean nothing there.
   workspace.onProjectChange(() => {
-    clearSettle()
+    clearFinished()
     clearCancelGrace()
     checkSeq += 1
     checking.value = false
@@ -395,8 +428,8 @@ export const useBatchExportStore = defineStore('batchExport', () => {
   })
 
   return {
-    status, buildId, runs, diagnostics, checking, checkError, startError, cancelRequested,
+    status, buildId, runs, diagnostics, checking, checkError, startError, revealError, cancelRequested,
     enabledProfiles, blockedIds, runnableIds, running, canRun,
-    runOf, nodeTitle, check, run, cancel, reset,
+    runOf, nodeTitle, check, run, cancel, reveal, reset,
   }
 })

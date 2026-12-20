@@ -122,13 +122,14 @@ func (ReferenceRule) Check(in Input) []PreFlightDiagnostic {
 	var out []PreFlightDiagnostic
 	for _, doc := range scoped {
 		file := "nodes/" + doc.NodeID + ".ast.json"
-		report := func(sev DiagnosticSeverity, msg, sugg string) {
+		report := func(sev DiagnosticSeverity, msg, sugg, anchor string) {
 			out = append(out, PreFlightDiagnostic{
 				RuleCode:   refRuleCode,
 				Severity:   sev,
 				FilePath:   file,
 				Message:    msg,
 				Suggestion: sugg,
+				AnchorID:   anchor,
 			})
 		}
 		anchors, refs := refWalk(doc.Doc)
@@ -136,16 +137,16 @@ func (ReferenceRule) Check(in Input) []PreFlightDiagnostic {
 			if n := scopeCount[a.id]; n > 1 {
 				report(SeverityError,
 					fmt.Sprintf("anchor %q at %s is defined %d times in this composition", a.id, nodePath(a.path), n),
-					refDuplicateSuggestion)
+					refDuplicateSuggestion, a.id)
 			}
 		}
 		for _, r := range refs {
 			at := fmt.Sprintf("crossRef at %s targets anchor %q in node %s", nodePath(r.path), r.anchorID, r.nodeID)
 			switch {
 			case !anchorsOf[r.nodeID][r.anchorID]:
-				report(SeverityError, at+", which is not found", refMissingSuggestion)
+				report(SeverityError, at+", which is not found", refMissingSuggestion, nearestAnchor(doc.Doc, r.path))
 			case !inScope(r.nodeID):
-				report(SeverityWarning, at+": target excluded from this composition", refExcludedSuggestion)
+				report(SeverityWarning, at+": target excluded from this composition", refExcludedSuggestion, nearestAnchor(doc.Doc, r.path))
 			}
 		}
 	}
@@ -203,11 +204,8 @@ func refScope(in Input) func(string) bool {
 // is one reference.
 func refWalk(root ast.Node) (anchors []refAnchor, refs []refCrossRef) {
 	ast.Walk(root, func(p []int, n ast.Node) bool {
-		switch n.Type {
-		case ast.NodeParagraph, ast.NodeHeading, ast.NodeBlockquote, ast.NodeSemanticContainer, ast.NodeBookImage:
-			if id, _ := n.Attrs[ast.AttrAnchorID].(string); id != "" {
-				anchors = append(anchors, refAnchor{id: id, path: p})
-			}
+		if id := refBlockAnchor(n); id != "" {
+			anchors = append(anchors, refAnchor{id: id, path: p})
 		}
 		prevSpan := ""
 		var prevRef *refCrossRef
@@ -233,6 +231,36 @@ func refWalk(root ast.Node) (anchors []refAnchor, refs []refCrossRef) {
 		return true
 	})
 	return anchors, refs
+}
+
+// refBlockAnchor returns the anchorId of n when n is a block that can carry one, or "".
+func refBlockAnchor(n ast.Node) string {
+	switch n.Type {
+	case ast.NodeParagraph, ast.NodeHeading, ast.NodeBlockquote, ast.NodeSemanticContainer, ast.NodeBookImage:
+		id, _ := n.Attrs[ast.AttrAnchorID].(string)
+		return id
+	}
+	return ""
+}
+
+// nearestAnchor returns the anchorId of the node at the Walk path p of root or, when it has
+// none, of its closest ancestor that has one: the place the editor opens for a diagnostic at p.
+// It is "" when no node on the path has an anchor.
+func nearestAnchor(root ast.Node, p []int) string {
+	found, n := "", root
+	for _, i := range p {
+		if i < 0 || i >= len(n.Content) {
+			return found
+		}
+		n = n.Content[i]
+		if id := refBlockAnchor(n); id != "" {
+			found = id
+		}
+		if id := refSpanAnchor(n); id != "" {
+			found = id
+		}
+	}
+	return found
 }
 
 // refSpanAnchor returns the anchorId of the first semanticSpan mark of c,

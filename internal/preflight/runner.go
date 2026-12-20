@@ -398,11 +398,11 @@ func readCustomPreamble(projectRoot, rel string) (string, *PreFlightDiagnostic) 
 		if errors.Is(err, fsutil.ErrPathTraversal) {
 			return "", diag(fmt.Sprintf("custom preamble %q is outside project", rel), astOutsideSuggestion)
 		}
-		return "", diag(fmt.Sprintf("custom preamble %q cannot be checked: %v", rel, err), astMissingSuggestion)
+		return "", diag(fmt.Sprintf("custom preamble %q cannot be checked: %s", rel, fsReason(err)), astMissingSuggestion)
 	}
 	root, err := os.OpenRoot(projectRoot)
 	if err != nil {
-		return "", diag(fmt.Sprintf("custom preamble %q cannot be checked: %v", rel, err), astMissingSuggestion)
+		return "", diag(fmt.Sprintf("custom preamble %q cannot be checked: %s", rel, fsReason(err)), astMissingSuggestion)
 	}
 	defer root.Close()
 	name := filepath.FromSlash(rel)
@@ -411,13 +411,13 @@ func readCustomPreamble(projectRoot, rel string) (string, *PreFlightDiagnostic) 
 	case errors.Is(err, fs.ErrNotExist):
 		return "", diag(fmt.Sprintf("custom preamble %q not found", rel), astMissingSuggestion)
 	case err != nil:
-		return "", diag(fmt.Sprintf("custom preamble %q cannot be checked: %v", rel, err), astMissingSuggestion)
+		return "", diag(fmt.Sprintf("custom preamble %q cannot be checked: %s", rel, fsReason(err)), astMissingSuggestion)
 	case !info.Mode().IsRegular():
 		return "", diag(fmt.Sprintf("custom preamble %q is not a regular file", rel), astMissingSuggestion)
 	}
 	data, err := root.ReadFile(name)
 	if err != nil {
-		return "", diag(fmt.Sprintf("custom preamble %q cannot be read: %v", rel, err), astMissingSuggestion)
+		return "", diag(fmt.Sprintf("custom preamble %q cannot be read: %s", rel, fsReason(err)), astMissingSuggestion)
 	}
 	return string(data), nil
 }

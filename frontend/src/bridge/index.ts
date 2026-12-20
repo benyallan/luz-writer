@@ -76,6 +76,7 @@ export const DocumentBridge = service<DocumentBridgeApi>('DocumentBridge', [
 
 export const TypographyBridge = service<TypographyBridgeApi>('TypographyBridge', [
   'ListEngines',
+  'RefreshEngines',
   'GetPreambleCatalog',
   'SolvePreamble',
   'SaveEngineConfig',
@@ -87,5 +88,6 @@ export const ExportBridge = service<ExportBridgeApi>('ExportBridge', [
   'RunPreFlightAllEnabled',
   'RunBatchExport',
   'CancelActiveBatchExport',
+  'RevealExport',
 ])
 export { wailsAppLifecycle, type AppLifecycle } from './appLifecycle'

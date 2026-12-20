@@ -23,4 +23,7 @@ type PreFlightDiagnostic struct {
 	Column     int                `json:"column,omitempty"`
 	Message    string             `json:"message"`
 	Suggestion string             `json:"suggestion,omitempty"`
+	// AnchorID names the anchor to open in the node of FilePath (D-45). It is empty when the
+	// place has no anchor, or when FilePath is not a node document.
+	AnchorID string `json:"anchorId,omitempty"`
 }

@@ -97,6 +97,16 @@ async function onEngineChange(next: string): Promise<void> {
   }
 }
 
+/** Result of the last "Detect again", shown next to the button. */
+const detected = ref('')
+
+async function detectAgain(): Promise<void> {
+  detected.value = ''
+  if (!(await store.refreshEngines())) return
+  const found = store.engines.filter((e) => e.available).map((e) => e.displayName)
+  detected.value = found.length > 0 ? `Found: ${found.join(', ')}` : 'No TeX engine was found on this computer'
+}
+
 const engineName = (id: string) => store.engines.find((e) => e.engineId === id)?.displayName ?? id
 
 /** The value a field shows: the user's value, else the solver's, else the catalog default. */
@@ -198,6 +208,20 @@ const asString = (v: unknown) => (v === null || v === undefined ? '' : String(v)
           {{ e.displayName }}{{ e.isDefault ? ' (default)' : '' }}{{ e.available ? '' : ' — not installed' }}
         </option>
       </select>
+      <button
+        type="button"
+        data-testid="luz-preamble-detect"
+        title="Look for TeX engines again, for example after installing TeX"
+        :disabled="store.refreshing"
+        @click="detectAgain"
+      >
+        {{ store.refreshing ? 'Detecting…' : 'Detect again' }}
+      </button>
+      <span
+        class="luz-preamble__note"
+        role="status"
+        data-testid="luz-preamble-detected"
+      >{{ detected }}</span>
     </div>
 
     <div

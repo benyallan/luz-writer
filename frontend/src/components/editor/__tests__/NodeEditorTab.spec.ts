@@ -4,13 +4,14 @@ import { createPinia, setActivePinia } from 'pinia'
 import { nextTick } from 'vue'
 import { setTransport, type Transport } from '../../../bridge'
 import { SAVE_DELAY_MS, useDocumentsStore, type DocJSON } from '../../../stores/documents'
+import { requestAnchor } from '../../../editor/revealAnchor'
 import type { WorkspaceTab } from '../../../layout/types'
 import { resolveTabKind } from '../../layout/tabRegistry'
 import NodeEditorTab from '../NodeEditorTab.vue'
 import App from '../../../App.vue'
 
 function para(text: string): DocJSON {
-  return { type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text }] }] }
+  return { type: 'doc', content: [{ type: 'paragraph', attrs: { anchorId: 'a1' }, content: [{ type: 'text', text }] }] }
 }
 
 class FakeTransport implements Transport {
@@ -188,6 +189,26 @@ describe('NodeEditorTab', () => {
     t.emit('document:updated', { nodeId: 'n1', originWindowId: 'main', revision: 2 }, 'main')
     await flushPromises()
     expect(text(w)).toBe('Hello world')
+  })
+
+  it('opens at the anchor requested for the tab, without changing the text (LW-210)', async () => {
+    const scroll = vi.fn()
+    const had = Element.prototype.scrollIntoView
+    Element.prototype.scrollIntoView = scroll
+    try {
+      requestAnchor('t1', 'missing')
+      mountTab('t1')
+      await flushPromises()
+      expect(scroll).not.toHaveBeenCalled()
+      requestAnchor('t2', 'a1')
+      const w = mountTab('t2')
+      await flushPromises()
+      expect(scroll).toHaveBeenCalledTimes(1)
+      expect((scroll.mock.contexts[0] as Element).textContent).toBe(text(w))
+      expect(t.saves()).toEqual([])
+    } finally {
+      Element.prototype.scrollIntoView = had
+    }
   })
 
   it('toolbar toggles bold on the selection', async () => {

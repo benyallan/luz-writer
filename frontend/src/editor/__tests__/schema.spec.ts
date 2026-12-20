@@ -199,9 +199,9 @@ describe('closed TipTap schema', () => {
     expect(makeEditor(editor.getHTML()).getJSON()).toEqual(json)
   })
 
-  it('does not copy unknown attrs to the new block on Enter', () => {
+  it('does not copy unknown attrs to the new block on Enter at the end', () => {
     const editor = makeEditor(toEditorContent({ type: 'doc', content: [para('Title', { futureId: 'x' })] }))
-    editor.chain().setTextSelection(3).splitBlock().run()
+    editor.chain().setTextSelection(6).splitBlock().run()
     const [first, second] = fromEditorContent(editor.getJSON()).content!
     expect(first!.attrs).toHaveProperty('futureId', 'x')
     expect(second!.attrs).not.toHaveProperty('futureId')

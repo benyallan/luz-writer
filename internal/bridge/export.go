@@ -13,6 +13,8 @@ import (
 	domain "github.com/benyallan/luz-writer/internal/domain/workspace"
 	"github.com/benyallan/luz-writer/internal/events"
 	"github.com/benyallan/luz-writer/internal/exporter"
+	"github.com/benyallan/luz-writer/internal/platform/filemanager"
+	"github.com/benyallan/luz-writer/internal/platform/fsutil"
 	"github.com/benyallan/luz-writer/internal/platform/ids"
 	"github.com/benyallan/luz-writer/internal/preflight"
 	"github.com/benyallan/luz-writer/internal/workspace"
@@ -25,6 +27,8 @@ type ExportWorkspace interface {
 	Active() (*domain.ProjectManifest, error)
 	// SaveExportProfiles validates and atomically saves the project's export profiles.
 	SaveExportProfiles([]domain.ExportProfile) error
+	// Root returns the directory of the open project.
+	Root() (string, error)
 }
 
 // PreflightRunner runs the preflight rules of one profile. *preflight.Runner satisfies it.
@@ -55,6 +59,8 @@ type ExportDeps struct {
 	// CancelWait bounds how long CancelActiveBatchExport waits for the cancelled batch to
 	// finish. Zero means DefaultCancelWait.
 	CancelWait time.Duration
+	// Reveal shows an absolute path in the file manager. Nil uses filemanager.Reveal.
+	Reveal func(path string) error
 }
 
 // DefaultCancelWait is the default ExportDeps.CancelWait.
@@ -133,6 +139,7 @@ func NewExportBridge(deps ExportDeps) *ExportBridge {
 	}
 	if deps.Workspace != nil {
 		bd.Manifest = deps.Workspace
+		bd.Root = deps.Workspace.Root
 	}
 	b.batch = exporter.NewBatchExporter(bd)
 	return b
@@ -331,7 +338,8 @@ func (b *ExportBridge) preflight(ctx context.Context, p domain.ExportProfile) ([
 // RunBatchExport starts exporting profileIDs, or every enabledInBatch profile when the list
 // is empty, and returns the batch id at once; the batch runs in the background and reports
 // through export:started, export:progress, export:preflight, export:completed and
-// export:failed, each carrying the batch id as buildId.
+// export:failed, each carrying the batch id as buildId. export:batch-finished ends it: exactly
+// one per started batch, after all the others, when a new batch may start (D-45).
 //
 // Errors, and no batch started: no project open (ERR_PROJECT_NOT_OPEN); a batch already
 // running (ERR_VALIDATION_FAILED, details.activeBatchId); no profile given and none enabled
@@ -367,6 +375,8 @@ func (b *ExportBridge) RunBatchExport(profileIDs []string) (string, error) {
 }
 
 func (b *ExportBridge) run(ctx context.Context, a *activeBatch, profileIDs []string) {
+	// Last, so CancelActiveBatchExport returns after export:batch-finished was published.
+	defer close(a.done)
 	defer func() {
 		if r := recover(); r != nil {
 			slog.Error("bridge: export batch panicked", "batchId", a.id, "panic", r)
@@ -376,10 +386,50 @@ func (b *ExportBridge) run(ctx context.Context, a *activeBatch, profileIDs []str
 			b.active = nil
 		}
 		b.mu.Unlock()
+		cancelled := ctx.Err() != nil
 		a.cancel()
-		close(a.done)
+		b.publish(events.TopicExportBatchFinished, exporter.ExportBatchFinishedPayload{BuildID: a.id, Cancelled: cancelled})
 	}()
 	b.batch.RunBatch(ctx, profileIDs)
+}
+
+// RevealExport shows an exported file in the file manager of the operating system (D-45).
+// outputPath is BuildCompletedEvent.OutputPath: project-relative, so no absolute path crosses
+// the bridge (I-01). The file is never opened or run.
+//
+// Errors: no project open is ERR_PROJECT_NOT_OPEN; a path that leaves the project is
+// ERR_PATH_TRAVERSAL; an empty path, or a file that no longer exists, is ERR_VALIDATION_FAILED;
+// a file manager that does not start is ERR_INTERNAL.
+func (b *ExportBridge) RevealExport(outputPath string) error {
+	if b.deps.Workspace == nil {
+		return MapExportError(workspace.ErrProjectNotOpen)
+	}
+	root, err := b.deps.Workspace.Root()
+	if err != nil {
+		return MapExportError(err)
+	}
+	if outputPath == "" {
+		return &BridgeError{Code: ErrValidationFailed, Message: "no exported file was given"}
+	}
+	path, err := fsutil.SafeJoin(root, outputPath)
+	if err != nil {
+		return MapExportError(err)
+	}
+	if _, err := os.Stat(path); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return &BridgeError{Code: ErrValidationFailed, Message: "the exported file no longer exists"}
+		}
+		return MapExportError(err)
+	}
+	reveal := b.deps.Reveal
+	if reveal == nil {
+		reveal = filemanager.Reveal
+	}
+	if err := reveal(path); err != nil {
+		slog.Error("bridge: reveal export", "error", err)
+		return &BridgeError{Code: ErrInternal, Message: "the file manager could not be opened"}
+	}
+	return nil
 }
 
 func anyEnabled(ps []domain.ExportProfile) bool {

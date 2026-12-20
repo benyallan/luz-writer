@@ -10,7 +10,7 @@ import (
 //
 // BuildID is the batch id RunBatch returns, shared by every event of one batch. PageCount is
 // 0 for formats without pages (epub, tex-bundle). The trim and bleed values come from the
-// profile's PageGeometry. OutputPath is absolute and inside the project root.
+// profile's PageGeometry. OutputPath is project-relative with "/" separators (D-45, I-01).
 type BuildCompletedEvent struct {
 	BuildID      string                  `json:"buildId"`
 	ProjectID    string                  `json:"projectId"`
@@ -24,6 +24,14 @@ type BuildCompletedEvent struct {
 	BleedMm      float64                 `json:"bleedMm"`
 	DurationMs   int64                   `json:"durationMs"`
 	PluginData   workspace.PluginDataMap `json:"pluginData,omitempty"`
+}
+
+// ExportBatchFinishedPayload is published on export:batch-finished exactly once per started
+// batch, after the last event of every profile, when a new batch may start (D-45). Cancelled is
+// true when the batch was cancelled before it ended.
+type ExportBatchFinishedPayload struct {
+	BuildID   string `json:"buildId"`
+	Cancelled bool   `json:"cancelled"`
 }
 
 // ExportStartedPayload is published on export:started when a worker picks up a profile.
