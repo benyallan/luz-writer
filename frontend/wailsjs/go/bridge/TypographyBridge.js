@@ -10,6 +10,10 @@ export function ListEngines() {
   return window['go']['bridge']['TypographyBridge']['ListEngines']();
 }
 
+export function RefreshEngines() {
+  return window['go']['bridge']['TypographyBridge']['RefreshEngines']();
+}
+
 export function SaveEngineConfig(arg1) {
   return window['go']['bridge']['TypographyBridge']['SaveEngineConfig'](arg1);
 }

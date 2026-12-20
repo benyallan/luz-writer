@@ -53,6 +53,8 @@ export class FakeTypography implements Transport {
   held: (() => void)[] = []
   /** Options appended to the catalog (e.g. a dimension control for one test). */
   extraCatalog: unknown[] = []
+  /** What RefreshEngines finds; an Error-like value with a code rejects. */
+  refreshed: unknown = ENGINES
   /** When set, SaveEngineConfig rejects with it. */
   saveError: unknown = null
   call<T>(method: string, args: unknown[]): Promise<T> {
@@ -60,6 +62,8 @@ export class FakeTypography implements Transport {
     switch (method) {
       case 'TypographyBridge.ListEngines':
         return Promise.resolve(ENGINES as T)
+      case 'TypographyBridge.RefreshEngines':
+        return Array.isArray(this.refreshed) ? Promise.resolve(this.refreshed as T) : Promise.reject(this.refreshed)
       case 'TypographyBridge.GetPreambleCatalog':
         return Promise.resolve([...CATALOG, ...this.extraCatalog] as T)
       case 'TypographyBridge.SaveEngineConfig':

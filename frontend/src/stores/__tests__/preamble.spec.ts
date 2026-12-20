@@ -43,6 +43,16 @@ describe('usePreambleStore', () => {
     expect(t.count('ListEngines')).toBe(2)
   })
 
+  it('refreshEngines waits for a running load, so the new list is not replaced by the old one', async () => {
+    const s = usePreambleStore()
+    t.refreshed = ENGINES.map((e) => ({ ...e, available: true }))
+    const loading = s.load()
+    expect(await s.refreshEngines()).toBe(true)
+    await loading
+    expect(s.engines.every((e) => e.available)).toBe(true)
+    expect(s.catalog).toHaveLength(CATALOG.length)
+  })
+
   it('gives a reason for unavailable engines', () => {
     expect(engineUnavailableReason(ENGINES[1] as never)).toBe('XeLaTeX is not installed on this computer')
     expect(engineUnavailableReason(ENGINES[0] as never)).toBeNull()
