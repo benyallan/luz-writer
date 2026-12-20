@@ -886,3 +886,94 @@ func TestSolver_Solve_CompilesWithTeX(t *testing.T) {
 		}
 	}
 }
+
+// D-43: the project language sets the default of core.babel; an explicit value wins.
+func TestSolver_Solve_ProjectLanguage(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		tag, want string
+		unknown   bool
+	}{
+		{tag: "", want: "brazilian"},
+		{tag: "  ", want: "brazilian"},
+		{tag: "pt", want: "brazilian"},
+		{tag: "pt-BR", want: "brazilian"},
+		{tag: "pt-PT", want: "portuguese"},
+		{tag: "PT-pt", want: "portuguese"},
+		{tag: "pt_PT", want: "portuguese"},
+		{tag: "pt-Latn-PT", want: "portuguese"},
+		{tag: "pt-BR-x-pt", want: "brazilian"},
+		{tag: "en", want: "english"},
+		{tag: "en-GB", want: "english"},
+		{tag: "es-419", want: "spanish"},
+		{tag: "fr-CA", want: "french"},
+		{tag: "de-AT", want: "german"},
+		{tag: "it", want: "italian"},
+		{tag: "eng", want: "brazilian", unknown: true},
+		{tag: "ja", want: "brazilian", unknown: true},
+	}
+	for _, c := range cases {
+		t.Run(c.tag, func(t *testing.T) {
+			t.Parallel()
+			res, err := svCoreSolver(t).Solve(SolveInput{Language: c.tag})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if w := `\usepackage[` + c.want + `]{babel}`; !strings.Contains(res.PreambleTex, w) {
+				t.Errorf("no %s in:\n%s", w, res.PreambleTex)
+			}
+			warned := len(res.Issues) == 1 && res.Issues[0].Code == IssueUnknownLanguage &&
+				res.Issues[0].Severity == SeverityWarning && res.Issues[0].OptionA == CoreBabelID
+			if warned != c.unknown || (!c.unknown && len(res.Issues) != 0) {
+				t.Errorf("issues = %+v, want a language warning: %v", res.Issues, c.unknown)
+			}
+		})
+	}
+
+	t.Run("explicit value wins, with no warning", func(t *testing.T) {
+		t.Parallel()
+		for _, tag := range []string{"en", "ja"} {
+			res, err := svCoreSolver(t).Solve(SolveInput{Language: tag, UserValues: map[string]any{CoreBabelID: "french"}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(res.PreambleTex, `\usepackage[french]{babel}`) || len(res.Issues) != 0 {
+				t.Errorf("%s: issues %+v, preamble:\n%s", tag, res.Issues, res.PreambleTex)
+			}
+		}
+	})
+	t.Run("switched off stays off", func(t *testing.T) {
+		t.Parallel()
+		res, err := svCoreSolver(t).Solve(SolveInput{Language: "en", UserValues: map[string]any{CoreBabelID: nil, CoreCsquotesID: false}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(res.PreambleTex, "{babel}") {
+			t.Errorf("babel rendered:\n%s", res.PreambleTex)
+		}
+	})
+	t.Run("invalid value falls back to the project language", func(t *testing.T) {
+		t.Parallel()
+		res, err := svCoreSolver(t).Solve(SolveInput{Language: "en", UserValues: map[string]any{CoreBabelID: "klingon"}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(res.PreambleTex, `\usepackage[english]{babel}`) {
+			t.Errorf("preamble:\n%s", res.PreambleTex)
+		}
+	})
+	t.Run("the catalog is not changed", func(t *testing.T) {
+		t.Parallel()
+		s := svCoreSolver(t)
+		if _, err := s.Solve(SolveInput{Language: "en"}); err != nil {
+			t.Fatal(err)
+		}
+		res, err := s.Solve(SolveInput{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(res.PreambleTex, `[brazilian]{babel}`) {
+			t.Errorf("a solve changed the shared catalog:\n%s", res.PreambleTex)
+		}
+	})
+}

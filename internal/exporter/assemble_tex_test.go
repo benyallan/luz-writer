@@ -648,7 +648,7 @@ func TestFeatureOptions_ExistInCoreCatalog(t *testing.T) {
 
 func TestSolvePreamble_UnknownFeature(t *testing.T) {
 	t.Parallel()
-	_, err := solvePreamble(testProfile(), coreSolver(t), nil, texgen.FeatureSet{"brand_new": true})
+	_, err := solvePreamble(testProfile(), coreSolver(t), nil, texgen.FeatureSet{"brand_new": true}, "")
 	if !errors.Is(err, ErrUnknownTexFeature) {
 		t.Errorf("err = %v, want ErrUnknownTexFeature", err)
 	}

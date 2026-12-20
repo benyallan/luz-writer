@@ -31,12 +31,15 @@ const IssueInvalidValue = "INVALID_VALUE"
 // options are ignored (hidden options are driven only by their defaults,
 // Forced, Requires and, for core.geometry, the export profile). Forced holds
 // the options the document needs (DetectFeatures); a true entry activates the
-// option before stage 2.
+// option before stage 2. Language is the project's defaultLanguage (BCP 47):
+// it sets the default of core.babel (D-43), which a core.babel entry in
+// UserValues still overrides; "" keeps the catalog default.
 type SolveInput struct {
 	EngineID   string
 	UserValues map[string]any
 	Forced     map[string]bool
 	Mode       SolveMode
+	Language   string
 }
 
 // SolveResult is the outcome of a solver run (D-06). Options, Issues and
@@ -123,12 +126,16 @@ func (s *Solver) solve(in SolveInput, geometry *string) (SolveResult, error) {
 	res := emptyResult(eng.ID)
 
 	opts := s.cat.All() // sorted by (Weight, ID): independent of registration order
+	langIssues := applyLanguage(opts, in.Language)
 	cat := make(map[string]PreambleOption, len(opts))
 	for _, o := range opts {
 		cat[o.ID] = o
 	}
 
 	user, issues := sanitizeUserValues(cat, in.UserValues)
+	if _, chosen := user[CoreBabelID]; !chosen {
+		issues = append(issues, langIssues...)
+	}
 	if geometry != nil {
 		if _, ok := cat[CoreGeometryID]; ok {
 			user[CoreGeometryID] = *geometry

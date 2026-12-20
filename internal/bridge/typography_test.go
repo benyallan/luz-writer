@@ -535,7 +535,8 @@ func TestSaveEngineConfig_NoProjectOpen(t *testing.T) {
 // I/O error.
 type failingStore struct{ err error }
 
-func (failingStore) Root() (string, error) { return os.TempDir(), nil }
+func (failingStore) Root() (string, error)                       { return os.TempDir(), nil }
+func (failingStore) Active() (*workspace.ProjectManifest, error) { return nil, os.ErrInvalid }
 func (s failingStore) SaveEngineConfig(workspace.EngineConfiguration) (*workspace.ProjectManifest, error) {
 	return nil, s.err
 }
@@ -672,5 +673,39 @@ func TestSaveEngineConfig_UnreadablePreambleFolderIsInternal(t *testing.T) {
 	be := wantCode(t, f.b.SaveEngineConfig(cfg), ErrInternal)
 	if strings.Contains(be.Message, f.dir) {
 		t.Errorf("the project path leaks: %q", be.Message)
+	}
+}
+
+// D-43: the preview uses the open project's language, like the export does.
+func TestSolvePreamble_ProjectLanguage(t *testing.T) {
+	t.Parallel()
+	ws := wsvc.NewService(nil, nil)
+	t.Cleanup(func() { _ = ws.Close() })
+	b, err := NewTypographyBridge(TypographyDeps{Workspace: ws, Events: events.NewHub(), Probe: fakeProbe{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	babel := func() string {
+		t.Helper()
+		res, err := b.SolvePreamble("", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, o := range res.Options {
+			if o.ID == solver.CoreBabelID {
+				v, _ := o.Value.(string)
+				return v
+			}
+		}
+		return ""
+	}
+	if got := babel(); got != "brazilian" {
+		t.Errorf("no project: babel = %q, want the catalog default", got)
+	}
+	if _, err := ws.Create(filepath.Join(t.TempDir(), "book"), "Book", "en"); err != nil {
+		t.Fatal(err)
+	}
+	if got := babel(); got != "english" {
+		t.Errorf("English project: babel = %q, want english", got)
 	}
 }
