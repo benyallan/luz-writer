@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -726,5 +727,65 @@ func TestAnnotation_SuggestionFieldsJSON(t *testing.T) {
 	}
 	if len(out.PluginData) != 0 {
 		t.Fatalf("pluginData = %v, want empty", out.PluginData)
+	}
+}
+
+// quoteChain is a valid document with k nested blockquotes around one paragraph: the paragraph
+// sits at depth k+1 and its text node at depth k+2.
+func quoteChain(k int) ast.NodeDocument {
+	n := ast.Node{Type: ast.NodeParagraph, Content: []ast.Node{{Type: ast.NodeText, Text: "x"}}}
+	for range k {
+		n = ast.Node{Type: ast.NodeBlockquote, Content: []ast.Node{n}}
+	}
+	d := ast.NewEmptyDocument("01J00000000000000000000001")
+	d.Doc.Content = []ast.Node{n}
+	return d
+}
+
+// LW-123: nesting up to MaxNestingDepth is valid; one level more is one error at the first
+// node too deep, whose subtree is not visited.
+func TestValidate_MaxNestingDepth(t *testing.T) {
+	t.Parallel()
+	if err := ast.Validate(quoteChain(ast.MaxNestingDepth-2), nil); err != nil {
+		t.Fatalf("depth %d: %v", ast.MaxNestingDepth, err)
+	}
+	path := "doc" + strings.Repeat(".content[0]", ast.MaxNestingDepth+1)
+	wantOne(t, ast.Validate(quoteChain(ast.MaxNestingDepth-1), nil), path, "deeper than 128 levels")
+	// Two too-deep branches still give one error.
+	two := quoteChain(ast.MaxNestingDepth + 5)
+	two.Doc.Content = append(two.Doc.Content, two.Doc.Content[0])
+	wantOne(t, ast.Validate(two, nil), path, "deeper than")
+}
+
+// LW-123: a small but deep document no longer makes Validate allocate quadratically (876 MB at
+// depth 8,000 before the cap).
+func TestValidate_DeepNestingMemoryIsBounded(t *testing.T) {
+	doc := quoteChain(200_000)
+	var before, after runtime.MemStats
+	runtime.GC()
+	runtime.ReadMemStats(&before)
+	err := ast.Validate(doc, nil)
+	runtime.ReadMemStats(&after)
+	if err == nil {
+		t.Fatal("depth 200,000 validated")
+	}
+	if got := after.TotalAlloc - before.TotalAlloc; got > 5<<20 {
+		t.Errorf("Validate allocated %d bytes at depth 200,000, want under 5 MiB", got)
+	}
+}
+
+// LW-123: depth is per path, not a count of visited nodes: a wide, shallow document is valid,
+// and a branch near the cap after many siblings still passes.
+func TestValidate_WideDocumentIsNotTooDeep(t *testing.T) {
+	t.Parallel()
+	d := quoteChain(ast.MaxNestingDepth - 2)
+	deep := d.Doc.Content[0]
+	d.Doc.Content = nil
+	for range 3 * ast.MaxNestingDepth {
+		d.Doc.Content = append(d.Doc.Content, ast.Node{Type: ast.NodeParagraph, Content: []ast.Node{{Type: ast.NodeText, Text: "x"}}})
+	}
+	d.Doc.Content = append(d.Doc.Content, deep)
+	if err := ast.Validate(d, nil); err != nil {
+		t.Fatalf("wide document: %v", err)
 	}
 }

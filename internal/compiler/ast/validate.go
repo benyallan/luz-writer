@@ -76,6 +76,12 @@ func (e ValidationErrors) Unwrap() error { return ErrValidationFailed }
 // limit is hit, a final entry at path "" says the list was truncated.
 const maxValidationErrors = 100
 
+// MaxNestingDepth is the deepest a node may sit below the doc node (the doc node is depth 0).
+// Real documents stay far below it (ten nested lists are depth 20); the cap keeps Validate's
+// memory linear in document size, since each node's error path grows with its depth, and it
+// protects the recursive emitters that run on validated documents (LW-123).
+const MaxNestingDepth = 128
+
 // Closed attr vocabularies.
 var (
 	textAligns    = []string{TextAlignInherit, TextAlignLeft, TextAlignCenter, TextAlignRight, TextAlignJustify}
@@ -129,6 +135,9 @@ var (
 //     originalText, proposedText, rationale and status are set only when kind is suggestion,
 //     and status, when set, is pending|accepted|rejected (D-31).
 //
+// Nodes deeper than MaxNestingDepth are not validated: the first one gives a single error at
+// its path, and the subtree below it is skipped.
+//
 // A safe anchor is 1..128 ASCII characters from [A-Za-z0-9._:-] starting with a letter or
 // digit, so it can be emitted inside \label{} and \ref{} as is.
 //
@@ -155,6 +164,9 @@ type validator struct {
 	roles RoleCatalog
 	errs  ValidationErrors
 	full  bool
+	// depth of the node being validated (doc = 0); tooDeep once MaxNestingDepth was reported
+	depth   int
+	tooDeep bool
 	// first path seen for each id, by id set
 	labels      map[string]string
 	footnotes   map[string]string
@@ -215,6 +227,15 @@ func nodeKind(t string) int {
 // node validates n, already known to be of a closed type and allowed at path, and its subtree.
 // inFootnote is true below a footnote.
 func (v *validator) node(n Node, path string, inFootnote bool) {
+	if v.depth > MaxNestingDepth {
+		if !v.tooDeep {
+			v.tooDeep = true
+			v.fail(path, "nesting is deeper than %d levels", MaxNestingDepth)
+		}
+		return
+	}
+	v.depth++
+	defer func() { v.depth-- }()
 	kind := nodeKind(n.Type)
 	if n.Type != NodeText && n.Text != "" {
 		v.fail(path+".text", "only text nodes carry text")
