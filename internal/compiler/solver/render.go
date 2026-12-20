@@ -10,6 +10,8 @@ import (
 	"strconv"
 	"strings"
 	"text/template"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/benyallan/luz-writer/internal/compiler/texgen"
 )
@@ -31,7 +33,13 @@ var texDimension = regexp.MustCompile(`^-?(\d+(\.\d*)?|\.\d+)(pt|mm|cm|in|bp|pc|
 //   - select: the chosen choice value, a string that must equal one of
 //     o.Choices; a number is accepted when its decimal string is a choice
 //     (D-26: numeric defaults with "1".."4" choices);
-//   - text, font-picker: a string, returned escaped with texgen.EscapeTeX;
+//   - text: a string, returned escaped with texgen.EscapeTeX;
+//   - font-picker: a font name or file name, returned as is: it reaches
+//     fontspec, which reads it as a name and never typesets it, so EscapeTeX's
+//     quote and ligature mappings would change the name ("My_Font.otf" would
+//     become "My\_Font.otf"). A value holding a TeX special character
+//     (\ { } % # $ & ^ ~) or a control character is refused instead (D-33,
+//     amended by LW-199);
 //   - number: a finite number (int, float or json.Number), returned as float64;
 //   - dimension: a TeX dimension string such as "12pt" or "-1.5mm".
 //
@@ -54,12 +62,24 @@ func NormalizeValue(o PreambleOption, v any) (any, error) {
 			return nil, invalid("is not one of the choices")
 		}
 		return s, nil
-	case ControlText, ControlFontPicker:
+	case ControlText:
 		s, ok := v.(string)
 		if !ok {
 			return nil, invalid("is not a string")
 		}
 		return texgen.EscapeTeX(s), nil
+	case ControlFontPicker:
+		s, ok := v.(string)
+		if !ok {
+			return nil, invalid("is not a string")
+		}
+		if !utf8.ValidString(s) {
+			return nil, invalid("is not valid UTF-8")
+		}
+		if i := strings.IndexFunc(s, notFontNameRune); i >= 0 {
+			return nil, invalid(fmt.Sprintf("has %q, which a font name cannot hold", []rune(s[i:])[0]))
+		}
+		return s, nil
 	case ControlNumber:
 		f, ok := toFloat(v)
 		if !ok {
@@ -196,4 +216,11 @@ func renderPreamble(cat map[string]PreambleOption, st map[string]*OptionState, o
 		b.WriteByte('\n')
 	}
 	return b.String(), nil
+}
+
+// notFontNameRune reports a rune a font-picker value may not hold: a TeX special character,
+// which would end or escape the fontspec argument, or a control character (including the
+// Unicode format characters, which a font name never needs).
+func notFontNameRune(r rune) bool {
+	return strings.ContainsRune(`\{}%#$&^~`, r) || unicode.IsControl(r) || unicode.Is(unicode.Cf, r)
 }

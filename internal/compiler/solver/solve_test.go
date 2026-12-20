@@ -579,7 +579,14 @@ func TestSolver_NormalizeValue(t *testing.T) {
 		{"select bool", ControlSelect, true, nil, true},
 		{"text escaped", ControlText, `a]b{c}\d%`, `a]b\{c\}\textbackslash{}d\%`, false},
 		{"text number", ControlText, 3, nil, true},
-		{"font escaped", ControlFontPicker, "Foo_Bar", `Foo\_Bar`, false},
+		{"font name as is", ControlFontPicker, "My_Font--Bold's (x).otf", "My_Font--Bold's (x).otf", false},
+		{"font with &", ControlFontPicker, "A & B", nil, true},
+		{"font with brace", ControlFontPicker, "A}", nil, true},
+		{"font with backslash", ControlFontPicker, `A\input`, nil, true},
+		{"font with percent", ControlFontPicker, "A%", nil, true},
+		{"font with control", ControlFontPicker, "A\nB", nil, true},
+		{"font with format char", ControlFontPicker, "A\u200bB", nil, true},
+		{"font invalid utf8", ControlFontPicker, "A\xff", nil, true},
 		{"number int", ControlNumber, 2, 2.0, false},
 		{"number float", ControlNumber, 1.5, 1.5, false},
 		{"number json", ControlNumber, json.Number("3"), 3.0, false},
@@ -696,8 +703,10 @@ func svRenderValues(o PreambleOption) []any {
 	switch o.Control {
 	case ControlToggle:
 		vals = append(vals, true, false)
-	case ControlText, ControlFontPicker:
+	case ControlText:
 		vals = append(vals, "Some Font & {Co}")
+	case ControlFontPicker:
+		vals = append(vals, "My_Font--Bold's (x).otf")
 	case ControlNumber:
 		vals = append(vals, 3)
 	}

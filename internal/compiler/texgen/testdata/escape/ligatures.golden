@@ -1,8 +1,8 @@
 in:  "Páginas 10--20 e 1990---2000."
-out: Páginas 10-\kern0pt-20 e 1990-\kern0pt-\kern0pt-2000.
+out: Páginas 10\mbox{-\kern0pt{}-}20 e 1990\mbox{-\kern0pt{}-\kern0pt{}-}2000.
 
 in:  "Ele disse: \"sim\" -- e 'não'."
-out: Ele disse: \textquotedbl{}sim\textquotedbl{} -\kern0pt- e \textquotesingle{}não\textquotesingle{}.
+out: Ele disse: \textquotedbl{}sim\textquotedbl{} \mbox{-\kern0pt{}-} e \textquotesingle{}não\textquotesingle{}.
 
 in:  "``citação à moda TeX''"
 out: \textasciigrave{}\textasciigrave{}citação à moda TeX\textquotesingle{}\textquotesingle{}
@@ -20,8 +20,8 @@ in:  "Já tipografado: “aspas”, ‘simples’, – e —, «assim»."
 out: Já tipografado: “aspas”, ‘simples’, – e —, «assim».
 
 in:  "-\x00- e -\n-"
-out: -\kern0pt- e - -
+out: \mbox{-\kern0pt{}-} e - -
 
 in:  "\\{}$&#^_%~ com \"aspas\" e --"
-out: \textbackslash{}\{\}\$\&\#\textasciicircum{}\_\%\textasciitilde{} com \textquotedbl{}aspas\textquotedbl{} e -\kern0pt-
+out: \textbackslash{}\{\}\$\&\#\textasciicircum{}\_\%\textasciitilde{} com \textquotedbl{}aspas\textquotedbl{} e \mbox{-\kern0pt{}-}
 
