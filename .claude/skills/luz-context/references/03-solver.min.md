@@ -25,7 +25,7 @@ ID convention(derived):"<namespace>.<name>" e.g. core.geometry,core.hyperref
 250-399 typography(microtype,setspace,indentfirst vs parskip)
 400-499 core AST infra(xcolor,graphicx,booktabs,tabularx,ulem normalem)
 500-699 domain/plugins(paracol,biblatex,amsmath,amsthm,custom envs)
-700-899 headers/titles/toc(fancyhdr,titlesec,tocloft,tocdepth)
+700-899 headers/titles/toc(fancyhdr,titlesec,titlepage D-42,tocloft,tocdepth)
 900-999 mandatory post-load(hyperref,bookmark,cleveref)
 
 ## SOLVER 4 STAGES (§4) input:engineId,userValues map[string]any
