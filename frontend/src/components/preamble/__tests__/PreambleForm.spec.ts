@@ -4,7 +4,7 @@ import { createPinia, setActivePinia } from 'pinia'
 import { defineComponent, h, ref } from 'vue'
 import { setTransport } from '../../../bridge'
 import { SOLVE_DELAY_MS, type PreambleConfig } from '../../../stores/preamble'
-import { FakeTypography } from '../../../stores/__tests__/preambleFixtures'
+import { ENGINES, FakeTypography } from '../../../stores/__tests__/preambleFixtures'
 import PreambleForm from '../PreambleForm.vue'
 
 let t: FakeTypography
@@ -97,6 +97,33 @@ describe('PreambleForm', () => {
     expect(xe.attributes('title')).toBe('XeLaTeX is not installed on this computer')
     expect(xe.text()).toContain('not installed')
     expect(w.get('[data-testid="luz-preamble-engine-lualatex"]').attributes('disabled')).toBeUndefined()
+  })
+
+  it('Detect again enables an engine installed meanwhile and says what it found (LW-189)', async () => {
+    await mountForm()
+    const button = w.get('[data-testid="luz-preamble-detect"]')
+    const detected = () => w.get('[data-testid="luz-preamble-detected"]').text()
+    t.refreshed = ENGINES.map((e) => ({ ...e, available: true }))
+    await button.trigger('click')
+    await flushPromises()
+    expect(t.count('RefreshEngines')).toBe(1)
+    expect(button.attributes('disabled')).toBeUndefined()
+    expect(w.get('[data-testid="luz-preamble-engine-xelatex"]').attributes('disabled')).toBeUndefined()
+    expect(detected()).toBe('Found: LuaLaTeX, XeLaTeX, pdfLaTeX')
+
+    t.refreshed = ENGINES.map((e) => ({ ...e, available: false }))
+    await button.trigger('click')
+    await flushPromises()
+    expect(detected()).toContain('No TeX engine was found')
+
+    t.refreshed = { code: 'ERR_INTERNAL', message: 'boom' }
+    await button.trigger('click')
+    await flushPromises()
+    expect(detected()).toBe('')
+    expect(w.get('[data-testid="luz-preamble-load-error"]').text()).toContain('boom')
+    expect(button.attributes('disabled')).toBeUndefined()
+    // Looking for engines never edits the profile.
+    expect(model.value.engineId).toBe('lualatex')
   })
 
   it('switching engine keeps compatible values, lists dropped ones and disables their fields', async () => {

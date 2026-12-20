@@ -31,7 +31,10 @@ func CoreCatalog() []solver.PreambleOption {
 // EngineProber reports the status of the registered TeX engines. *engines.EngineProbe
 // implements it.
 type EngineProber interface {
+	// ProbeAll returns the cached result, probing only the first time.
 	ProbeAll(ctx context.Context) []engines.EngineStatus
+	// Refresh probes again and replaces the cached result.
+	Refresh(ctx context.Context) []engines.EngineStatus
 }
 
 // EngineConfigStore is the part of the workspace service TypographyBridge uses.
@@ -115,11 +118,24 @@ func NewTypographyBridge(deps TypographyDeps) (*TypographyBridge, error) {
 // ListEngines returns the status of every registered engine, in registry order. The first call
 // probes the engine binaries; later calls return the cached result.
 func (b *TypographyBridge) ListEngines() ([]engines.EngineStatus, error) {
-	st := b.probe.ProbeAll(b.ctx)
+	return nonNilStatuses(b.probe.ProbeAll(b.ctx)), nil
+}
+
+// RefreshEngines probes the engine binaries again, ignoring the cached result, and returns the
+// new status of every registered engine, in registry order (D-46). ListEngines and the exports
+// use the new result from then on, so TeX installed while the app runs is found without a
+// restart, as long as it is in a directory the app already searches: the PATH of a running
+// process does not change.
+func (b *TypographyBridge) RefreshEngines() ([]engines.EngineStatus, error) {
+	return nonNilStatuses(b.probe.Refresh(b.ctx)), nil
+}
+
+// nonNilStatuses returns st, or an empty slice for nil, so the JSON is always an array.
+func nonNilStatuses(st []engines.EngineStatus) []engines.EngineStatus {
 	if st == nil {
-		st = []engines.EngineStatus{}
+		return []engines.EngineStatus{}
 	}
-	return st, nil
+	return st
 }
 
 // GetPreambleCatalog returns the effective catalog (Core plus active plugin options), sorted by

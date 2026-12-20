@@ -76,6 +76,7 @@ export const DocumentBridge = service<DocumentBridgeApi>('DocumentBridge', [
 
 export const TypographyBridge = service<TypographyBridgeApi>('TypographyBridge', [
   'ListEngines',
+  'RefreshEngines',
   'GetPreambleCatalog',
   'SolvePreamble',
   'SaveEngineConfig',

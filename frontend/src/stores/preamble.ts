@@ -82,6 +82,7 @@ export const usePreambleStore = defineStore('preamble', () => {
   const catalog = shallowRef<solver.PreambleOption[]>([])
   const loaded = ref(false)
   const loading = ref(false)
+  const refreshing = ref(false)
   const error = ref<BridgeError | null>(null)
   let pending: Promise<void> | null = null
 
@@ -111,7 +112,25 @@ export const usePreambleStore = defineStore('preamble', () => {
     return pending
   }
 
-  return { engines, catalog, groups, optionById, defaultEngineId, loaded, loading, error, load }
+  /** Looks for the TeX engines again, e.g. after installing TeX (D-46). True when it worked. */
+  async function refreshEngines(): Promise<boolean> {
+    if (refreshing.value) return false
+    refreshing.value = true
+    try {
+      // A load still running would put the old list back.
+      await pending
+      engines.value = (await TypographyBridge.RefreshEngines()) ?? []
+      error.value = null
+      return true
+    } catch (err) {
+      error.value = toBridgeError(err)
+      return false
+    } finally {
+      refreshing.value = false
+    }
+  }
+
+  return { engines, catalog, groups, optionById, defaultEngineId, loaded, loading, refreshing, error, load, refreshEngines }
 })
 
 /** Why an engine cannot be picked, or null when it can. */

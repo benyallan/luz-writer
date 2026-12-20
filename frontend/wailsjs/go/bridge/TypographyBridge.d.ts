@@ -8,6 +8,8 @@ export function GetPreambleCatalog():Promise<Array<solver.PreambleOption>>;
 
 export function ListEngines():Promise<Array<engines.EngineStatus>>;
 
+export function RefreshEngines():Promise<Array<engines.EngineStatus>>;
+
 export function SaveEngineConfig(arg1:workspace.EngineConfiguration):Promise<void>;
 
 export function SolvePreamble(arg1:string,arg2:Record<string, any>):Promise<solver.SolveResult>;
