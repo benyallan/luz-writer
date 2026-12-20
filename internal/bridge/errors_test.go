@@ -326,9 +326,86 @@ func TestMapError_RedactsHomeAndProjectRoot(t *testing.T) {
 		},
 		{
 			name:    "stack trace lines dropped",
-			msg:     "boom\ngoroutine 1 [running]:\nmain.main()\n\t/src/luz/main.go:12 +0x1d\npanic: x",
-			want:    "boom",
-			leaking: []string{"goroutine", "main.go"},
+			msg:     "boom\ngoroutine 1 [running]:\nmain.(*App).run(0x1, {0x2, 0x3})\n\t/src/My Luz/main.go:12 +0x1d\ncreated by main.main in goroutine 1\n\tgithub.com/x/y.go:9 +0x1d\nend",
+			want:    "boom; end: path rejected",
+			leaking: []string{"goroutine", "main", "0x"},
+		},
+		{
+			name: "text that only looks like a trace is kept",
+			msg:  "see x.go:12\n  indented text\n\tsee y.go:3 first\nf.Close()\npanic: button",
+			want: "see x.go:12;   indented text; \tsee y.go:3 first; f.Close(); panic: button: path rejected",
+		},
+		{
+			name:    "bare path with spaces",
+			msg:     "open /mnt/My Drive/secret/book.json",
+			want:    "open <path>: path rejected",
+			leaking: []string{"Drive", "secret", "book"},
+		},
+		{
+			name:    "bare path whose file name has spaces",
+			msg:     "open /mnt/x/My Secret Book.json",
+			want:    "open <path>: path rejected",
+			leaking: []string{"Secret", "Book"},
+		},
+		{
+			name:    "bare path with parentheses, brackets and commas",
+			msg:     "open /mnt/(old) a, b [x]/secret (1).json",
+			want:    "open <path>: path rejected",
+			leaking: []string{"old", "secret", "(1)", "[x]"},
+		},
+		{
+			name:    "path whose first segment starts with a parenthesis",
+			msg:     "open /(old)/secret.json",
+			want:    "open <path>: path rejected",
+			leaking: []string{"old", "secret"},
+		},
+		{
+			name:    "bare path with a colon or a quote inside",
+			msg:     "open /mnt/a:b/Bob's \"x\"/secret.json",
+			want:    "open <path>: path rejected",
+			leaking: []string{"a:b", "Bob", "secret"},
+		},
+		{
+			name:    "windows and UNC paths with spaces",
+			msg:     `copy C:\My Docs\secret a.tex: to \\nas\My Share\b c.tex`,
+			want:    `copy <path>: to <path>: path rejected`,
+			leaking: []string{"Docs", "secret", "Share", "c.tex"},
+		},
+		{
+			name:    "line number after a path is kept",
+			msg:     "/mnt/My Drive/main.tex:12: undefined",
+			want:    "<path>:12: undefined: path rejected",
+			leaking: []string{"Drive"},
+		},
+		{
+			name:    "quoted path ends at its closing quote",
+			msg:     `stat "/mnt/a: b/\"x\" (1)/c" and '/mnt/Bob's d/e' failed`,
+			want:    `stat "<path>" and '<path>' failed: path rejected`,
+			leaking: []string{"a: b", "Bob", "d/e", "(1)"},
+		},
+		{
+			name:    "quoted windows path ending with an escaped backslash",
+			msg:     `stat "C:\\My Docs\\" failed`,
+			want:    `stat "<path>" failed: path rejected`,
+			leaking: []string{"Docs"},
+		},
+		{
+			name:    "unclosed quote redacts to the separator",
+			msg:     `stat "/mnt/My Drive/x`,
+			want:    `stat "<path>: path rejected`,
+			leaking: []string{"Drive"},
+		},
+		{
+			name:    "bracketed path ends at its closing bracket",
+			msg:     "missing (/mnt/My (old) Drive/x) and [/mnt/a [b]/c] here",
+			want:    "missing (<path>) and [<path>] here: path rejected",
+			leaking: []string{"old", "Drive", "a [b]"},
+		},
+		{
+			name:    "joined messages are redacted separately",
+			msg:     "open /mnt/a b/c\nlater text",
+			want:    "open <path>; later text: path rejected",
+			leaking: []string{"b/c"},
 		},
 		{
 			name: "joined errors keep every line",
@@ -362,6 +439,28 @@ func TestMapError_RedactsHomeAndProjectRoot(t *testing.T) {
 	be := asBridgeError(t, bridge.MapError(fmt.Errorf("read %s: %w", root, sentinel)))
 	if strings.Contains(be.Message, home) {
 		t.Errorf("after clearing project root, home still leaks: %q", be.Message)
+	}
+}
+
+// LW-113: a message that is only a stack trace, or blank, becomes the code's generic message.
+func TestMapError_NeverEmpty(t *testing.T) {
+	codes := []bridge.ErrorCode{bridge.ErrProjectNotOpen, bridge.ErrLastNodeProtected, bridge.ErrPathTraversal,
+		bridge.ErrCyclicDependency, bridge.ErrPreFlightFailed, bridge.ErrEngineNotFound, bridge.ErrPluginSignature,
+		bridge.ErrLicenseRequired, bridge.ErrPermissionDenied, bridge.ErrValidationFailed}
+	seen := map[string]bool{}
+	for _, code := range codes {
+		for _, text := range []string{"", " \n\t", "goroutine 1 [running]:\nmain.main()\n\t/src/main.go:12 +0x1d"} {
+			sentinel := errors.New(text)
+			bridge.Register(sentinel, code)
+			be := asBridgeError(t, bridge.MapError(sentinel))
+			if be.Code != code || strings.TrimSpace(be.Message) == "" || strings.Contains(be.Message, "main") {
+				t.Errorf("MapError(%q) = %+v, want code %s with a generic message", text, be, code)
+			}
+			seen[be.Message] = true
+		}
+	}
+	if len(seen) != len(codes) {
+		t.Errorf("%d generic messages for %d codes: %v", len(seen), len(codes), seen)
 	}
 }
 

@@ -129,7 +129,9 @@ func lookup(err error) (ErrorCode, bool) {
 //   - nil => nil;
 //   - a *BridgeError (also when wrapped with %w) is returned unchanged;
 //   - an error matching a registered sentinel (errors.Is, through %w wrapping) gets that
-//     code and a sanitised message (no absolute paths, first line only);
+//     code and a sanitised message: Go stack frames are dropped, the other lines are joined
+//     with "; ", and absolute paths are redacted (see sanitizeMessage). When nothing is left,
+//     the message is the code's generic one, so it is never empty;
 //   - anything else => ERR_INTERNAL with a generic message; the cause is logged Go-side only.
 func MapError(err error) error {
 	if err == nil {
@@ -144,12 +146,46 @@ func MapError(err error) error {
 		slog.Error("bridge: internal error", "error", err)
 		return &BridgeError{Code: ErrInternal, Message: internalMessage}
 	}
-	return &BridgeError{Code: code, Message: sanitizeMessage(err.Error())}
+	msg := sanitizeMessage(err.Error())
+	if strings.TrimSpace(msg) == "" {
+		msg = genericMessage(code)
+	}
+	return &BridgeError{Code: code, Message: msg}
 }
 
+// genericMessage is the message of code when an error has no text that can cross the bridge.
+func genericMessage(code ErrorCode) string {
+	switch code {
+	case ErrProjectNotOpen:
+		return "no project is open"
+	case ErrLastNodeProtected:
+		return "the last node cannot be removed"
+	case ErrPathTraversal:
+		return "the path is outside the project"
+	case ErrCyclicDependency:
+		return "the operation would create a cycle"
+	case ErrPreFlightFailed:
+		return "the pre-flight check failed"
+	case ErrEngineNotFound:
+		return "the TeX engine was not found"
+	case ErrPluginSignature:
+		return "the plugin signature is not valid"
+	case ErrLicenseRequired:
+		return "a license is required"
+	case ErrPermissionDenied:
+		return "permission denied"
+	case ErrValidationFailed:
+		return "the data is not valid"
+	}
+	return internalMessage
+}
+
+// projectRoot is the open project's root and its redaction pattern, compiled once by
+// SetProjectRoot.
 var projectRoot struct {
 	mu   sync.RWMutex
 	path string
+	re   *regexp.Regexp
 }
 
 // SetProjectRoot sets the open project's root directory so it is redacted from error
@@ -158,6 +194,7 @@ func SetProjectRoot(root string) {
 	projectRoot.mu.Lock()
 	defer projectRoot.mu.Unlock()
 	projectRoot.path = root
+	projectRoot.re = compileRoot(root)
 }
 
 func currentProjectRoot() string {
@@ -173,42 +210,172 @@ const (
 )
 
 // absPathPattern matches absolute path tokens (Unix "/a/b", Windows "C:\a" or "C:/a", UNC
-// "\\host\share") that start a word, so relative paths and ratios like "1/2" are kept.
+// "\\host\share") that start a word, so relative paths and ratios like "1/2" are kept. A token
+// ends at the first space or punctuation; it redacts compiler log lines, where text follows a
+// path with no separator. Messages use redactAbsPaths instead.
 var absPathPattern = regexp.MustCompile(`(^|[\s"'(\[=:,;])((?:/|[A-Za-z]:[\\/]|\\\\)[^\s"'()\[\],;:]+)`)
 
-// stackLinePattern matches lines of a Go stack trace / goroutine dump: "goroutine N [...]",
-// indented frame locations, "file.go:NN" references and "pkg.Func(...)" frames.
-var stackLinePattern = regexp.MustCompile(`^(goroutine \d+|\s|panic:|.*\.go:\d+|[\w./*()-]+\(.*\)$)`)
+// absPathStart matches the start of an absolute path: what precedes it (group 1) and its first
+// characters (group 2).
+var absPathStart = regexp.MustCompile("(^|[\\s\"'`(\\[=:,;])((?:/|[A-Za-z]:[\\\\/]|\\\\\\\\)[^\\s\"'`)\\],;:])")
 
-// sanitizeMessage makes an error message safe to cross the bridge: it drops stack-trace
-// lines, joins the remaining lines (e.g. errors.Join) with "; ", replaces the project root
-// with "<project>", the home directory with "~" and any other absolute path with "<path>".
-func sanitizeMessage(msg string) string {
-	var kept []string
-	for _, line := range strings.Split(strings.ReplaceAll(msg, "\r\n", "\n"), "\n") {
-		if line == "" || stackLinePattern.MatchString(line) {
+// barePathEnd matches what ends an unquoted path: the ": " of Go error wrapping, a ":12" line
+// number, or the "; " between joined messages.
+var barePathEnd = regexp.MustCompile(`:\s|:$|:\d+(?:[:\s]|$)|;\s`)
+
+// redactAbsPaths replaces every absolute path in msg with "<path>", including paths with
+// spaces, parentheses or commas. A path after a quote or bracket ends at the matching closing
+// one. A bare path ends at barePathEnd or at the end of msg: plain words after it cannot be told
+// from a file name with spaces, so they are redacted too rather than risk leaking a fragment.
+func redactAbsPaths(msg string) string {
+	var b strings.Builder
+	for {
+		m := absPathStart.FindStringSubmatchIndex(msg)
+		if m == nil {
+			b.WriteString(msg)
+			return b.String()
+		}
+		start, opener := m[4], byte(0)
+		if start > 0 {
+			opener = msg[start-1]
+		}
+		b.WriteString(msg[:start])
+		b.WriteString(pathPlaceholder)
+		// Search past the matched prefix, so the colon of "C:" never ends the path.
+		end := m[5] + pathEnd(msg[m[5]:], opener)
+		msg = msg[end:]
+	}
+}
+
+// pathEnd returns the length of the rest of a path in s, given the character before the path.
+func pathEnd(s string, opener byte) int {
+	switch opener {
+	case '"', '\'', '`':
+		if n := quoteEnd(s, opener); n >= 0 {
+			return n
+		}
+	case '(', '[':
+		if n := bracketEnd(s, opener); n >= 0 {
+			return n
+		}
+	}
+	if loc := barePathEnd.FindStringIndex(s); loc != nil {
+		return loc[0]
+	}
+	return len(s)
+}
+
+// quoteEnd returns the index of the quote that closes a quoted path in s, or -1. A quote inside
+// a word ("Bob's") or escaped by %q (an odd run of backslashes before a double quote) does not
+// close it.
+func quoteEnd(s string, quote byte) int {
+	for i := 0; i < len(s); i++ {
+		if s[i] != quote || (i+1 < len(s) && isWordByte(s[i+1])) {
 			continue
 		}
-		kept = append(kept, line)
+		slashes := 0
+		for quote == '"' && i-slashes > 0 && s[i-slashes-1] == '\\' {
+			slashes++
+		}
+		if slashes%2 == 0 {
+			return i
+		}
 	}
-	msg = strings.Join(kept, "; ")
+	return -1
+}
+
+// bracketEnd returns the index of the bracket that closes open in s, or -1.
+func bracketEnd(s string, open byte) int {
+	closing := byte(')')
+	if open == '[' {
+		closing = ']'
+	}
+	depth := 1
+	for i := 0; i < len(s); i++ {
+		switch s[i] {
+		case open:
+			depth++
+		case closing:
+			if depth--; depth == 0 {
+				return i
+			}
+		}
+	}
+	return -1
+}
+
+// isWordByte reports whether c is part of a word; every non-ASCII byte is.
+func isWordByte(c byte) bool {
+	return c >= 0x80 || c == '_' || (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+}
+
+// Go stack trace lines. A goroutine header and a tab-indented "file.go:N" location are always
+// part of a trace; a "pkg.Func(...)" or "created by ..." line only when a location follows it.
+var (
+	goroutineLine = regexp.MustCompile(`^goroutine \d+ \[`)
+	frameLocation = regexp.MustCompile(`^\t(?:(?:/|[A-Za-z]:[\\/]).*|\S+)\.go:\d+`)
+	frameFunction = regexp.MustCompile(`^(?:created by .+|[^\s(]+\.\S*\(.*\))$`)
+)
+
+// dropStackLines returns the lines of msg that are neither blank nor part of a Go stack trace.
+func dropStackLines(msg string) []string {
+	lines := strings.Split(strings.ReplaceAll(msg, "\r\n", "\n"), "\n")
+	var kept []string
+	for i, line := range lines {
+		switch {
+		case strings.TrimSpace(line) == "", goroutineLine.MatchString(line), frameLocation.MatchString(line):
+		case frameFunction.MatchString(line) && i+1 < len(lines) && frameLocation.MatchString(lines[i+1]):
+		default:
+			kept = append(kept, line)
+		}
+	}
+	return kept
+}
+
+// sanitizeMessage makes an error message safe to cross the bridge: it drops Go stack trace
+// lines, joins the remaining lines (e.g. errors.Join) with "; ", replaces the project root
+// with "<project>", the home directory with "~" and any other absolute path with "<path>".
+// The result is empty when msg holds nothing else than a stack trace.
+func sanitizeMessage(msg string) string {
+	msg = strings.Join(dropStackLines(msg), "; ")
 	msg = redactRoot(msg, currentProjectRoot(), projectPlaceholder)
 	if home, err := os.UserHomeDir(); err == nil {
 		msg = redactRoot(msg, home, homePlaceholder)
 	}
-	return absPathPattern.ReplaceAllString(msg, "${1}"+pathPlaceholder)
+	return redactAbsPaths(msg)
 }
 
 // redactRoot replaces every occurrence of root that ends at a path boundary with repl.
 // Roots that are empty or a filesystem root are ignored.
 func redactRoot(msg, root, repl string) string {
-	if root == "" {
+	re := rootPattern(root)
+	if re == nil {
 		return msg
+	}
+	return re.ReplaceAllString(msg, strings.ReplaceAll(repl, "$", "$$")+"${1}")
+}
+
+// rootPattern returns the pattern of root: the one SetProjectRoot compiled when root is the
+// project root, a new one otherwise.
+func rootPattern(root string) *regexp.Regexp {
+	projectRoot.mu.RLock()
+	path, re := projectRoot.path, projectRoot.re
+	projectRoot.mu.RUnlock()
+	if root == path {
+		return re
+	}
+	return compileRoot(root)
+}
+
+// compileRoot compiles the redaction pattern of root, or returns nil for a root that is empty
+// or a filesystem root.
+func compileRoot(root string) *regexp.Regexp {
+	if root == "" {
+		return nil
 	}
 	root = filepath.Clean(root)
 	if root == "." || root == filepath.VolumeName(root)+string(filepath.Separator) || root == "/" {
-		return msg
+		return nil
 	}
-	re := regexp.MustCompile(regexp.QuoteMeta(root) + `([/\\]|[^\w.\-]|$)`)
-	return re.ReplaceAllString(msg, strings.ReplaceAll(repl, "$", "$$")+"${1}")
+	return regexp.MustCompile(regexp.QuoteMeta(root) + `([/\\]|[^\w.\-]|$)`)
 }
