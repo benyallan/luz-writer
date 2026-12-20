@@ -19,7 +19,7 @@ description: Git workflow and CI gates for Luz Writer - branch naming, Conventio
 | Go format | `gofmt -l .` prints nothing |
 | Go static | `go vet ./...` |
 | Go tests | `go test -race ./...` (race detector is mandatory for every Go package) |
-| FE types | `cd frontend && npm run type-check && npm run type-check:node` (`vue-tsc --noEmit` for the app, `tsc -p tsconfig.node.json` for vite/vitest/eslint config files; strict, no `any`) |
+| FE types | `cd frontend && npm run type-check && npm run type-check:node` (`vue-tsc --noEmit` for the app, `tsc -p tsconfig.node.json` for `vite.config.ts` and `vitest.config.ts`; strict, no `any`) |
 | FE tests | `cd frontend && npm run test -- --run` |
 | FE lint | `cd frontend && npm run lint` |
 | Build | `wails build -clean` (CI on Linux; requires webkit2gtk dev libs) |
