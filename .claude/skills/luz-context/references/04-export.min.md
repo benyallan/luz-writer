@@ -24,7 +24,7 @@ PF-RUN-000 warning Runner:composition unit with no content;no rules run on it (D
 type DiagnosticSeverity string // "error"|"warning"|"hint"
 // Line 1-based; Column 1-based in UTF-16 code units (D-19)
 // preflight lexer: Lex(src) []Token treats verbatim envs as opaque (structural rules);LexRaw(src) []Token hides nothing:no verbatim,% is a 1-char token not a comment,@ never a letter;keeps ^^ decoding (security rules) (D-20)
-type PreFlightDiagnostic struct{RuleCode string `json:"ruleCode"`;Severity DiagnosticSeverity `json:"severity"`;FilePath string `json:"filePath"`;Line int `json:"line,omitempty"`;Column int `json:"column,omitempty"`;Message string `json:"message"`;Suggestion string `json:"suggestion,omitempty"`}
+type PreFlightDiagnostic struct{RuleCode string `json:"ruleCode"`;Severity DiagnosticSeverity `json:"severity"`;FilePath string `json:"filePath"`;Line int `json:"line,omitempty"`;Column int `json:"column,omitempty"`;Message string `json:"message"`;Suggestion string `json:"suggestion,omitempty"`;AnchorID string `json:"anchorId,omitempty"`/*anchor to open in the node of FilePath,D-45*/}
 ```
 BLOCK_POLICY:any error=>stop THAT profile before TeX;other profiles in batch continue
 
@@ -40,9 +40,10 @@ zip,first entry "mimetype" STORED(uncompressed);EPUB/content.opf(DC title,creato
 dir or .zip:main.tex+preamble.generated.tex(or custom copy)+exact referenced assets subtree
 ## BATCH (§4.1)
 RunBatchExport(profileIDs) or all enabledInBatch;worker pool size=min(len(profiles),runtime.NumCPU());profiles independent
-events:export:started,export:preflight,export:progress,export:completed,export:failed
+events:export:started,export:preflight,export:progress,export:completed,export:failed,export:batch-finished(D-45)
 ## BuildCompletedEvent (§4.2) published to plugins hook onBuildCompleted
 ```go
 type BuildCompletedEvent struct{BuildID string `json:"buildId"`;ProjectID string `json:"projectId"`;ProfileID string `json:"profileId"`;ProfileName string `json:"profileName"`;TargetFormat string `json:"targetFormat"`;OutputPath string `json:"outputPath"`;PageCount int `json:"pageCount"`/*0 for epub*/;TrimWidthMm float64 `json:"trimWidthMm"`;TrimHeightMm float64 `json:"trimHeightMm"`;BleedMm float64 `json:"bleedMm"`;DurationMs int64 `json:"durationMs"`;PluginData PluginDataMap `json:"pluginData,omitempty"`}
 ```
+OutputPath is project-relative with "/" separators,in the event and in the plugins hook(D-45,I-01)
 SPLIT:one event per produced artifact(derived)

@@ -13,6 +13,8 @@ type PropertyControlKind='toggle'|'text'|'select'|'color'|'number'|'anchor-picke
 interface PropertyDescriptor{key:string;namespace:'core'|string/*reverse-DNS*/;target:'block'|'span';group:string;label:string;description?:string;control:PropertyControlKind;defaultValue:unknown;options?:{value:string;label:string}[];visibleWhen?:{key:string;equals:unknown}}
 ```
 STORAGE:namespace core=>attrs[key];plugin=>attrs.pluginData[ns][key]
+UNKNOWN_ATTRS:core attr keys this version does not know survive load,edit and save unchanged,in Go and in the editor(D-47)
+PLUGIN_INTS:pluginData integers outside +-(2^53-1) must be strings;a number there=>ERR_VALIDATION_FAILED on save(D-47)
 
 ## BLOCK ATTRS core (§4.1) on paragraph|heading|blockquote|semanticContainer
 role:string="none"(select:none,chapter,section,subsection,epigraph,verse,+plugin roles)(chapter/section/subsection only on paragraph|heading,D-32)

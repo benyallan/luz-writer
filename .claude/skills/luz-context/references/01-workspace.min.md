@@ -35,7 +35,7 @@ DFS_ORDER:pre-order(parent content before children),children array order
 type LayoutNode=SplitPaneNode|TabGroupNode
 interface SplitPaneNode{type:'split';id:string;direction:'horizontal'|'vertical'/*horizontal=side-by-side*/;sizes:[number,number]/*sum 100*/;first:LayoutNode;second:LayoutNode}
 interface TabGroupNode{type:'tabGroup';id:string;tabs:WorkspaceTab[];activeTabId:string|null;syncGroupId:string|null}
-interface WorkspaceTab{id:string;kind:'node-editor'|'preamble-form'|'export-profiles'|'plugin-panel';targetId:string;title:string;pinned:boolean}
+interface WorkspaceTab{id:string;kind:'node-editor'|'preamble-form'|'export-profiles'|'plugin-panel';targetId:string;title:string;pinned:boolean} // kind is a closed set:Go rejects any other,the frontend drops such tabs(D-49)
 ```
 OPS:Split(tabGroup,dir,move|duplicate tab);MaximizePane(100% area,toggle restore,keyboard cycle);syncGroupId=>anchor navigation sync across panes(e.g. cap-01:v-12)
 

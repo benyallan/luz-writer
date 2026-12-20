@@ -5,7 +5,7 @@ BOUNDARY(I-01):Vue never touches FS/env/binaries;exactly 5 Go services bound in 
 ## BridgeError (§2)
 ```go
 type ErrorCode string
-const(ErrProjectNotOpen="ERR_PROJECT_NOT_OPEN";ErrLastNodeProtected="ERR_LAST_NODE_PROTECTED";ErrPathTraversal="ERR_PATH_TRAVERSAL";ErrCyclicDependency="ERR_CYCLIC_DEPENDENCY";ErrPreFlightFailed="ERR_PREFLIGHT_FAILED";ErrEngineNotFound="ERR_ENGINE_NOT_FOUND";ErrPluginSignature="ERR_PLUGIN_SIGNATURE";ErrLicenseRequired="ERR_LICENSE_REQUIRED";ErrPermissionDenied="ERR_PERMISSION_DENIED";ErrValidationFailed="ERR_VALIDATION_FAILED";ErrInternal="ERR_INTERNAL")
+const(ErrProjectNotOpen="ERR_PROJECT_NOT_OPEN";ErrLastNodeProtected="ERR_LAST_NODE_PROTECTED";ErrPathTraversal="ERR_PATH_TRAVERSAL";ErrCyclicDependency="ERR_CYCLIC_DEPENDENCY";ErrPreFlightFailed="ERR_PREFLIGHT_FAILED";ErrEngineNotFound="ERR_ENGINE_NOT_FOUND";ErrPluginSignature="ERR_PLUGIN_SIGNATURE";ErrLicenseRequired="ERR_LICENSE_REQUIRED";ErrPermissionDenied="ERR_PERMISSION_DENIED";ErrValidationFailed="ERR_VALIDATION_FAILED";ErrRevisionConflict="ERR_REVISION_CONFLICT"/*D-44*/;ErrInternal="ERR_INTERNAL")
 type BridgeError struct{Code ErrorCode `json:"code"`;Message string `json:"message"`;Details any `json:"details,omitempty"`}
 func(e *BridgeError)Error()string{return string(e.Code)+": "+e.Message}
 ```
@@ -23,19 +23,22 @@ ProjectBridge:
  SaveCompositions([]BuildComposition)error
  LoadWorkspaceSession()(*WorkspaceSessionState,error)|SaveWorkspaceSession(WorkspaceSessionState)error
 DocumentBridge:
- LoadNodeDocument(nodeID)(*ast.NodeDocument,error)|SaveNodeDocument(doc ast.NodeDocument,originWindowID string)error
+ LoadNodeDocument(nodeID)(*LoadedNodeDocument{document:ast.NodeDocument,revision:uint64},error)
+ SaveNodeDocument(doc ast.NodeDocument,baseRevision int64,originWindowID string)(uint64 newRevision,error) // D-44:baseRevision=revision the edit started from;stale=>ERR_REVISION_CONFLICT details{currentRevision},file untouched;-1=no check(user chose to overwrite,or the stored file is corrupt)
  ListAllAnchors()([]AnchorSummary{nodeId,nodeTitle,anchorId,previewText,role},error)
  ResolveCrossRef(targetNodeID,targetAnchorID)(*CrossRefTarget{exists,nodeId,nodeTitle,anchorId,snippet},error)
  SearchWorkspace(search.WorkspaceSearchQuery)([]search.SearchMatch,error)
- ResolveAnnotationProposal(nodeID,proposalID,accept bool)(*ast.NodeDocument,error)
+ ResolveAnnotationProposal(nodeID,proposalID,accept bool,originWindowID string)(*LoadedNodeDocument,error) // D-44
 TypographyBridge:
  ListEngines()([]engines.EngineStatus,error)|GetPreambleCatalog()([]solver.PreambleOption,error)
+ RefreshEngines()([]engines.EngineStatus,error) // D-46:probes again ignoring the cache,e.g. after TeX was installed
  SolvePreamble(engineID,userValues map[string]any)(*solver.SolveResult,error)
  SaveEngineConfig(workspace.EngineConfiguration)error // D-39:validates(engine id known,option values via solver,customPreambleFile via SafeJoin+.tex),atomic manifest write,emits project:manifest-updated
 ExportBridge:
  SaveExportProfiles([]exporter.ExportProfile)error|ClonePluginExportPreset(presetID)(*ExportProfile,error)
  RunPreFlight(profileID)([]preflight.PreFlightDiagnostic,error)|RunPreFlightAllEnabled()(map[string][]PreFlightDiagnostic,error)
- RunBatchExport(profileIDs []string)([]exporter.BuildCompletedEvent,error)|CancelActiveBatchExport()error
+ RunBatchExport(profileIDs []string)(batchId string,error)|CancelActiveBatchExport()error // D-45:returns at once,results come as export:* events with buildId=batchId;a batch already running=>ERR_VALIDATION_FAILED details{activeBatchId};a cancelled profile gets export:failed ERR_INTERNAL details{cancelled:true}
+ RevealExport(outputPath string)error // D-45:outputPath as in export:completed;SafeJoin(outside=>ERR_PATH_TRAVERSAL),missing=>ERR_VALIDATION_FAILED;shows it in the OS file manager,never opens or runs the file
 PluginAndWindowBridge:
  ListInstalledPlugins()([]plugins.InstalledPluginInfo,error)|InstallLocalPlugin(packagePath)(*InstalledPluginInfo,error)
  SetPluginEnabled(pluginID,enabled)error|UninstallPlugin(pluginID)error
@@ -57,6 +60,7 @@ export:started|export:preflight(D-07 from spec04)
 export:progress=>{buildId,profileId,stage,pass,totalPasses}
 export:completed=>BuildCompletedEvent
 export:failed=>{buildId,profileId,error:BridgeError}
+export:batch-finished=>{buildId,cancelled} // D-45:exactly once per started batch,after the last event of every profile,when a new batch may start
 plugin:proposal-added=>{nodeId,proposal:AnnotationProposal}
 
 ## CONCURRENCY (§5)

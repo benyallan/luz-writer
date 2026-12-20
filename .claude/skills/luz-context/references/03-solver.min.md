@@ -21,7 +21,7 @@ ID convention(derived):"<namespace>.<name>" e.g. core.geometry,core.hyperref
 ## WEIGHT BANDS (§3.1)
 100-149 class/global(\documentclass[..]{book|article|report|memoir})
 150-199 geometry(trim,mirrored margins,bleed)
-200-249 encoding/fonts/lang(inputenc/fontenc pdflatex;fontspec lua/xe;babel;csquotes)
+200-249 encoding/fonts/lang(inputenc/fontenc pdflatex;fontspec lua/xe;babel,its default comes from the project defaultLanguage D-43;csquotes)
 250-399 typography(microtype,setspace,indentfirst vs parskip)
 400-499 core AST infra(xcolor,graphicx,booktabs,tabularx,ulem normalem)
 500-699 domain/plugins(paracol,biblatex,amsmath,amsthm,custom envs)
