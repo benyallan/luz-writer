@@ -10,8 +10,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"golang.org/x/text/cases"
-	"golang.org/x/text/unicode/norm"
+	"github.com/benyallan/luz-writer/internal/platform/textfold"
 )
 
 // Fixed locations inside the container (04-export §PIPELINE epub).
@@ -33,7 +32,7 @@ var (
 	// and a folder of another href.
 	ErrInvalidHref = errors.New("epub: invalid href")
 	// ErrDuplicateHref: AddFile was called twice with the same href, compared after Unicode
-	// canonical normalisation and case folding as OCF requires (see foldName).
+	// canonical normalisation and case folding as OCF requires (see textfold.CaselessKey).
 	ErrDuplicateHref = errors.New("epub: duplicate href")
 	// ErrInvalidMediaType: AddFile was given an empty media type.
 	ErrInvalidMediaType = errors.New("epub: invalid media type")
@@ -98,7 +97,7 @@ func (w *Writer) AddFile(href string, mediaType string, data []byte, props strin
 	if err := checkHref(href); err != nil {
 		return err
 	}
-	key := foldName(href)
+	key := textfold.CaselessKey(href)
 	if w.files[key] {
 		return fmt.Errorf("%w: %q", ErrDuplicateHref, href)
 	}
@@ -189,7 +188,7 @@ const (
 // variation selectors supplement (U+E0000-E0FFF). A ":" would also make the
 // first segment read as a URL scheme in content.opf.
 //
-// Uniqueness after Unicode normalisation and case folding is checked by AddFile (foldName).
+// Uniqueness after Unicode normalisation and case folding is checked by AddFile (textfold.CaselessKey).
 func checkHref(href string) error {
 	bad := func(why string) error { return fmt.Errorf("%w: %q %s", ErrInvalidHref, href, why) }
 	switch {
@@ -246,11 +245,4 @@ func containerXML() []byte {
   </rootfiles>
 </container>
 `)
-}
-
-// foldName is the key under which OCF compares file names: the Unicode canonical caseless
-// match NFC(Fold(NFD(name))) (ADR-0001 #8). "é" precomposed and "e"+U+0301 get one key, and so
-// do "ß" and "SS".
-func foldName(name string) string {
-	return norm.NFC.String(cases.Fold().String(norm.NFD.String(name)))
 }

@@ -109,3 +109,55 @@ func TestUniqueSlug_KeepsMaxLength(t *testing.T) {
 		t.Fatalf("len = %d", len(got))
 	}
 }
+
+// LW-122: folding beyond Latin Extended-A, and decimal digits of any script.
+func TestSlugify_ExtendedFolding(t *testing.T) {
+	t.Parallel()
+	cases := []struct{ in, want string }{
+		{"Tiếng Việt", "tieng-viet"},
+		{"ǅemal", "dzemal"},
+		{"ǄEMAL", "dzemal"},
+		{"ＡＢＣ", "abc"},
+		{"Ｂｏｏｋ　１", "book-1"},
+		{"Capítulo ٣", "capitulo-3"},
+		{"Part ۴۵", "part-45"},
+		{"Chapter १०", "chapter-10"},
+		{"𝟗 Lives", "9-lives"},
+		{"𝟡𝟬 (later runs)", "90-later-runs"},
+		{"x²", "x2"},
+		{"ﬁnal", "final"},
+		{"℡ list", "tel-list"}, // decomposes to uppercase TEL
+		{"a½b", "a-b"},         // one unfoldable piece (the fraction slash) makes the rune a separator
+		{"Ơn Ưu", "on-uu"},
+		{"日本語", "untitled"},
+		{"Œuvre ð ł ø ß", "oeuvre-d-l-o-ss"},
+	}
+	for _, c := range cases {
+		if got := workspace.Slugify(c.in); got != c.want {
+			t.Errorf("Slugify(%q) = %q, want %q", c.in, got, c.want)
+		}
+	}
+}
+
+// LW-122: every slug stays within [a-z0-9-], at most MaxSlugLength bytes, for every rune of
+// the Basic Multilingual Plane and the mathematical digits.
+func TestSlugify_OutputAlphabet(t *testing.T) {
+	t.Parallel()
+	check := func(r rune) {
+		s := workspace.Slugify("a" + string(r) + "b")
+		if len(s) > workspace.MaxSlugLength {
+			t.Fatalf("Slugify(%U) too long: %q", r, s)
+		}
+		for _, c := range s {
+			if !(c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '-') {
+				t.Fatalf("Slugify(%U) = %q has %q", r, s, c)
+			}
+		}
+	}
+	for r := rune(0); r < 0x10000; r++ {
+		check(r)
+	}
+	for r := rune(0x1D7CE); r <= 0x1D7FF; r++ {
+		check(r)
+	}
+}

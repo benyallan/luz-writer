@@ -33,15 +33,15 @@
   },
   {
     "title": "ﬁle",
-    "slug": "le"
+    "slug": "file"
   },
   {
     "title": "x²",
-    "slug": "x"
+    "slug": "x2"
   },
   {
     "title": "ＡＢＣ",
-    "slug": "untitled"
+    "slug": "abc"
   },
   {
     "title": "İstanbul",
@@ -69,7 +69,7 @@
   },
   {
     "title": "Đoàn Thị Điểm",
-    "slug": "doan-th-di-m"
+    "slug": "doan-thi-diem"
   },
   {
     "title": "ſ long s",
@@ -162,5 +162,53 @@
   {
     "title": "ßßßßßßßßßßßßßßßßßßßßßßßßßßßßßßßß-x",
     "slug": "ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss"
+  },
+  {
+    "title": "Tiếng Việt",
+    "slug": "tieng-viet"
+  },
+  {
+    "title": "ǅemal",
+    "slug": "dzemal"
+  },
+  {
+    "title": "ǄEMAL",
+    "slug": "dzemal"
+  },
+  {
+    "title": "Ｂｏｏｋ　１",
+    "slug": "book-1"
+  },
+  {
+    "title": "Capítulo ٣",
+    "slug": "capitulo-3"
+  },
+  {
+    "title": "Part ۴۵",
+    "slug": "part-45"
+  },
+  {
+    "title": "Chapter १०",
+    "slug": "chapter-10"
+  },
+  {
+    "title": "𝟗 Lives",
+    "slug": "9-lives"
+  },
+  {
+    "title": "𝟡𝟬",
+    "slug": "90"
+  },
+  {
+    "title": "℡ list",
+    "slug": "tel-list"
+  },
+  {
+    "title": "a½b",
+    "slug": "a-b"
+  },
+  {
+    "title": "Ơn Ưu",
+    "slug": "on-uu"
   }
 ]

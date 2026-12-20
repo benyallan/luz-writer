@@ -4,6 +4,8 @@ import (
 	"strconv"
 	"strings"
 	"unicode"
+
+	"github.com/benyallan/luz-writer/internal/platform/textfold"
 )
 
 // MaxSlugLength is the maximum length, in bytes, of a slug produced by
@@ -15,7 +17,8 @@ const MaxSlugLength = 64
 const fallbackSlug = "untitled"
 
 // Slugify turns a title into a deterministic kebab-case slug (D-12): letters
-// are folded to ASCII (é→e, ç→c, ß→ss), lowercased, every run of other
+// are folded to ASCII (é→e, ç→c, ß→ss, ế→e, ǅ→dz, Ａ→a), decimal digits of any
+// script become 0-9 (٣→3), lowercased, every run of other
 // characters becomes a single dash, leading and trailing dashes are removed,
 // and the result is cut to MaxSlugLength. It returns "untitled" when nothing
 // is left.
@@ -80,16 +83,57 @@ func shortenSlug(s string, max int) string {
 }
 
 // foldRune maps a lowercase rune to its ASCII slug form: the rune itself for
-// [a-z0-9], a transliteration for Latin letters with diacritics or ligatures,
-// and "" for anything else (which becomes a separator).
+// [a-z0-9], a transliteration from latinFold, the value of a Unicode decimal
+// digit, or else the fold of its NFKD compatibility decomposition with
+// combining marks dropped (Latin Extended-B and Additional, fullwidth forms,
+// LW-122). Anything left is "" (a separator).
 func foldRune(r rune) string {
-	if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') {
-		return string(r)
-	}
-	if s, ok := latinFold[r]; ok {
+	if s, ok := foldSimple(r); ok {
 		return s
 	}
-	return ""
+	d := textfold.Decompose(string(r))
+	if d == string(r) {
+		return ""
+	}
+	var b strings.Builder
+	for _, p := range d {
+		if unicode.Is(unicode.Mn, p) {
+			continue
+		}
+		s, ok := foldSimple(unicode.ToLower(p))
+		if !ok {
+			return ""
+		}
+		b.WriteString(s)
+	}
+	return b.String()
+}
+
+// foldSimple folds r without decomposing it: [a-z0-9], latinFold, and Unicode
+// decimal digits. ok is false when none applies.
+func foldSimple(r rune) (string, bool) {
+	if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') {
+		return string(r), true
+	}
+	if s, ok := latinFold[r]; ok {
+		return s, true
+	}
+	if unicode.IsDigit(r) {
+		return string('0' + digitValue(r)), true
+	}
+	return "", false
+}
+
+// digitValue returns the value of a Unicode decimal digit (category Nd). Unicode
+// encodes every decimal digit in contiguous runs ordered 0..9 (a stability
+// guarantee), and some runs follow each other (the mathematical digits), so the
+// value is the distance from the start of the run of digits, modulo 10.
+func digitValue(r rune) rune {
+	start := r
+	for unicode.IsDigit(start - 1) {
+		start--
+	}
+	return (r - start) % 10
 }
 
 // latinFold covers the lowercase letters of Latin-1 Supplement and Latin

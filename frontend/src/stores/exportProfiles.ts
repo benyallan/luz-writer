@@ -101,9 +101,43 @@ const LATIN_FOLD: ReadonlyMap<string, string> = new Map([
   ...fold('źżž', 'z'),
 ])
 
-/** Go's foldRune for one lowercase code point: itself for [a-z0-9], LATIN_FOLD, or "" (a separator). */
+/**
+ * Go's digitValue: Unicode decimal digits come in contiguous runs ordered 0..9, so the value is
+ * the distance from the start of the run, modulo 10.
+ */
+function digitValue(c: string): number {
+  const cp = c.codePointAt(0) ?? 0
+  let start = cp
+  while (start > 0 && /\p{Nd}/u.test(String.fromCodePoint(start - 1))) start--
+  return (cp - start) % 10
+}
+
+/** Go's foldSimple: [a-z0-9], LATIN_FOLD, or a Unicode decimal digit; undefined otherwise. */
+function foldSimple(c: string): string | undefined {
+  if (/^[a-z0-9]$/.test(c)) return c
+  const latin = LATIN_FOLD.get(c)
+  if (latin !== undefined) return latin
+  if (/^\p{Nd}$/u.test(c)) return String(digitValue(c))
+  return undefined
+}
+
+/**
+ * Go's foldRune for one lowercase code point: foldSimple, else the fold of its NFKD
+ * decomposition with combining marks dropped (LW-122), else "" (a separator).
+ */
 function foldChar(c: string): string {
-  return /^[a-z0-9]$/.test(c) ? c : (LATIN_FOLD.get(c) ?? '')
+  const simple = foldSimple(c)
+  if (simple !== undefined) return simple
+  const d = c.normalize('NFKD')
+  if (d === c) return ''
+  let out = ''
+  for (const p of d) {
+    if (/\p{Mn}/u.test(p)) continue
+    const s = foldSimple(p.toLowerCase())
+    if (s === undefined) return ''
+    out += s
+  }
+  return out
 }
 
 /**

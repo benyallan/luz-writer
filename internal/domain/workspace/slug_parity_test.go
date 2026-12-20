@@ -24,6 +24,7 @@ var slugParityTitles = []string{
 	"0123456789 ABC", "abc-def_ghi.jkl", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa b",
 	"ááááááááááááááááááááááááááááááááááááááááááááááááááááááááááááááá-x",
 	"ßßßßßßßßßßßßßßßßßßßßßßßßßßßßßßßß-x",
+	"Tiếng Việt", "ǅemal", "ǄEMAL", "Ｂｏｏｋ　１", "Capítulo ٣", "Part ۴۵", "Chapter १०", "𝟗 Lives", "𝟡𝟬", "℡ list", "a½b", "Ơn Ưu",
 }
 
 type slugParityCase struct {
