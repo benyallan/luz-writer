@@ -104,7 +104,7 @@ type TexAssembly struct {
 //
 // Preamble:
 //   - solver and plugin_preset: s.SolveWithPageGeometry in Batch mode, with
-//     p.EngineID, p.PreambleValues, p.PageGeometry, and forced on the options of
+//     p.EngineID, p.PreambleValues, p.PageGeometry, book.Language, and forced on the options of
 //     solver.DetectFeatures over every document plus the options of every texgen feature
 //     recorded (featureOptions). PreambleFile is preamble.generated.tex. A solver error,
 //     including one wrapping solver.ErrPreambleConflict, is returned wrapped.
@@ -180,7 +180,7 @@ func AssembleTex(ctx context.Context, p workspace.ExportProfile, projectRoot *os
 	var classTex string
 	switch p.PreambleSource {
 	case workspace.PreambleSourceSolver, workspace.PreambleSourcePluginPreset:
-		out.Preamble, err = solvePreamble(p, s, all, features)
+		out.Preamble, err = solvePreamble(p, s, all, features, book.Language)
 		out.PreambleFile = GeneratedPreambleFile
 	case workspace.PreambleSourceCustomFile:
 		out.Preamble, out.PreambleFile, err = readCustomPreamble(projectRoot, p.CustomPreamblePath)
@@ -242,16 +242,18 @@ func unitFileNames(units []wsvc.ResolvedUnit) ([]string, error) {
 // generated preamble: an author preamble keeps its own \enoteheading.
 const endnotesAsChapter = "\\ifdefined\\chapter\\ifdefined\\enoteheading\\renewcommand{\\enoteheading}{\\chapter*{\\notesname}\\markboth{\\MakeUppercase{\\notesname}}{\\MakeUppercase{\\notesname}}}\\fi\\fi\n"
 
-// BookInfo is the title page data of an export (D-42): the project title and its authors'
-// names, in manifest order.
+// BookInfo is the project data an export typesets: the title and the authors' names, in
+// manifest order, for the title page (D-42), and the default language (BCP 47), which sets
+// the default babel language of a generated preamble (D-43).
 type BookInfo struct {
-	Title   string
-	Authors []string
+	Title    string
+	Authors  []string
+	Language string
 }
 
 // BookInfoOf returns the BookInfo of manifest m.
 func BookInfoOf(m workspace.ProjectManifest) BookInfo {
-	b := BookInfo{Title: m.Title}
+	b := BookInfo{Title: m.Title, Language: m.DefaultLanguage}
 	for _, a := range m.Authors {
 		if name := strings.TrimSpace(a.Name); name != "" {
 			b.Authors = append(b.Authors, name)
@@ -348,8 +350,9 @@ func (h *headingLevels) place(depth int, doc ast.NodeDocument) int {
 	return offset
 }
 
-// solvePreamble renders the generated preamble of a solver or plugin_preset profile.
-func solvePreamble(p workspace.ExportProfile, s *solver.Solver, docs []ast.Document, features texgen.FeatureSet) ([]byte, error) {
+// solvePreamble renders the generated preamble of a solver or plugin_preset profile. language
+// is the project's defaultLanguage (D-43).
+func solvePreamble(p workspace.ExportProfile, s *solver.Solver, docs []ast.Document, features texgen.FeatureSet, language string) ([]byte, error) {
 	if s == nil {
 		return nil, errors.New("exporter: assemble tex: nil solver for a solver preamble")
 	}
@@ -371,6 +374,7 @@ func solvePreamble(p workspace.ExportProfile, s *solver.Solver, docs []ast.Docum
 		UserValues: p.PreambleValues,
 		Forced:     forced,
 		Mode:       solver.Batch,
+		Language:   language,
 	}, p.PageGeometry)
 	if err != nil {
 		return nil, fmt.Errorf("exporter: assemble tex: preamble of profile %s: %w", p.ID, err)

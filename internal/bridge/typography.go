@@ -38,6 +38,8 @@ type EngineProber interface {
 // *workspace.Service implements it.
 type EngineConfigStore interface {
 	Root() (string, error)
+	// Active returns a copy of the open project's manifest.
+	Active() (*workspace.ProjectManifest, error)
 	SaveEngineConfig(cfg workspace.EngineConfiguration) (*workspace.ProjectManifest, error)
 }
 
@@ -131,8 +133,9 @@ func (b *TypographyBridge) GetPreambleCatalog() ([]solver.PreambleOption, error)
 }
 
 // SolvePreamble runs the solver in interactive mode over the effective catalog for engineID
-// ("" selects the default engine) and userValues. Conflicts and invalid values come back as
-// result issues, not errors.
+// ("" selects the default engine) and userValues. The open project's defaultLanguage sets the
+// default of core.babel (D-43); with no project open the catalog default is used. Conflicts and
+// invalid values come back as result issues, not errors.
 //
 // Errors: an unknown engineID is ERR_ENGINE_NOT_FOUND; a dependency cycle is
 // ERR_CYCLIC_DEPENDENCY with Details {"nodes": [...]} listing the option IDs on the cycle,
@@ -297,10 +300,15 @@ func (b *TypographyBridge) solve(engineID string, userValues map[string]any) (so
 	if err != nil {
 		return solver.SolveResult{}, MapError(err)
 	}
+	language := ""
+	if m, err := b.ws.Active(); err == nil && m != nil {
+		language = m.DefaultLanguage
+	}
 	res, err := solver.NewSolver(cat, b.reg).Solve(solver.SolveInput{
 		EngineID:   engineID,
 		UserValues: userValues,
 		Mode:       solver.Interactive,
+		Language:   language,
 	})
 	if err != nil {
 		var cyc *solver.ErrCyclicPreambleDependency

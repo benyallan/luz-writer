@@ -46,7 +46,7 @@ The storm passed and the harbour was quiet again.
 \documentclass{book}
 \usepackage[paperwidth=148mm,paperheight=210mm,top=20mm,bottom=25mm,inner=22mm,outer=18mm,twoside]{geometry}
 \usepackage{fontspec}
-\usepackage[brazilian]{babel}
+\usepackage[english]{babel}
 \usepackage{csquotes}
 \usepackage[protrusion=true,expansion=true]{microtype}
 \usepackage{setspace}
