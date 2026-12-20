@@ -8,6 +8,7 @@
     "build": "npm run type-check && vite build",
     "preview": "vite preview",
     "type-check": "vue-tsc --noEmit",
+    "type-check:node": "tsc -p tsconfig.node.json",
     "test": "vitest",
     "lint": "eslint ."
   },
