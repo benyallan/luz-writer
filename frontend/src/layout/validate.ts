@@ -5,27 +5,28 @@
 import { defaultLayoutIdGenerator, normalizeSizes, type LayoutIdGenerator, type LayoutIdKind } from './ops'
 import type { LayoutNode, SplitPaneNode, TabGroupNode, WorkspaceTab } from './types'
 
-/** Deepest split nesting kept; deeper subtrees are dropped (Go: workspace.MaxLayoutDepth). */
+/** Deepest node level kept, counting the root as 1, like Go's workspace.MaxLayoutDepth: a path
+ *  holds at most MAX_LAYOUT_DEPTH - 1 splits above its tab group. */
 export const MAX_LAYOUT_DEPTH = 32
 
 /**
  * Returns a repaired copy of `input`, or a single empty tab group when nothing usable is left.
  * A valid tree comes back deep-equal to the input. Repairs:
  * - a node that is not an object of type split or tabGroup is dropped; a split left with fewer
- *   than two children collapses to the remaining child; splits nested deeper than
- *   MAX_LAYOUT_DEPTH are dropped;
+ *   than two children collapses to the remaining child; a split
+ *   whose children would be below level MAX_LAYOUT_DEPTH is dropped;
  * - a split's direction defaults to horizontal; its sizes are normalised to sum 100 with the
  *   first pane clamped to 10..90 (as `resize` does), or 50/50 when unusable;
- * - a tab that is not an object with a non-empty string kind and a string targetId is dropped; a
- *   kind outside the contract union is kept (the renderer shows a placeholder for it); a
- *   missing title becomes "" and a missing pinned false;
+ * - a tab that is not an object with a kind of the contract union and a string targetId is
+ *   dropped (Go refuses a session with any other kind, D-49); a missing title becomes "" and a
+ *   missing pinned false;
  * - empty or duplicate ids (one namespace across splits, groups and tabs, first occurrence in
  *   depth-first order wins) get new ids from `generateId`;
  * - activeTabId must name a tab of its group, else it becomes the first tab or null;
  *   syncGroupId must be a string or null.
  */
 export function validateLayout(input: unknown, generateId: LayoutIdGenerator = defaultLayoutIdGenerator): LayoutNode {
-  const parsed = parseNode(input, 0)
+  const parsed = parseNode(input, 1)
   if (!parsed) return { type: 'tabGroup', id: generateId('tabGroup', new Set()), tabs: [], activeTabId: null, syncGroupId: null }
 
   // Every id present in the input is reserved, so a minted id never collides with a later one.
@@ -43,6 +44,18 @@ export function validateLayout(input: unknown, generateId: LayoutIdGenerator = d
     return fresh
   }
   return assignIds(parsed, claim)
+}
+
+// A Record, so adding a kind to the union without listing it here is a type error.
+const TAB_KINDS: Record<WorkspaceTab['kind'], true> = {
+  'node-editor': true,
+  'preamble-form': true,
+  'export-profiles': true,
+  'plugin-panel': true,
+}
+
+function isTabKind(v: unknown): v is WorkspaceTab['kind'] {
+  return typeof v === 'string' && Object.hasOwn(TAB_KINDS, v)
 }
 
 type RawRecord = Record<string, unknown>
@@ -85,11 +98,10 @@ function parseGroup(v: RawRecord): TabGroupNode {
   const tabs: WorkspaceTab[] = []
   if (Array.isArray(v.tabs)) {
     for (const t of v.tabs) {
-      if (!isRecord(t) || typeof t.kind !== 'string' || t.kind === '' || typeof t.targetId !== 'string') continue
+      if (!isRecord(t) || !isTabKind(t.kind) || typeof t.targetId !== 'string') continue
       tabs.push({
         id: str(t.id),
-        // Kept as is: an unknown kind renders as a placeholder rather than losing the tab.
-        kind: t.kind as WorkspaceTab['kind'],
+        kind: t.kind,
         targetId: t.targetId,
         title: str(t.title),
         pinned: t.pinned === true,

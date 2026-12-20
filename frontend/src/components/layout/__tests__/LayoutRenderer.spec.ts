@@ -133,10 +133,11 @@ describe('LayoutRenderer', () => {
     expect(g2.get('[data-testid="luz-tab-placeholder"]').text()).toContain('plugin-panel')
   })
 
-  it('renders a placeholder for a kind outside the contract union', async () => {
+  it('drops a tab of a kind outside the contract union (D-49)', async () => {
     const bogus = { ...tab('x'), kind: 'made-up' } as unknown as WorkspaceTab
     const w = await render({ type: 'tabGroup', id: 'g1', tabs: [bogus], activeTabId: 'x', syncGroupId: null })
-    expect(w.get('[data-testid="luz-tab-placeholder"]').text()).toContain('made-up')
+    expect(w.find('[data-testid="luz-tab-placeholder"]').exists()).toBe(false)
+    expect(findGroup(useLayoutStore().root, 'g1')?.tabs).toEqual([])
   })
 
   it('activates a tab on click and closes it from its close button', async () => {

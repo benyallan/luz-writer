@@ -107,7 +107,7 @@ describe('validateLayout', () => {
       second: {
         type: 'tabGroup',
         id: 'g2',
-        tabs: [tab('b'), { id: 'c', kind: '', targetId: 'x' }, { id: 'd', kind: 'node-editor' }, 'e', { id: 'f', kind: 'org.example.panel', targetId: 't' }],
+        tabs: [tab('b'), { id: 'c', kind: '', targetId: 'x' }, { id: 'd', kind: 'node-editor' }, 'e', { id: 'f', kind: 'org.example.panel', targetId: 't' }, { id: 'h', kind: 'toString', targetId: 't' }, { id: 'i', kind: 'plugin-panel', targetId: 't' }],
         activeTabId: 'c',
         syncGroupId: 3,
       },
@@ -118,20 +118,33 @@ describe('validateLayout', () => {
       direction: 'horizontal',
       sizes: [50, 50],
       first: group('g1', [tab('a')]),
-      second: { type: 'tabGroup', id: 'g2', tabs: [tab('b'), { id: 'f', kind: 'org.example.panel' as WorkspaceTab['kind'], targetId: 't', title: '', pinned: false }], activeTabId: 'b', syncGroupId: null },
+      second: { type: 'tabGroup', id: 'g2', tabs: [tab('b'), { id: 'i', kind: 'plugin-panel', targetId: 't', title: '', pinned: false }], activeTabId: 'b', syncGroupId: null },
     })
     expect(validateLayout({ type: 'split', id: 's', first: null, second: null })).toMatchObject({ type: 'tabGroup', tabs: [] })
   })
 
-  it('drops splits nested deeper than MAX_LAYOUT_DEPTH', () => {
-    let deep: unknown = group('leaf', [tab('t')])
-    for (let i = 0; i < MAX_LAYOUT_DEPTH + 5; i++) {
-      deep = { type: 'split', id: `s${i}`, direction: 'horizontal', sizes: [50, 50], first: group(`g${i}`, []), second: deep }
+  // Go counts nodes with the root at level 1 and refuses a node at level MAX_LAYOUT_DEPTH + 1
+  // (LayoutNode.validate in session.go), so a path may hold MAX_LAYOUT_DEPTH - 1 splits.
+  const chain = (splits: number): LayoutNode => {
+    let node: LayoutNode = group('leaf', [tab('t')])
+    for (let i = 0; i < splits; i++) {
+      node = { type: 'split', id: `s${i}`, direction: 'horizontal', sizes: [50, 50], first: group(`g${i}`, []), second: node }
     }
-    const out = validateLayout(deep)
-    let depth = 0
-    for (let n: LayoutNode = out; n.type === 'split'; n = n.second) depth++
-    expect(depth).toBeLessThanOrEqual(MAX_LAYOUT_DEPTH)
+    return node
+  }
+  const levels = (node: LayoutNode): number =>
+    node.type === 'tabGroup' ? 1 : 1 + Math.max(levels(node.first), levels(node.second))
+
+  it('keeps the deepest tree Go accepts unchanged', () => {
+    const deepest = chain(MAX_LAYOUT_DEPTH - 1)
+    expect(levels(deepest)).toBe(MAX_LAYOUT_DEPTH)
+    expect(validateLayout(deepest)).toEqual(deepest)
+  })
+
+  it.each([MAX_LAYOUT_DEPTH, MAX_LAYOUT_DEPTH + 5])('cuts a chain of %i splits to the levels Go accepts', (splits) => {
+    const out = validateLayout(chain(splits))
+    // The split that is too deep is dropped and its parent collapses to the other pane.
+    expect(levels(out)).toBe(MAX_LAYOUT_DEPTH - 1)
     expect(new Set(ids(out)).size).toBe(ids(out).length)
   })
 })
