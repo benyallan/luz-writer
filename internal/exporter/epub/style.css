@@ -12,7 +12,8 @@ blockquote p { text-indent: 0; }
 .epigraph { margin: 1.5em 2em 1.5em 30%; font-style: italic; text-align: right; }
 .verse { margin: 1em 2em; text-indent: 0; text-align: left; white-space: pre-wrap; }
 hr.scene-break { border: none; margin: 1.5em 0; text-align: center; }
-hr.scene-break-asterism::after { content: "\2042"; }
+/* Three dots drawn as a border: most readers show no generated content on an hr. */
+hr.scene-break-asterism { border-top: 0.3em dotted currentColor; width: 1.5em; margin-left: auto; margin-right: auto; }
 hr.scene-break-line { border-top: 1px solid currentColor; width: 30%; margin-left: 35%; }
 hr.scene-break-blank { height: 1em; }
 figure { margin: 1.5em 0; text-align: center; page-break-inside: avoid; break-inside: avoid; }

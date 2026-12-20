@@ -104,6 +104,7 @@ func registerExportErrors() {
 			{exporter.ErrBatchProject, ErrProjectNotOpen},
 			{exporter.ErrProfileNotFound, ErrValidationFailed},
 			{exporter.ErrUnsupportedFormat, ErrValidationFailed},
+			{exporter.ErrUnsupportedImage, ErrValidationFailed},
 			{exporter.ErrNothingToExport, ErrValidationFailed},
 			{exporter.ErrInvalidProfile, ErrValidationFailed},
 			{exporter.ErrUnknownToken, ErrValidationFailed},

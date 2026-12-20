@@ -47,4 +47,8 @@ func TestStyleCSSIsEmbedded(t *testing.T) {
 	if !bytes.Contains(StyleCSS, []byte("scene-break")) {
 		t.Fatal("style.css is not embedded")
 	}
+	// LW-240: most readers show no generated content on an hr.
+	if bytes.Contains(StyleCSS, []byte("::after")) {
+		t.Error("a scene break relies on generated content")
+	}
 }

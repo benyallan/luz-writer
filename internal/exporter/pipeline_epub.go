@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"path"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -26,9 +25,6 @@ import (
 // This file is the epub pipeline of references/04 §PIPELINE epub (spec04 §3.2, LW-056): a
 // native Go EPUB 3.2 built from the composition, without TeX.
 
-// ErrUnsupportedImage: a bookImage whose file type EPUB reading systems cannot show.
-var ErrUnsupportedImage = errors.New("exporter: image type not supported in EPUB")
-
 // FormatEPUB is the targetFormat the epub pipeline is registered under.
 const FormatEPUB = workspace.FormatEPUB
 
@@ -45,16 +41,6 @@ const (
 	epubStylesheet  = "styles/luz.css"
 	epubNav         = "nav.xhtml"
 )
-
-// epubImageTypes are the core media types of EPUB 3.2 images, by lower-case extension.
-var epubImageTypes = map[string]string{
-	".png":  "image/png",
-	".jpg":  "image/jpeg",
-	".jpeg": "image/jpeg",
-	".gif":  "image/gif",
-	".svg":  "image/svg+xml",
-	".webp": "image/webp",
-}
 
 // EPUBDeps are the collaborators of the epub pipeline.
 type EPUBDeps struct {
@@ -82,13 +68,13 @@ type epubPipeline struct {
 //     epub.RenderSection), EPUB/nav.xhtml (the composition nodes nested by tree depth, with
 //     the includeInToc blocks of each node under it, nested by level), the base stylesheet
 //     and exactly the images its nodes reference, under EPUB/assets/ with their media types.
-//     An image type outside PNG, JPEG, GIF, SVG and WebP fails with ErrUnsupportedImage;
+//     An image outside PNG, JPEG, GIF, SVG and WebP, or whose content is not of the type its
+//     extension names, fails with ErrUnsupportedImage;
 //  3. every output path is resolved and checked (it must end in .epub and stay out of the
-//     project's reserved directories) before anything is written; two units may not share
-//     one;
-//  4. every book is staged next to its output as <output>.tmp.<ulid>, synced, and only once
-//     all are staged is each renamed into place. A failure removes the staged files, so a
-//     failed profile changes no export.
+//     project's reserved directories) before any book is built; two units may not share one;
+//  4. each book is built and staged next to its output as <output>.tmp.<ulid>, synced, so only
+//     one book is in memory at a time, and only once all are staged is each renamed into
+//     place. A failure removes the staged files, so a failed profile changes no export.
 //
 // PageCount is 0. The progress stages tex and metrics are skipped.
 func NewEPUBPipeline(deps EPUBDeps) Pipeline {
@@ -100,7 +86,8 @@ type epubUnit struct {
 	nodeSlug string
 	output   string // absolute
 	rel      string // relative to the project root, OS separators
-	data     []byte
+	unit     wsvc.ResolvedUnit
+	docs     map[string]ast.NodeDocument
 	tmp      string
 	duration time.Duration
 }
@@ -160,7 +147,7 @@ func (ep *epubPipeline) Run(ctx context.Context, p workspace.ExportProfile, prog
 		return fail(fmt.Errorf("%w: %s", ErrPreflightBlocked, firstError(rep)))
 	}
 
-	// 2. Books and 3. output paths, before anything is written.
+	// 3. The output path of every book, before any is built.
 	report(StageBody, pctBody)
 	resolve := d.Compositions
 	if resolve == nil {
@@ -210,11 +197,7 @@ func (ep *epubPipeline) Run(ctx context.Context, p workspace.ExportProfile, prog
 		if err != nil {
 			return fail(err)
 		}
-		data, err := buildEPUB(projRoot, *m, u, loaded, anchors, now)
-		if err != nil {
-			return fail(fmt.Errorf("unit %q: %w", u.RootSlug, err))
-		}
-		books = append(books, &epubUnit{nodeSlug: u.RootSlug, output: out, rel: rel, data: data, duration: time.Since(start)})
+		books = append(books, &epubUnit{nodeSlug: u.RootSlug, output: out, rel: rel, unit: u, docs: loaded, duration: time.Since(start)})
 	}
 	for i, a := range books {
 		for _, b := range books[i+1:] {
@@ -228,7 +211,7 @@ func (ep *epubPipeline) Run(ctx context.Context, p workspace.ExportProfile, prog
 		return res
 	}
 
-	// 4. Stage every book, then move them all into place.
+	// 2. and 4. Build and stage the books one by one, then move them all into place.
 	defer func() {
 		for _, b := range books {
 			if b.tmp != "" {
@@ -241,7 +224,12 @@ func (ep *epubPipeline) Run(ctx context.Context, p workspace.ExportProfile, prog
 			return fail(err)
 		}
 		start := time.Now()
-		if err := stageFile(projRoot, b); err != nil {
+		data, err := buildEPUB(projRoot, *m, b.unit, b.docs, anchors, now)
+		if err != nil {
+			return fail(fmt.Errorf("unit %q: %w", b.nodeSlug, err))
+		}
+		b.docs = nil
+		if err := stageFile(projRoot, b, data); err != nil {
 			return fail(err)
 		}
 		b.duration += time.Since(start)
@@ -276,9 +264,9 @@ func (ep *epubPipeline) now() time.Time {
 	return time.Now()
 }
 
-// stageFile writes b.data to a temp file next to b.rel, created exclusively through the project
+// stageFile writes data to a temp file next to b.rel, created exclusively through the project
 // root and synced, and records its name in b.tmp.
-func stageFile(projRoot *os.Root, b *epubUnit) error {
+func stageFile(projRoot *os.Root, b *epubUnit, data []byte) error {
 	if dir := filepath.Dir(b.rel); dir != "." {
 		if err := projRoot.MkdirAll(dir, buildDirPerm); err != nil {
 			return fmt.Errorf("create output directory %s: %w", dir, err)
@@ -291,7 +279,7 @@ func stageFile(projRoot *os.Root, b *epubUnit) error {
 		return fmt.Errorf("write %s: %w", b.output, err)
 	}
 	b.tmp = tmp
-	_, werr := f.Write(b.data)
+	_, werr := f.Write(data)
 	if werr == nil {
 		werr = f.Sync()
 	}
@@ -374,11 +362,11 @@ func buildEPUB(projRoot *os.Root, m workspace.ProjectManifest, u wsvc.ResolvedUn
 		if err := fsutil.CheckAssetPath(a); err != nil {
 			return nil, fmt.Errorf("image: %w", err)
 		}
-		mt, ok := epubImageTypes[strings.ToLower(path.Ext(a))]
-		if !ok {
-			return nil, fmt.Errorf("%w: %q (use PNG, JPEG, GIF, SVG or WebP)", ErrUnsupportedImage, a)
-		}
 		data, err := readAsset(projRoot, a)
+		if err != nil {
+			return nil, err
+		}
+		mt, err := epubImageType(a, data)
 		if err != nil {
 			return nil, err
 		}

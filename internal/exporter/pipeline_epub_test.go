@@ -276,6 +276,8 @@ func TestEPUBPipeline_FailuresWriteNothing(t *testing.T) {
 			paraN(map[string]any{ast.AttrAnchorID: "two"}, txtN("Two")),
 			ast.Node{Type: ast.NodeBookImage, Attrs: map[string]any{"assetPath": "assets/fig.pdf"}}))}, "",
 			func() workspace.ExportProfile { return epProfile(plCompMerged, "exports/b.epub") }, ErrUnsupportedImage, ""},
+		{"mislabelled image in the last book", map[string]string{"assets/photo.jpg": string(tinyPNG(t))}, "",
+			func() workspace.ExportProfile { return epProfile(plCompSplit, "exports/{nodeSlug}.epub") }, ErrUnsupportedImage, ""},
 		{"output without .epub", nil, "",
 			func() workspace.ExportProfile { return epProfile(plCompMerged, "exports/b.pdf") }, ErrInvalidProfile, ""},
 		{"output inside assets", nil, "",
