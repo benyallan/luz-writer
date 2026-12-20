@@ -4,8 +4,10 @@ import { missingFrom, spec02Doc } from './spec02Fixture'
 import {
   CLOSED_SCHEMA_MARKS,
   createSchemaExtensions,
+  fromEditorContent,
   isOpenableUrl,
   schemaExtensions,
+  toEditorContent,
   type SchemaOptions,
 } from '../schema'
 
@@ -93,13 +95,13 @@ describe('closed schema marks', () => {
 
   it('round-trips every mark with its exact attrs through JSON, unknown pluginData included', () => {
     const input = structuredClone(ALL_MARKS)
-    expect(makeEditor(input).getJSON()).toEqual(ALL_MARKS)
+    expect(fromEditorContent(makeEditor(input).getJSON())).toEqual(ALL_MARKS)
     expect(input).toEqual(ALL_MARKS)
   })
 
   it('survives an HTML round trip (clipboard path) with every attr', () => {
     const html = makeEditor(structuredClone(ALL_MARKS)).getHTML()
-    expect(makeEditor(html).getJSON()).toEqual(ALL_MARKS)
+    expect(fromEditorContent(makeEditor(html).getJSON())).toEqual(ALL_MARKS)
   })
 
   it('fills contract defaults for mark attrs a document omits', () => {
@@ -149,7 +151,7 @@ describe('closed schema marks', () => {
     const editor = makeEditor(docOf({ type: 'text', text: 'word' }))
     editor.commands.setTextSelection({ from: 1, to: 5 })
     editor.commands.keyboardShortcut('Mod-u')
-    expect(editor.getJSON().content?.[0]?.content?.[0]?.marks).toEqual([{ type: 'underline' }])
+    expect(fromEditorContent(editor.getJSON()).content?.[0]?.content?.[0]?.marks).toEqual([{ type: 'underline' }])
   })
 
   it('does not extend crossRef or externalLink when typing right after them', () => {
@@ -168,7 +170,7 @@ describe('closed schema marks', () => {
 describe('shared spec02 example (LW-197)', () => {
   it('keeps every mark of the Go fixture, combined marks included', () => {
     const doc = spec02Doc()
-    expect(missingFrom(makeEditor(structuredClone(doc)).getJSON(), doc)).toEqual([])
+    expect(missingFrom(fromEditorContent(makeEditor(toEditorContent(doc)).getJSON()), doc)).toEqual([])
   })
 })
 

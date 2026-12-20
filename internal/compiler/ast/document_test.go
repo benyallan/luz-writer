@@ -86,7 +86,7 @@ func TestNodeDocument_FixtureDecodesExpectedValues(t *testing.T) {
 		ID: "01JXXXXXXXXXXXXXXXXXXXANN1", Layer: "work-notes", AnchorID: "01JXXXXXXXXXXXXXXXXXXXM01",
 		AuthorType: ast.AuthorTypeUser, AuthorID: "local-user", Kind: ast.KindComment,
 		Body: "Revisar fluidez deste parágrafo na segunda leitura.", Resolved: false,
-		PluginData: workspace.PluginDataMap{"com.example.review": {"score": json.Number("12345678901234567890")}},
+		PluginData: workspace.PluginDataMap{"com.example.review": {"score": "12345678901234567890"}},
 	}
 	if len(d.Annotations) != 1 || !reflect.DeepEqual(d.Annotations[0], wantAnn) {
 		t.Fatalf("annotation = %+v", d.Annotations)
@@ -99,8 +99,8 @@ func TestNodeDocument_FixtureDecodesExpectedValues(t *testing.T) {
 		t.Fatalf("unknown attr = %#v", got)
 	}
 	big := p2.Attrs["pluginData"].(map[string]any)["com.example.unknown"].(map[string]any)["bigInt"]
-	if big != json.Number("9007199254740993") {
-		t.Fatalf("bigInt = %#v (precision lost)", big)
+	if big != "9007199254740993" { // a string: beyond 2^53 (D-47)
+		t.Fatalf("bigInt = %#v", big)
 	}
 
 	fn := p2.Content[2]

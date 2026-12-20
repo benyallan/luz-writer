@@ -3,6 +3,7 @@ package workspace
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 
 	"github.com/benyallan/luz-writer/internal/compiler/ast"
@@ -22,7 +23,8 @@ var ErrUnknownRole = fmt.Errorf("workspace: unknown node role: %w", ast.ErrValid
 //
 // role must be empty (no role) or a block role of the service's role catalog (ast.CoreRoles when
 // none was given); any other value returns ErrUnknownRole. An unknown nodeID returns
-// ErrNodeNotFound. On any error the manifest on disk and in memory is unchanged. No node file is
+// ErrNodeNotFound, and an integer of pluginData outside ±(2^53-1) an error wrapping
+// ast.ErrValidationFailed: it must be a string (D-47). On any error the manifest on disk and in memory is unchanged. No node file is
 // touched.
 //
 // On success it returns a deep copy of the saved manifest, for the project:manifest-updated event.
@@ -34,6 +36,13 @@ func (s *Service) UpdateNodeMetadata(nodeID, role string, excludeFromDefaultBuil
 	}
 	if role != "" && !s.roleCatalog().IsBlockRole(role) {
 		return nil, fmt.Errorf("workspace: update node %s: role %q: %w", nodeID, role, ErrUnknownRole)
+	}
+
+	for _, ns := range slices.Sorted(maps.Keys(pluginData)) {
+		if at, n, found := workspace.FindUnsafeNumber(pluginData[ns]); found {
+			return nil, fmt.Errorf("workspace: update node %s: pluginData.%s%s: integers outside ±(2^53-1) must be strings, got %s: %w",
+				nodeID, ns, at, n, ast.ErrValidationFailed)
+		}
 	}
 
 	m := cloneManifest(s.manifest)

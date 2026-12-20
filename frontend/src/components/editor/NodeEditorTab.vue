@@ -5,7 +5,7 @@
 import { computed, onBeforeUnmount, shallowRef, watch } from 'vue'
 import { Editor, EditorContent } from '@tiptap/vue-3'
 import { TextSelection } from '@tiptap/pm/state'
-import { createSchemaExtensions } from '../../editor/schema'
+import { createSchemaExtensions, fromEditorContent, toEditorContent } from '../../editor/schema'
 import { docOf, useDocumentsStore, type DocJSON } from '../../stores/documents'
 import type { TabComponentProps } from '../layout/tabRegistry'
 import EditorToolbar from './EditorToolbar.vue'
@@ -25,11 +25,12 @@ let applying = false
 function createEditor(content: DocJSON): Editor {
   return new Editor({
     extensions: createSchemaExtensions(),
-    content,
+    content: toEditorContent(content),
     editorProps: { attributes: { class: 'luz-node-editor__content', 'data-testid': 'luz-node-editor-content' } },
     onUpdate: ({ editor: ed }) => {
       if (applying) return
-      documents.update(nodeId, ed.getJSON() as DocJSON, sourceId)
+      const stored = entry.document ? docOf(entry.document) : undefined
+      documents.update(nodeId, fromEditorContent(ed.getJSON(), stored) as DocJSON, sourceId)
     },
   })
 }
@@ -39,7 +40,7 @@ function applyContent(ed: Editor, content: DocJSON): void {
   const { from, to } = ed.state.selection
   applying = true
   try {
-    ed.commands.setContent(content, false)
+    ed.commands.setContent(toEditorContent(content), false)
     const max = ed.state.doc.content.size
     const sel = TextSelection.create(ed.state.doc, Math.min(from, max), Math.min(to, max))
     ed.view.dispatch(ed.state.tr.setSelection(sel))

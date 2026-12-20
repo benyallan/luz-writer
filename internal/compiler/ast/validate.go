@@ -12,6 +12,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/benyallan/luz-writer/internal/domain/workspace"
 	"github.com/benyallan/luz-writer/internal/platform/ids"
 )
 
@@ -112,7 +113,9 @@ var (
 //   - Block attrs (paragraph, heading, blockquote, semanticContainer): role is a block role of
 //     the catalog; includeInToc is a boolean; tocLevel is an integer in 1..4; tocTitle is a
 //     string or null; anchorId is a safe anchor or null; textColor is "#RRGGBB" or null;
-//     textAlign is inherit|left|center|right|justify; pluginData is an object of objects.
+//     textAlign is inherit|left|center|right|justify; pluginData is an object of objects,
+//     with every integer outside ±(2^53-1) written as a string (D-47; also in the pluginData
+//     of the document, of annotations and of every other node and mark).
 //     heading.level is an integer in 1..6 when present; orderedList.start is an integer.
 //   - sceneBreak.ornament is asterism|blank|line. bookImage.assetPath is a relative path under
 //     "assets/" with no "..", "." or empty segment, no backslash, control character or TeX
@@ -198,9 +201,7 @@ func (v *validator) validate(doc NodeDocument) {
 		v.node(doc.Doc, "doc", false)
 	}
 	v.annotations(doc.Annotations)
-	if _, ok := doc.PluginData[""]; ok {
-		v.fail("pluginData", "namespace must not be empty")
-	}
+	v.pluginDataMap(doc.PluginData, "pluginData")
 }
 
 // node kinds used by the content model.
@@ -381,6 +382,7 @@ func (v *validator) unique(set map[string]string, id, path, what string) {
 func (v *validator) attrs(n Node, path string) {
 	a := n.Attrs
 	ap := path + ".attrs"
+	v.safeNumbers(a[AttrPluginData], ap+"."+AttrPluginData)
 	switch n.Type {
 	case NodeParagraph, NodeHeading, NodeBlockquote, NodeSemanticContainer:
 		v.blockAttrs(a, ap)
@@ -525,6 +527,25 @@ func (v *validator) pluginData(a map[string]any, ap string) {
 	}
 }
 
+// safeNumbers refuses numbers of the plugin data at path p that the frontend cannot hold
+// exactly (D-47). Only the first one is reported.
+func (v *validator) safeNumbers(data any, p string) {
+	if at, n, found := workspace.FindUnsafeNumber(data); found {
+		v.fail(p+at, "integers outside ±(2^53-1) must be strings, got %s", n)
+	}
+}
+
+// pluginDataMap validates the pluginData at path p of the document itself or of an annotation.
+func (v *validator) pluginDataMap(m workspace.PluginDataMap, p string) {
+	for _, ns := range slices.Sorted(maps.Keys(m)) {
+		if ns == "" {
+			v.fail(p, "namespace must not be empty")
+			continue
+		}
+		v.safeNumbers(m[ns], p+"."+ns)
+	}
+}
+
 func (v *validator) assetPath(a map[string]any, ap string) {
 	p := ap + ".assetPath"
 	s, ok := a["assetPath"].(string)
@@ -582,6 +603,7 @@ func (v *validator) marks(ms []Mark, path string) {
 		}
 		seen[m.Type] = i
 		ap := mp + ".attrs"
+		v.safeNumbers(m.Attrs[AttrPluginData], ap+"."+AttrPluginData)
 		switch m.Type {
 		case MarkSemanticSpan:
 			if raw, ok := m.Attrs[AttrRole]; ok && raw != nil {
@@ -684,9 +706,7 @@ func (v *validator) annotations(as []Annotation) {
 		if a.AuthorID == "" {
 			v.fail(p+".authorId", "must not be empty")
 		}
-		if _, ok := a.PluginData[""]; ok {
-			v.fail(p+".pluginData", "namespace must not be empty")
-		}
+		v.pluginDataMap(a.PluginData, p+".pluginData")
 		v.suggestionFields(a, p)
 	}
 }

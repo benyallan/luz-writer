@@ -1,12 +1,14 @@
 package workspace
 
 import (
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
 	"reflect"
 	"runtime"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/benyallan/luz-writer/internal/compiler/ast"
@@ -96,6 +98,23 @@ func TestService_UpdateNodeMetadata_NilPluginDataKeepsAll(t *testing.T) {
 		if n.Role != "" || n.ExcludeFromDefaultBuild {
 			t.Errorf("role = %q, exclude = %v, want empty, false", n.Role, n.ExcludeFromDefaultBuild)
 		}
+	}
+	assertDiskMatchesMemory(t, s, dir)
+}
+
+// D-47: an integer the frontend would round is refused, and the manifest stays as it was.
+func TestService_UpdateNodeMetadata_UnsafeIntegerRefused(t *testing.T) {
+	t.Parallel()
+	s, dir, id := moveFixture(t)
+	before, _ := s.Active()
+	_, err := s.UpdateNodeMetadata(id["A1"], "section", true, workspace.PluginDataMap{
+		"org.a": {"list": []any{json.Number("9007199254740993")}},
+	})
+	if !errors.Is(err, ast.ErrValidationFailed) || !strings.Contains(err.Error(), "pluginData.org.a.list[0]") {
+		t.Fatalf("err = %v, want a validation error naming the value", err)
+	}
+	if after, _ := s.Active(); !reflect.DeepEqual(after, before) {
+		t.Error("a refused update changed the manifest")
 	}
 	assertDiskMatchesMemory(t, s, dir)
 }
