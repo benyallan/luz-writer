@@ -1,7 +1,10 @@
 build/bin
+# Root Go build output of `go build .` (LW-110)
+/luz-writer
 node_modules
 # frontend/dist is build output; only the .gitkeep placeholder is tracked so that
-# //go:embed all:frontend/dist matches on a clean checkout (LW-107).
+# //go:embed all:frontend/dist matches on a clean checkout (LW-107). Vite copies
+# frontend/public/.gitkeep back into dist/ on every build, so builds leave it in place (LW-110).
 frontend/dist/*
 !frontend/dist/.gitkeep
 
