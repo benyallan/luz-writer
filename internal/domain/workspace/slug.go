@@ -5,7 +5,7 @@ import (
 	"strings"
 	"unicode"
 
-	"golang.org/x/text/unicode/norm"
+	"github.com/benyallan/luz-writer/internal/platform/textfold"
 )
 
 // MaxSlugLength is the maximum length, in bytes, of a slug produced by
@@ -91,7 +91,7 @@ func foldRune(r rune) string {
 	if s, ok := foldSimple(r); ok {
 		return s
 	}
-	d := norm.NFKD.String(string(r))
+	d := textfold.Decompose(string(r))
 	if d == string(r) {
 		return ""
 	}

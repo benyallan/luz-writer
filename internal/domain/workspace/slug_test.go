@@ -126,6 +126,8 @@ func TestSlugify_ExtendedFolding(t *testing.T) {
 		{"𝟡𝟬 (later runs)", "90-later-runs"},
 		{"x²", "x2"},
 		{"ﬁnal", "final"},
+		{"℡ list", "tel-list"}, // decomposes to uppercase TEL
+		{"a½b", "a-b"},         // one unfoldable piece (the fraction slash) makes the rune a separator
 		{"Ơn Ưu", "on-uu"},
 		{"日本語", "untitled"},
 		{"Œuvre ð ł ø ß", "oeuvre-d-l-o-ss"},
