@@ -217,64 +217,70 @@ var absPathPattern = regexp.MustCompile(`(^|[\s"'(\[=:,;])((?:/|[A-Za-z]:[\\/]|\
 
 // absPathStart matches the start of an absolute path: what precedes it (group 1) and its first
 // characters (group 2).
-var absPathStart = regexp.MustCompile("(^|[\\s\"'`(\\[=:,;])((?:/|[A-Za-z]:[\\\\/]|\\\\\\\\)[^\\s\"'`)\\],;:])")
+var absPathStart = regexp.MustCompile("(^|[\\s\"'`(\\[=:,;])((?:/|[A-Za-z]:[\\\\/]|\\\\\\\\)[^\\s\"')\\],;:])")
 
 // barePathEnd matches what ends an unquoted path: the ": " of Go error wrapping, a ":12" line
 // number, or the "; " between joined messages.
-var barePathEnd = regexp.MustCompile(`:\s|:$|:\d+(?:[:\s]|$)|;\s`)
+var barePathEnd = regexp.MustCompile(`:\s|:\d+(?:[:\s]|$)|;\s`)
 
 // redactAbsPaths replaces every absolute path in msg with "<path>", including paths with
 // spaces, parentheses or commas. A path after a quote or bracket ends at the matching closing
 // one. A bare path ends at barePathEnd or at the end of msg: plain words after it cannot be told
 // from a file name with spaces, so they are redacted too rather than risk leaking a fragment.
+//
+// Its cost is linear in len(msg): bracket pairs are found once, and a quote kind with no closing
+// mark left is not searched for again.
 func redactAbsPaths(msg string) string {
 	var b strings.Builder
-	for {
-		m := absPathStart.FindStringSubmatchIndex(msg)
+	var brackets map[int]int
+	unclosed := map[byte]bool{}
+	for pos := 0; ; {
+		m := absPathStart.FindStringSubmatchIndex(msg[pos:])
 		if m == nil {
-			b.WriteString(msg)
+			b.WriteString(msg[pos:])
 			return b.String()
 		}
-		start, opener := m[4], byte(0)
-		if start > 0 {
-			opener = msg[start-1]
-		}
-		b.WriteString(msg[:start])
-		b.WriteString(pathPlaceholder)
 		// Search past the matched prefix, so the colon of "C:" never ends the path.
-		end := m[5] + pathEnd(msg[m[5]:], opener)
-		msg = msg[end:]
+		start, from := pos+m[4], pos+m[5]
+		b.WriteString(msg[pos:start])
+		b.WriteString(pathPlaceholder)
+		end := -1
+		if start > 0 {
+			switch opener := msg[start-1]; opener {
+			case '"', '\'', '`':
+				if !unclosed[opener] {
+					end = quoteEnd(msg, from, opener)
+					unclosed[opener] = end < 0
+				}
+			case '(', '[':
+				if brackets == nil {
+					brackets = bracketPairs(msg)
+				}
+				if e, ok := brackets[start-1]; ok {
+					end = e
+				}
+			}
+		}
+		if end < from {
+			end = len(msg)
+			if loc := barePathEnd.FindStringIndex(msg[from:]); loc != nil {
+				end = from + loc[0]
+			}
+		}
+		pos = end
 	}
 }
 
-// pathEnd returns the length of the rest of a path in s, given the character before the path.
-func pathEnd(s string, opener byte) int {
-	switch opener {
-	case '"', '\'', '`':
-		if n := quoteEnd(s, opener); n >= 0 {
-			return n
-		}
-	case '(', '[':
-		if n := bracketEnd(s, opener); n >= 0 {
-			return n
-		}
-	}
-	if loc := barePathEnd.FindStringIndex(s); loc != nil {
-		return loc[0]
-	}
-	return len(s)
-}
-
-// quoteEnd returns the index of the quote that closes a quoted path in s, or -1. A quote inside
-// a word ("Bob's") or escaped by %q (an odd run of backslashes before a double quote) does not
-// close it.
-func quoteEnd(s string, quote byte) int {
-	for i := 0; i < len(s); i++ {
+// quoteEnd returns the index at or after from of the quote that closes a quoted path in s, or
+// -1. A quote inside a word ("Bob's") or escaped by %q (an odd run of backslashes before a
+// double quote) does not close it.
+func quoteEnd(s string, from int, quote byte) int {
+	for i := from; i < len(s); i++ {
 		if s[i] != quote || (i+1 < len(s) && isWordByte(s[i+1])) {
 			continue
 		}
 		slashes := 0
-		for quote == '"' && i-slashes > 0 && s[i-slashes-1] == '\\' {
+		for quote == '"' && i-slashes > from && s[i-slashes-1] == '\\' {
 			slashes++
 		}
 		if slashes%2 == 0 {
@@ -284,24 +290,28 @@ func quoteEnd(s string, quote byte) int {
 	return -1
 }
 
-// bracketEnd returns the index of the bracket that closes open in s, or -1.
-func bracketEnd(s string, open byte) int {
-	closing := byte(')')
-	if open == '[' {
-		closing = ']'
-	}
-	depth := 1
+// bracketPairs maps the index of every closed "(" and "[" in s to the index that closes it. The
+// two kinds are matched independently.
+func bracketPairs(s string) map[int]int {
+	pairs := map[int]int{}
+	var round, square []int
 	for i := 0; i < len(s); i++ {
 		switch s[i] {
-		case open:
-			depth++
-		case closing:
-			if depth--; depth == 0 {
-				return i
+		case '(':
+			round = append(round, i)
+		case '[':
+			square = append(square, i)
+		case ')':
+			if n := len(round); n > 0 {
+				pairs[round[n-1]], round = i, round[:n-1]
+			}
+		case ']':
+			if n := len(square); n > 0 {
+				pairs[square[n-1]], square = i, square[:n-1]
 			}
 		}
 	}
-	return -1
+	return pairs
 }
 
 // isWordByte reports whether c is part of a word; every non-ASCII byte is.
@@ -309,12 +319,13 @@ func isWordByte(c byte) bool {
 	return c >= 0x80 || c == '_' || (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
 }
 
-// Go stack trace lines. A goroutine header and a tab-indented "file.go:N" location are always
-// part of a trace; a "pkg.Func(...)" or "created by ..." line only when a location follows it.
+// Go stack trace lines. A goroutine header and a tab-indented location ("file.go:N", an assembly
+// or C file, or "<autogenerated>:N") are always part of a trace; a "pkg.Func(...)", "panic(...)"
+// or "created by ..." line only when a location follows it.
 var (
-	goroutineLine = regexp.MustCompile(`^goroutine \d+ \[`)
-	frameLocation = regexp.MustCompile(`^\t(?:(?:/|[A-Za-z]:[\\/]).*|\S+)\.go:\d+`)
-	frameFunction = regexp.MustCompile(`^(?:created by .+|[^\s(]+\.\S*\(.*\))$`)
+	goroutineLine = regexp.MustCompile(`^goroutine \d+ (?:\w+=\S+ )*\[`)
+	frameLocation = regexp.MustCompile(`^\t(?:(?:(?:/|[A-Za-z]:[\\/]).*|\S+)\.(?:go|s|c|h)|<autogenerated>):\d+`)
+	frameFunction = regexp.MustCompile(`^(?:created by .+|[^\s(]+\(.*\))$`)
 )
 
 // dropStackLines returns the lines of msg that are neither blank nor part of a Go stack trace.
