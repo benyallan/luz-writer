@@ -1,0 +1,299 @@
+import { Editor, type JSONContent } from '@tiptap/core'
+import { afterEach, describe, expect, it } from 'vitest'
+import { schemaExtensions } from '../schema'
+
+// LW-257: Enter never leaves two blocks with one anchorId, wherever the cursor is.
+
+const STRUCTURE = { anchorId: 'a1', role: 'chapter', includeInToc: true, tocLevel: 2, tocTitle: 'T', pluginData: { 'org.x': { id: 1 } } }
+const RESET = { anchorId: null, role: 'none', includeInToc: false, tocLevel: 1, tocTitle: null, pluginData: {} }
+const STYLE = { textColor: '#112233', textAlign: 'center' }
+const ITEM = { pluginData: { 'org.x': { item: 1 } } }
+
+const text = (t: string, ...marks: JSONContent[]): JSONContent => ({ type: 'text', text: t, ...(marks.length ? { marks } : {}) }) as JSONContent
+const block = (type: string, attrs = {}): JSONContent => ({ type, attrs: { ...STRUCTURE, ...STYLE, ...attrs }, content: [text('Title')] })
+
+const editors: Editor[] = []
+afterEach(() => {
+  while (editors.length > 0) editors.pop()?.destroy()
+})
+
+function makeEditor(...content: JSONContent[]): Editor {
+  const editor = new Editor({ extensions: schemaExtensions, content: { type: 'doc', content } })
+  editors.push(editor)
+  return editor
+}
+
+/** Presses Enter through the real key handlers. */
+function enter(editor: Editor, from: number, to = from): JSONContent[] {
+  editor.commands.setTextSelection({ from, to })
+  const event = new KeyboardEvent('keydown', { key: 'Enter' })
+  expect(editor.view.someProp('handleKeyDown', (f) => f(editor.view, event))).toBe(true)
+  return editor.getJSON().content!
+}
+
+const textOf = (n: JSONContent): string => n.text ?? (n.content ?? []).map(textOf).join('')
+
+/** Types a character the way the editor does: with the stored marks, else the marks at the cursor. */
+function type(editor: Editor, char: string): void {
+  editor.view.dispatch(editor.state.tr.insertText(char))
+}
+
+describe('Enter and structural attrs (LW-257)', () => {
+  it.each([
+    ['middle', 3, 3, 'Ti', 'tle'],
+    ['end', 6, 6, 'Title', ''],
+    ['selection in the middle', 2, 4, 'T', 'le'],
+    ['selection up to the end', 4, 6, 'Tit', ''],
+  ])('%s of a paragraph: the first half keeps them', (_name, from, to, a, b) => {
+    const [first, second] = enter(makeEditor(block('paragraph')), from, to)
+    expect([textOf(first!), textOf(second!)]).toEqual([a, b])
+    expect(first!.attrs).toEqual({ ...STRUCTURE, ...STYLE })
+    expect(second!.attrs).toEqual({ ...RESET, ...STYLE })
+  })
+
+  it.each([
+    ['cursor', 1, 1, 'Title'],
+    ['selection', 1, 3, 'tle'],
+  ])('%s at the start of a paragraph: they follow the text', (_name, from, to, b) => {
+    const [first, second] = enter(makeEditor(block('paragraph')), from, to)
+    expect([textOf(first!), textOf(second!)]).toEqual(['', b])
+    expect(first!.attrs).toEqual({ ...RESET, ...STYLE })
+    expect(second!.attrs).toEqual({ ...STRUCTURE, ...STYLE })
+  })
+
+  it.each([
+    ['an empty block', [], 1, 1],
+    ['a block whose whole text is selected', [text('Title')], 1, 6],
+  ])('%s keeps its anchor in the first half', (_name, content, from, to) => {
+    const p = { ...block('paragraph'), content }
+    const nodes = enter(makeEditor(p, { type: 'paragraph', content: [text('Next')] }), from, to)
+    expect(nodes.map((n) => [textOf(n), n.attrs!.anchorId])).toEqual([['', 'a1'], ['', null], ['Next', null]])
+  })
+
+  it('a heading keeps its level in both halves, and its anchor in one', () => {
+    const [first, second] = enter(makeEditor(block('heading', { level: 3 })), 3)
+    expect(first).toMatchObject({ type: 'heading', attrs: { level: 3, anchorId: 'a1' } })
+    expect(second).toMatchObject({ type: 'heading', attrs: { level: 3, anchorId: null, role: 'none' } })
+    const atStart = enter(makeEditor(block('heading', { level: 3 })), 1)
+    expect(atStart[0]!.attrs!.anchorId).toBeNull()
+    expect(atStart[1]).toMatchObject({ type: 'heading', attrs: { level: 3, anchorId: 'a1' } })
+  })
+
+  it('a block inside a blockquote, which itself is not touched', () => {
+    const [quote] = enter(makeEditor({ type: 'blockquote', attrs: { anchorId: 'q' }, content: [block('paragraph')] }), 4)
+    expect(quote!.attrs!.anchorId).toBe('q')
+    expect(quote!.content!.map((p) => p.attrs!.anchorId)).toEqual(['a1', null])
+  })
+
+  it.each([
+    ['middle', 5, [ITEM.pluginData, {}], ['a1', null]],
+    ['start', 3, [{}, ITEM.pluginData], [null, 'a1']],
+    ['end', 8, [ITEM.pluginData, {}], ['a1', null]],
+  ])('%s of a list item: the item and its paragraph', (_name, pos, items, anchors) => {
+    const [list] = enter(makeEditor({ type: 'bulletList', content: [{ type: 'listItem', attrs: ITEM, content: [block('paragraph')] }] }), pos)
+    expect(list!.content!.map((i) => i.attrs!.pluginData)).toEqual(items)
+    expect(list!.content!.map((i) => i.content![0]!.attrs!.anchorId)).toEqual(anchors)
+  })
+
+  it('the start of a later paragraph of a list item: the item keeps its own attrs', () => {
+    const item = { type: 'listItem', attrs: ITEM, content: [{ type: 'paragraph', content: [text('One')] }, block('paragraph')] }
+    const [list] = enter(makeEditor({ type: 'bulletList', content: [item] }), 8)
+    expect(list!.content!.map((i) => i.attrs!.pluginData)).toEqual([ITEM.pluginData, {}])
+    expect(list!.content!.map((i) => i.content!.at(-1)!.attrs!.anchorId)).toEqual([null, 'a1'])
+  })
+
+  it('leaves the cursor in the new block, and one undo restores the text', () => {
+    const editor = makeEditor(block('paragraph'))
+    const before = editor.getJSON()
+    enter(editor, 3)
+    expect(editor.state.selection.from).toBe(5)
+    editor.commands.undo()
+    expect(editor.getJSON()).toEqual(before)
+  })
+
+  it('can() reports without changing anything', () => {
+    const editor = makeEditor(block('paragraph'))
+    const before = editor.getJSON()
+    expect(editor.can().splitBlock()).toBe(true)
+    expect(editor.getJSON()).toEqual(before)
+  })
+})
+
+describe('Enter inside a semanticSpan (LW-257)', () => {
+  const span = (attrs = {}): JSONContent => ({ type: 'semanticSpan', attrs: { anchorId: 's1', ...attrs } })
+  const bold = { type: 'bold' }
+  const anchors = (nodes: JSONContent[]): unknown[] =>
+    nodes.map((p) => (p.content ?? []).map((n) => [n.text, n.marks?.find((m) => m.type === 'semanticSpan')?.attrs?.anchorId]))
+
+  it('keeps the anchor in the first half and the colour in both', () => {
+    const p = { type: 'paragraph', content: [text('Ti', span({ textColor: '#112233' })), text('tle', span({ textColor: '#112233' }), bold), text(' end')] }
+    const editor = makeEditor(p)
+    const nodes = enter(editor, 2)
+    expect(anchors(nodes)).toEqual([[['T', 's1']], [['i', null], ['tle', null], [' end', undefined]]])
+    expect(nodes[1]!.content![1]!.marks!.map((m) => m.type).sort()).toEqual(['bold', 'semanticSpan'])
+    expect(nodes[1]!.content![0]!.marks![0]!.attrs!.textColor).toBe('#112233')
+  })
+
+  it('drops the span from the second half when only its anchor was set', () => {
+    const nodes = enter(makeEditor({ type: 'paragraph', content: [text('Title', span())] }), 3)
+    expect(anchors(nodes)).toEqual([[['Ti', 's1']], [['tle', undefined]]])
+  })
+
+  it('text typed after Enter does not get the anchor, but stays bold', () => {
+    for (const pos of [3, 6]) {
+      const editor = makeEditor({ type: 'paragraph', content: [text('Title', span(), bold)] })
+      enter(editor, pos)
+      type(editor, '!')
+      const second = editor.getJSON().content![1]!
+      expect(textOf(second).startsWith('!')).toBe(true)
+      expect(second.content!.flatMap((n) => n.marks!.map((m) => m.type))).toEqual(['bold'])
+    }
+  })
+
+  it('leaves alone a span that starts after the cut', () => {
+    const nodes = enter(makeEditor({ type: 'paragraph', content: [text('Ti'), text('tle', span())] }), 3)
+    expect(anchors(nodes)).toEqual([[['Ti', undefined]], [['tle', 's1']]])
+  })
+})
+
+describe('Enter in an empty block inside a wrapper (LW-257)', () => {
+  const p = (t: string): JSONContent => ({ type: 'paragraph', content: t ? [text(t)] : [] })
+
+  it.each(['blockquote', 'semanticContainer'])('splits a %s and keeps its attrs in the first half', (type) => {
+    const editor = makeEditor({ type, attrs: { ...STRUCTURE, ...STYLE }, content: [p('ab'), p('cd')] })
+    enter(editor, 4)
+    const nodes = enter(editor, editor.state.selection.from)
+    expect(nodes.map(textOf)).toEqual(['ab', 'cd'])
+    expect(nodes.map((n) => n.attrs)).toEqual([{ ...STRUCTURE, ...STYLE }, { ...RESET, ...STYLE }])
+  })
+
+  it('splits a list at an empty item and keeps its pluginData in the first half', () => {
+    const item = (t: string): JSONContent => ({ type: 'listItem', content: [p(t)] })
+    const list = { type: 'orderedList', attrs: ITEM, content: [item('a'), item(''), item('b')] }
+    // list > item "a" (5 tokens) > item > paragraph
+    const nodes = enter(makeEditor(list), 8)
+    expect(nodes.map((n) => [n.type, textOf(n)])).toEqual([['orderedList', 'a'], ['paragraph', ''], ['orderedList', 'b']])
+    expect([nodes[0]!.attrs!.pluginData, nodes[2]!.attrs!.pluginData]).toEqual([ITEM.pluginData, {}])
+  })
+})
+
+describe('Enter in the empty last item of a nested list (LW-257)', () => {
+  it('moves the item one level up with its attrs', () => {
+    const empty = { type: 'listItem', attrs: ITEM, content: [{ ...block('paragraph'), content: [] }] }
+    const inner = { type: 'bulletList', content: [{ type: 'listItem', content: [{ type: 'paragraph', content: [text('b')] }] }, empty] }
+    const outer = { type: 'bulletList', content: [{ type: 'listItem', content: [{ type: 'paragraph', content: [text('a')] }, inner] }] }
+    const editor = makeEditor(outer)
+    // list > item > paragraph "a" (3), then list > item "b" (5) > item > paragraph
+    const [list] = enter(editor, 13)
+    expect(list!.content).toHaveLength(2)
+    expect(list!.content![1]!.attrs).toMatchObject(ITEM)
+    expect(list!.content![1]!.content![0]!.attrs).toEqual({ ...STRUCTURE, ...STYLE })
+    type(editor, 'x')
+    expect(textOf(editor.getJSON().content![0]!.content![1]!)).toBe('x')
+  })
+
+  const p = (t: string): JSONContent => ({ type: 'paragraph', content: t ? [text(t)] : [] })
+  const item = (id: string, ...content: JSONContent[]): JSONContent => ({ type: 'listItem', attrs: { pluginData: { 'org.x': { id } } }, content })
+  const list = (...content: JSONContent[]): JSONContent => ({ type: 'bulletList', content })
+  const tree = (n: JSONContent): unknown => {
+    if (n.type === 'paragraph') return textOf(n)
+    const id = (n.attrs?.pluginData as Record<string, { id?: string }> | undefined)?.['org.x']?.id
+    return [...(n.type === 'listItem' ? [id ?? '-'] : []), ...(n.content ?? []).map(tree)]
+  }
+
+  it('moves only the empty block of an item that has others, and text after the nested list survives', () => {
+    const editor = makeEditor(list(item('o', p('a'), list(item('i', p('b')), item('j', p('c'), p('d'), p(''))), p('after'))))
+    let at = 0
+    editor.state.doc.descendants((node, pos) => {
+      if (node.isTextblock && node.content.size === 0) at = pos + 1
+    })
+    const [after] = enter(editor, at)
+    expect(tree(after!)).toEqual([['o', 'a', [['i', 'b'], ['j', 'c', 'd']]], ['-', '', 'after']])
+    type(editor, 'x')
+    expect(tree(editor.getJSON().content![0]!)).toEqual([['o', 'a', [['i', 'b'], ['j', 'c', 'd']]], ['-', 'x', 'after']])
+  })
+
+  it('a nested list left without items goes away', () => {
+    const editor = makeEditor(list(item('o', p('a'), list(item('i', p(''))))))
+    // Asking whether the command can run changes nothing.
+    const before = editor.state.doc
+    editor.commands.setTextSelection(8)
+    expect(editor.can().chain().splitListItem('listItem').command(({ tr }) => tr.doc.eq(before)).run()).toBe(true)
+    expect(tree(enter(editor, 8)[0]!)).toEqual([['o', 'a'], ['i', '']])
+  })
+})
+
+describe('Enter before a footnote inside a semanticSpan (LW-257)', () => {
+  it.each([
+    ['anchor only', { anchorId: 's1' }],
+    ['anchor and colour', { anchorId: 's1', textColor: '#112233' }],
+  ])('%s: the text of the note does not change, and undo is exact', (_name, attrs) => {
+    const span = { type: 'semanticSpan', attrs }
+    const note = { type: 'footnote', attrs: { id: 'f1' }, marks: [span], content: [text('note')] }
+    const editor = makeEditor({ type: 'paragraph', content: [text('abcd', span), note, text('ef', span)] })
+    const before = editor.getJSON()
+    const [first, second] = enter(editor, 3)
+    expect(JSON.stringify(first)).toContain('s1')
+    expect(JSON.stringify(second)).not.toContain('s1')
+    expect(second!.content!.find((n) => n.type === 'footnote')!.content).toEqual([{ type: 'text', text: 'note' }])
+    expect(editor.state.selection.from).toBe(5)
+    editor.commands.undo()
+    expect(editor.getJSON()).toEqual(before)
+  })
+})
+
+describe('Enter anywhere in a full document (LW-257)', () => {
+  let ids = 0
+  const own = (): Record<string, unknown> => ({ anchorId: `a${++ids}` })
+  const data = (): Record<string, unknown> => ({ pluginData: { 'org.x': { id: `d${++ids}` } } })
+  const p = (t: string): JSONContent => ({ type: 'paragraph', attrs: { ...own(), ...data() }, content: t ? [text(t)] : [] })
+  const item = (...content: JSONContent[]): JSONContent => ({ type: 'listItem', attrs: data(), content })
+  const list = (...content: JSONContent[]): JSONContent => ({ type: 'bulletList', attrs: data(), content })
+  const span = { type: 'semanticSpan', attrs: own() }
+  const DOC: JSONContent[] = [
+    { type: 'heading', attrs: { level: 1, ...own(), ...data() }, content: [text('He')] },
+    { type: 'paragraph', attrs: own(), content: [text('x'), text('yz', span), text('w')] },
+    p(''),
+    { type: 'blockquote', attrs: { ...own(), ...data() }, content: [p('ab'), p(''), p('cd'), p('')] },
+    { type: 'semanticContainer', attrs: own(), content: [p(''), { type: 'blockquote', attrs: own(), content: [p(''), p('ef'), p('')] }, p('gh')] },
+    list(item(p('i')), item(p('')), item(p('j'), list(item(p('k')), item(p('')), item(p('l')), item(p('')))), item(p('m'), p(''), p('n')), item(p(''))),
+    // Nested last items with several blocks, blocks after a nested list, and an empty heading.
+    list(item(p('t'), list(item(p('u')), item(p('v'), p('x'), p(''))), p('after'), p('')), item(p('z'))),
+    list(item(p('A'), list(item(p(''))), p('B')), item(p('C'), list(item(p('D')), item(p('E'), { type: 'heading', attrs: { level: 2, ...own() } })))),
+    list(item(p('F'), list(item(p('G'), list(item(p('H')), item(p('')))), item(p(''))), p('I'))),
+    { type: 'blockquote', attrs: own(), content: [list(item(p('o')), item(p('')), item(p('q')))] },
+    { type: 'table', content: [{ type: 'tableRow', content: [{ type: 'tableCell', attrs: data(), content: [p('r'), p(''), p('s')] }] }] },
+    p('end'),
+  ]
+
+  const collect = (editor: Editor): string[] => JSON.stringify(editor.getJSON()).match(/"[ad]\d+"/g) ?? []
+  const allText = (editor: Editor): string => editor.state.doc.textContent
+
+  it('one to four presses never repeat an id nor lose text or an anchor', () => {
+    const probe = makeEditor(...structuredClone(DOC))
+    const start = collect(probe)
+    const wholeText = allText(probe)
+    expect(new Set(start).size).toBe(start.length)
+    const positions: number[] = []
+    probe.state.doc.descendants((node, pos) => {
+      if (node.isTextblock) for (let i = 0; i <= node.content.size; i++) positions.push(pos + 1 + i)
+    })
+    expect(positions.length).toBeGreaterThan(50)
+    for (const pos of positions) {
+      const editor = makeEditor(...structuredClone(DOC))
+      const before = editor.getJSON()
+      editor.commands.setTextSelection(pos)
+      for (let press = 1; press <= 4; press++) {
+        const where = `position ${pos}, press ${press}`
+        enter(editor, editor.state.selection.from)
+        const now = collect(editor)
+        expect(now.filter((id, i) => now.indexOf(id) !== i), where).toEqual([])
+        expect(start.filter((id) => id.startsWith('"a') && !now.includes(id)), where).toEqual([])
+        expect(allText(editor), where).toBe(wholeText)
+        editor.state.doc.check()
+      }
+      while (editor.can().undo()) editor.commands.undo()
+      expect(editor.getJSON(), `undo at ${pos}`).toEqual(before)
+    }
+  })
+})
