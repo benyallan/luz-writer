@@ -4,9 +4,11 @@ import {
   BLOCK_ATTR_DEFAULTS,
   CLOSED_SCHEMA_MARKS,
   CLOSED_SCHEMA_NODES,
+  fromEditorContent,
   schemaExtensions,
+  toEditorContent,
 } from '../schema'
-import { SPEC02_EXCLUDED_KEYS, missingFrom, spec02Doc } from './spec02Fixture'
+import { missingFrom, spec02Doc } from './spec02Fixture'
 
 /*
  * The shared Go fixture (spec02Fixture.ts) is the reference document; this inline fixture adds
@@ -175,7 +177,7 @@ describe('closed TipTap schema', () => {
     const input = structuredClone(FIXTURE)
     const editor = makeEditor()
     editor.commands.setContent(input)
-    expect(editor.getJSON()).toEqual(FIXTURE)
+    expect(fromEditorContent(editor.getJSON())).toEqual(FIXTURE)
     // The editor never mutates what it was given.
     expect(input).toEqual(FIXTURE)
   })
@@ -188,12 +190,42 @@ describe('closed TipTap schema', () => {
   })
 
   it('round-trips the shared spec02 example (Go AST fixture) through JSON and HTML', () => {
-    // Excluded keys and why: spec02Fixture.ts (SPEC02_EXCLUDED_KEYS, known gap LW-194).
-    expect(SPEC02_EXCLUDED_KEYS).toEqual(['futureCoreKey', 'bigInt'])
     const doc = spec02Doc()
-    const json = makeEditor(structuredClone(doc)).getJSON()
-    expect(missingFrom(json, doc)).toEqual([])
-    expect(makeEditor(makeEditor(structuredClone(doc)).getHTML()).getJSON()).toEqual(json)
+    expect(JSON.stringify(doc)).toContain('futureCoreKey')
+    const editor = makeEditor(toEditorContent(doc))
+    const json = editor.getJSON()
+    expect(missingFrom(fromEditorContent(json), doc)).toEqual([])
+    expect(JSON.stringify(fromEditorContent(json))).not.toContain('luzUnknownAttrs')
+    expect(makeEditor(editor.getHTML()).getJSON()).toEqual(json)
+  })
+
+  it('does not copy unknown attrs to the new block on Enter at the end', () => {
+    const editor = makeEditor(toEditorContent({ type: 'doc', content: [para('Title', { futureId: 'x' })] }))
+    editor.chain().setTextSelection(6).splitBlock().run()
+    const [first, second] = fromEditorContent(editor.getJSON()).content!
+    expect(first!.attrs).toHaveProperty('futureId', 'x')
+    expect(second!.attrs).not.toHaveProperty('futureId')
+  })
+
+  it('keeps unknown attrs on every node and mark type, and lets none override a known one', () => {
+    const known = { type: 'paragraph', attrs: { role: 'none' } }
+    expect(toEditorContent(known)).toBe(known)
+    const input = structuredClone(FIXTURE)
+    const mark = (n: JSONContent): JSONContent => ({
+      ...n,
+      ...(n.type === 'text' ? {} : { attrs: { ...n.attrs, future: n.type } }),
+      ...(n.marks ? { marks: n.marks.map((m) => ({ ...m, attrs: { future: m.type } })) } : {}),
+      ...(n.content ? { content: n.content.map(mark) } : {}),
+    })
+    const doc = { ...input, content: input.content!.map(mark) }
+    const copy = structuredClone(doc)
+    expect(fromEditorContent(makeEditor(toEditorContent(doc)).getJSON())).toEqual(copy)
+    expect(doc).toEqual(copy)
+
+    const html = `<p data-role="verse" data-unknown-attrs='{"role":"chapter","future":1}'>x</p><p data-unknown-attrs="[1]">y</p>`
+    const pasted = fromEditorContent(makeEditor(html).getJSON()).content!
+    expect(pasted[0]!.attrs).toMatchObject({ role: 'verse', future: 1 })
+    expect(pasted[1]!.attrs).toEqual(blockAttrs())
   })
 
   it('fills contract defaults for attrs a document omits', () => {
@@ -243,7 +275,7 @@ describe('closed TipTap schema', () => {
 
   it('survives an HTML round trip (clipboard path) with every attr', () => {
     const html = makeEditor(structuredClone(FIXTURE)).getHTML()
-    expect(makeEditor(html).getJSON()).toEqual(FIXTURE)
+    expect(fromEditorContent(makeEditor(html).getJSON())).toEqual(FIXTURE)
   })
 
   it('does not copy anchorId, role, TOC attrs or pluginData to the new block on Enter', () => {

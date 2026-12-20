@@ -17,13 +17,15 @@ function para(text: string): DocJSON {
 class FakeTransport implements Transport {
   calls: [string, unknown[]][] = []
   text = 'Hello world'
+  /** When set, loaded instead of a paragraph holding `text`. */
+  doc: DocJSON | null = null
   private subs = new Map<string, Set<(p: unknown) => void>>()
   private seq = 0
   private loads = 0
   call<T>(method: string, args: unknown[]): Promise<T> {
     this.calls.push([method, args])
     if (method === 'DocumentBridge.LoadNodeDocument') {
-      const document = { schemaVersion: '1.0.0', nodeId: args[0], doc: para(this.text), annotations: [], pluginData: {} }
+      const document = { schemaVersion: '1.0.0', nodeId: args[0], doc: this.doc ?? para(this.text), annotations: [], pluginData: {} }
       return Promise.resolve({ document, revision: this.loads += 1 } as T)
     }
     if (method === 'ProjectBridge.GetActiveProject') return Promise.reject({ code: 'ERR_PROJECT_NOT_OPEN', message: 'x' })
@@ -97,6 +99,40 @@ describe('NodeEditorTab', () => {
     await flushPromises()
     expect(t.saves()).toHaveLength(1)
     expect(t.saves()[0]!.slice(1)).toEqual([1, 'main'])
+  })
+
+  it('saves core attrs this version does not know, unchanged (D-47)', async () => {
+    const future = { nested: [1, { role: 'x' }, null] }
+    t.doc = {
+      type: 'doc',
+      attrs: { futureDoc: 'kept' },
+      content: [
+        {
+          type: 'paragraph',
+          attrs: { role: 'section', futureCoreKey: future, luzUnknownAttrs: 1 },
+          content: [{ type: 'text', text: 'Hello', marks: [{ type: 'bold', attrs: { weight: 600 } }] }, { type: 'hardBreak', attrs: { page: true } }],
+        },
+      ],
+    }
+    const a = mountTab('t1', 'g1')
+    const b = mountTab('t2', 'g2')
+    await flushPromises()
+    vi.useFakeTimers()
+    type WithEditor = HTMLElement & { editor?: { commands: { insertContentAt(pos: number, s: string): boolean } } }
+    // Edit in one pane, then in the other, which got the content through setContent.
+    for (const w of [a, b]) {
+      (w.get('.ProseMirror').element as WithEditor).editor!.commands.insertContentAt(3, '!')
+      await nextTick()
+    }
+    vi.advanceTimersByTime(SAVE_DELAY_MS)
+    await flushPromises()
+    const saved = (t.saves()[0]![0] as { doc: DocJSON }).doc
+    expect(saved.attrs).toEqual({ futureDoc: 'kept' })
+    const p = saved.content![0]!
+    expect(p.attrs).toMatchObject({ role: 'section', futureCoreKey: future, luzUnknownAttrs: 1 })
+    expect(p.content!.map((n) => n.text).join('')).toContain('!')
+    expect(p.content![0]!.marks).toEqual([{ type: 'bold', attrs: { weight: 600 } }])
+    expect(p.content!.at(-1)).toEqual({ type: 'hardBreak', attrs: { page: true } })
   })
 
   it('two panes on one node share the entry and mirror each other\'s edits', async () => {

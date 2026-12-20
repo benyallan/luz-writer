@@ -27,7 +27,7 @@
           "textColor": "#AA3300",
           "futureCoreKey": { "nested": [1, 2.5, "x", null, true] },
           "pluginData": {
-            "com.example.unknown": { "bigInt": 9007199254740993, "decimal": 0.1, "list": [{ "k": "v" }] }
+            "com.example.unknown": { "bigInt": "9007199254740993", "decimal": 0.1, "list": [{ "k": "v" }] }
           }
         },
         "content": [
@@ -94,7 +94,7 @@
       "kind": "comment",
       "body": "Revisar fluidez deste parágrafo na segunda leitura.",
       "resolved": false,
-      "pluginData": { "com.example.review": { "score": 12345678901234567890 } }
+      "pluginData": { "com.example.review": { "score": "12345678901234567890" } }
     }
   ],
   "pluginData": { "com.example.unknown": { "flag": true } }

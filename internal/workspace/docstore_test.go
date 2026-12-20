@@ -100,10 +100,10 @@ func TestDocStore_SaveLoadRoundTripAndRevisions(t *testing.T) {
 	s, _, root := newTestDocStore(t, nil)
 
 	doc := docWithText(dsNodeA, `100% <sure> & "quoted"`)
-	doc.PluginData = workspace.PluginDataMap{"com.example.unknown": {"n": json.Number("12345678901234567890"), "keep": []any{json.Number("1"), "two"}}}
+	doc.PluginData = workspace.PluginDataMap{"com.example.unknown": {"n": json.Number("9007199254740991"), "big": "12345678901234567890", "keep": []any{json.Number("1"), "two"}}}
 	doc.Doc.Content[0].Attrs = map[string]any{
 		"role":       "chapter",
-		"pluginData": map[string]any{"org.example.p": map[string]any{"x": json.Number("9007199254740993")}},
+		"pluginData": map[string]any{"org.example.p": map[string]any{"x": json.Number("-9007199254740991")}},
 	}
 
 	for want := uint64(1); want <= 3; want++ {

@@ -3,6 +3,7 @@ package ast_test
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -13,6 +14,7 @@ import (
 	"testing"
 
 	"github.com/benyallan/luz-writer/internal/compiler/ast"
+	"github.com/benyallan/luz-writer/internal/domain/workspace"
 )
 
 // validBase is a small document that uses every node type and every attr rule of the closed
@@ -646,6 +648,63 @@ func TestValidate_EmptyPluginDataNamespace_Rejected(t *testing.T) {
 	d = baseDoc(t)
 	d.Doc.Content[0].Attrs["pluginData"] = map[string]any{"": map[string]any{}}
 	wantOne(t, ast.Validate(d, testRoles{}), "doc.content[0].attrs.pluginData", "namespace must not be empty")
+}
+
+// D-47: the frontend would round such an integer, so it is refused wherever pluginData sits.
+func TestValidate_UnsafePluginIntegers_Rejected(t *testing.T) {
+	t.Parallel()
+	ns := map[string]any{"ids": []any{json.Number("9007199254740991"), json.Number("9007199254740993")}}
+	data := map[string]any{"com.example.x": ns}
+	const suffix = "pluginData.com.example.x.ids[1]"
+	const msg = "must be strings, got 9007199254740993"
+	check := func(d ast.NodeDocument, path string) {
+		t.Helper()
+		wantOne(t, ast.Validate(d, testRoles{}), path+suffix, msg)
+	}
+
+	d := decodeFixture(t)
+	d.PluginData = workspace.PluginDataMap{"com.example.x": ns}
+	check(d, "")
+	d = decodeFixture(t)
+	d.Annotations[0].PluginData = workspace.PluginDataMap{"com.example.x": ns}
+	check(d, "annotations[0].")
+
+	// Every node and mark of the fixture, one at a time.
+	seen := map[string]bool{}
+	var walk func(nodes []ast.Node, path string, visit func(attrs *map[string]any, typ, path string))
+	walk = func(nodes []ast.Node, path string, visit func(attrs *map[string]any, typ, path string)) {
+		for i := range nodes {
+			p := fmt.Sprintf("%s.content[%d]", path, i)
+			visit(&nodes[i].Attrs, nodes[i].Type, p+".attrs.")
+			for k := range nodes[i].Marks {
+				visit(&nodes[i].Marks[k].Attrs, nodes[i].Marks[k].Type, fmt.Sprintf("%s.marks[%d].attrs.", p, k))
+			}
+			walk(nodes[i].Content, p, visit)
+		}
+	}
+	total := 0
+	count := decodeFixture(t)
+	walk(count.Doc.Content, "doc", func(_ *map[string]any, typ, _ string) { total++; seen[typ] = true })
+	for target := range total {
+		d := decodeFixture(t)
+		at, n := "", 0
+		walk(d.Doc.Content, "doc", func(attrs *map[string]any, _, path string) {
+			if n == target {
+				if *attrs == nil {
+					*attrs = map[string]any{}
+				}
+				(*attrs)["pluginData"] = data
+				at = path
+			}
+			n++
+		})
+		check(d, at)
+	}
+	for _, typ := range []string{ast.NodeParagraph, ast.NodeTable, ast.NodeListItem, ast.NodeBookImage, ast.NodeAnnotationAnchor, ast.MarkSemanticSpan} {
+		if !seen[typ] {
+			t.Errorf("the fixture has no %s", typ)
+		}
+	}
 }
 
 func TestValidate_SuggestionFields(t *testing.T) {

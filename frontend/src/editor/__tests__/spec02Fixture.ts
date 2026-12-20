@@ -6,31 +6,10 @@ import type { JSONContent } from '@tiptap/core'
 
 const PATH = resolve(import.meta.dirname, '../../../../internal/compiler/ast/testdata/spec02_example.ast.json')
 
-/**
- * Keys left out of the editor fixture, with the reason (known gap LW-194):
- * - `futureCoreKey`: a core attr from a newer schema version. Go keeps unknown core attrs; the
- *   TipTap schema drops attrs it does not declare, so it cannot round-trip yet.
- * - `bigInt`: 9007199254740993 is beyond Number.MAX_SAFE_INTEGER; JSON.parse already rounds it,
- *   so no JS round trip can keep it exact.
- */
-export const SPEC02_EXCLUDED_KEYS = ['futureCoreKey', 'bigInt'] as const
-
-function strip(v: unknown): unknown {
-  if (Array.isArray(v)) return v.map(strip)
-  if (v !== null && typeof v === 'object') {
-    const out: Record<string, unknown> = {}
-    for (const [k, x] of Object.entries(v)) {
-      if (!(SPEC02_EXCLUDED_KEYS as readonly string[]).includes(k)) out[k] = strip(x)
-    }
-    return out
-  }
-  return v
-}
-
-/** NodeDocument.doc of the spec02 example, without the excluded keys. */
+/** NodeDocument.doc of the spec02 example. */
 export function spec02Doc(): JSONContent {
   const file = JSON.parse(readFileSync(PATH, 'utf8')) as { doc: unknown }
-  return strip(file.doc) as JSONContent
+  return file.doc as JSONContent
 }
 
 /**

@@ -1,4 +1,4 @@
-import type { Extensions } from '@tiptap/core'
+import type { Extensions, JSONContent } from '@tiptap/core'
 import Code from '@tiptap/extension-code'
 import StarterKit from '@tiptap/starter-kit'
 import { Subscript, Superscript, Underline } from './marks/coreMarks'
@@ -13,6 +13,7 @@ import { PluginDataExtension } from './nodes/pluginData'
 import { SceneBreak } from './nodes/sceneBreak'
 import { SemanticContainer } from './nodes/semanticContainer'
 import { Table, TableCell, TableHeader, TableRow } from './nodes/table'
+import { UnknownAttrsExtension, knownAttrsOf, packUnknownAttrs, unpackUnknownAttrs, type KnownAttrs } from './unknownAttrs'
 
 /** Node types of the closed schema (02-ast.min.md §OTHER NODES, CLOSED_SCHEMA). */
 export const CLOSED_SCHEMA_NODES = [
@@ -78,6 +79,9 @@ export function createSchemaExtensions(options: SchemaOptions = {}): Extensions 
     Code.extend({ excludes: '' }),
     BlockAttrsExtension,
     PluginDataExtension,
+    UnknownAttrsExtension.configure({
+      types: [...CLOSED_SCHEMA_NODES.filter((n) => n !== 'doc' && n !== 'text'), ...CLOSED_SCHEMA_MARKS],
+    }),
     SemanticContainer,
     SceneBreak,
     BookImage,
@@ -98,6 +102,26 @@ export function createSchemaExtensions(options: SchemaOptions = {}): Extensions 
 
 /** The extension list with no host callbacks (schema checks, tests, read-only use). */
 export const schemaExtensions: Extensions = createSchemaExtensions()
+
+let known: KnownAttrs | undefined
+
+/**
+ * Content for the editor from a stored `doc`: give TipTap this, never the stored JSON, or core
+ * attrs this version does not know are lost (D-47).
+ */
+export function toEditorContent(doc: JSONContent): JSONContent {
+  known ??= knownAttrsOf(schemaExtensions)
+  return packUnknownAttrs(doc, known)
+}
+
+/**
+ * The stored form of the editor's getJSON(). `stored` is the document being edited: the attrs of
+ * its doc node are kept, since they are not editor content.
+ */
+export function fromEditorContent(json: JSONContent, stored?: JSONContent): JSONContent {
+  const out = unpackUnknownAttrs(json)
+  return stored?.attrs ? { ...out, attrs: stored.attrs } : out
+}
 
 export { BLOCK_ATTR_DEFAULTS, BLOCK_ATTR_NODE_TYPES } from './nodes/blockAttrs'
 export type { BlockAttrs, TextAlign, TocLevel } from './nodes/blockAttrs'

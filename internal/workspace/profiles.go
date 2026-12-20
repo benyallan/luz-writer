@@ -1,6 +1,12 @@
 package workspace
 
-import "github.com/benyallan/luz-writer/internal/domain/workspace"
+import (
+	"fmt"
+	"maps"
+	"slices"
+
+	"github.com/benyallan/luz-writer/internal/domain/workspace"
+)
 
 // SaveExportProfiles replaces the export profiles of the open project and
 // writes project.luz.json atomically (references/06 §ExportBridge).
@@ -8,7 +14,9 @@ import "github.com/benyallan/luz-writer/internal/domain/workspace"
 // It mirrors SaveCompositions: the new manifest is checked with
 // workspace.ValidateManifest first; when it is invalid the
 // workspace.ValidationErrors are returned and neither the disk nor the
-// in-memory manifest changes. The slice is deep-copied (preambleValues,
+// in-memory manifest changes. An integer of a profile's pluginData outside
+// ±(2^53-1) is refused the same way: the frontend sends every profile back, and
+// would have rounded it (D-47). The slice is deep-copied (preambleValues,
 // annotationLayers and pluginData included), so the caller may reuse it
 // afterwards. It returns ErrProjectNotOpen when no project is open.
 func (s *Service) SaveExportProfiles(p []workspace.ExportProfile) error {
@@ -19,6 +27,10 @@ func (s *Service) SaveExportProfiles(p []workspace.ExportProfile) error {
 		return ErrProjectNotOpen
 	}
 
+	if errs := unsafeProfileNumbers(p); len(errs) > 0 {
+		return errs
+	}
+
 	next := *s.manifest
 	next.ExportProfiles = cloneExportProfiles(p)
 	if err := s.writeManifestLocked(next); err != nil {
@@ -26,6 +38,23 @@ func (s *Service) SaveExportProfiles(p []workspace.ExportProfile) error {
 	}
 	s.manifest = &next
 	return nil
+}
+
+// unsafeProfileNumbers reports, per plugin namespace of each profile, the first number that
+// must be a string (D-47).
+func unsafeProfileNumbers(p []workspace.ExportProfile) workspace.ValidationErrors {
+	var errs workspace.ValidationErrors
+	for i, prof := range p {
+		for _, ns := range slices.Sorted(maps.Keys(prof.PluginData)) {
+			if at, n, found := workspace.FindUnsafeNumber(prof.PluginData[ns]); found {
+				errs = append(errs, workspace.ValidationError{
+					Path:    fmt.Sprintf("exportProfiles[%d].pluginData.%s%s", i, ns, at),
+					Message: fmt.Sprintf("integers outside ±(2^53-1) must be strings, got %s", n),
+				})
+			}
+		}
+	}
+	return errs
 }
 
 // cloneExportProfiles deep-copies p. A nil slice becomes an empty one, so the
