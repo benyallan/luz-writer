@@ -6,6 +6,10 @@ export function CancelActiveBatchExport() {
   return window['go']['bridge']['ExportBridge']['CancelActiveBatchExport']();
 }
 
+export function RevealExport(arg1) {
+  return window['go']['bridge']['ExportBridge']['RevealExport'](arg1);
+}
+
 export function RunBatchExport(arg1) {
   return window['go']['bridge']['ExportBridge']['RunBatchExport'](arg1);
 }

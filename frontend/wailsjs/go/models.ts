@@ -168,6 +168,7 @@ export namespace preflight {
 	    column?: number;
 	    message: string;
 	    suggestion?: string;
+	    anchorId?: string;
 	
 	    static createFrom(source: any = {}) {
 	        return new PreFlightDiagnostic(source);
@@ -182,6 +183,7 @@ export namespace preflight {
 	        this.column = source["column"];
 	        this.message = source["message"];
 	        this.suggestion = source["suggestion"];
+	        this.anchorId = source["anchorId"];
 	    }
 	}
 

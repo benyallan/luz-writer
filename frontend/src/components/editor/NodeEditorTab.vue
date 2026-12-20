@@ -2,10 +2,11 @@
 // `node-editor` tab (LW-092): edits one node document with TipTap. The content lives in the
 // documents store, shared by every pane showing the node; this pane pushes its edits there and
 // applies changes made elsewhere (another pane, a remote reload) while keeping its cursor.
-import { computed, onBeforeUnmount, shallowRef, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, shallowRef, watch } from 'vue'
 import { Editor, EditorContent } from '@tiptap/vue-3'
 import { TextSelection } from '@tiptap/pm/state'
 import { createSchemaExtensions } from '../../editor/schema'
+import { revealAnchor, takeAnchor } from '../../editor/revealAnchor'
 import { docOf, useDocumentsStore, type DocJSON } from '../../stores/documents'
 import type { TabComponentProps } from '../layout/tabRegistry'
 import EditorToolbar from './EditorToolbar.vue'
@@ -55,6 +56,9 @@ watch(
     const content = docOf(entry.document)
     if (!editor.value) {
       editor.value = createEditor(content)
+      const anchorId = takeAnchor(props.tab.id)
+      // After the render that puts the editor in the page, so it can scroll.
+      if (anchorId) void nextTick(() => editor.value && revealAnchor(editor.value, anchorId))
       return
     }
     if (entry.source !== sourceId) applyContent(editor.value, content)

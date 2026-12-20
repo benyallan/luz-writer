@@ -53,6 +53,14 @@ type fakeWorkspace struct {
 	// outside the exporter's per-pipeline recover, so the panic reaches ExportBridge.run (LW-190).
 	panicAtCall int
 	calls       int
+	root        string // Root's result; "" means no project is open
+}
+
+func (f *fakeWorkspace) Root() (string, error) {
+	if f.root == "" {
+		return "", workspace.ErrProjectNotOpen
+	}
+	return f.root, nil
 }
 
 func (f *fakeWorkspace) Active() (*domain.ProjectManifest, error) {
@@ -321,8 +329,10 @@ func TestRunBatchExport_ReturnsImmediatelyAndEmitsInOrder(t *testing.T) {
 		t.Fatalf("export:completed before the pipeline returned (%d)", n)
 	}
 	close(release)
-	h.rec.waitFor(t, events.TopicExportCompleted, 1)
-	waitIdle(t, h.b)
+	fin := h.rec.waitFor(t, events.TopicExportBatchFinished, 1)[0].Payload
+	if want := (exporter.ExportBatchFinishedPayload{BuildID: tBatch1}); fin != want {
+		t.Fatalf("batch-finished = %+v, want %+v", fin, want)
+	}
 
 	var got []string
 	for _, e := range h.rec.snapshot() {
@@ -335,7 +345,7 @@ func TestRunBatchExport_ReturnsImmediatelyAndEmitsInOrder(t *testing.T) {
 		}
 	}
 	want := []string{events.TopicExportStarted, events.TopicExportProgress, events.TopicExportProgress,
-		events.TopicExportPreflight, events.TopicExportCompleted}
+		events.TopicExportPreflight, events.TopicExportCompleted, events.TopicExportBatchFinished}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("events = %v, want %v", got, want)
 	}
@@ -434,6 +444,10 @@ func TestCancelActiveBatchExport_StopsBatchAndEmitsCancelledFailure(t *testing.T
 	}
 	if n := h.rec.count(events.TopicExportCompleted); n != 0 {
 		t.Fatalf("export:completed = %d after cancel", n)
+	}
+	fin := h.rec.waitFor(t, events.TopicExportBatchFinished, 1)
+	if want := (exporter.ExportBatchFinishedPayload{BuildID: id, Cancelled: true}); len(fin) != 1 || fin[0].Payload != want {
+		t.Errorf("batch-finished = %+v, want one %+v", fin, want)
 	}
 	// A new batch can start right away.
 	if _, err := h.b.RunBatchExport([]string{tProfA}); err != nil {
@@ -727,6 +741,84 @@ func TestExportBridge_RealWorkspaceTexBundle(t *testing.T) {
 	if n := rec.count(events.TopicExportFailed); n != 0 {
 		t.Fatalf("export:failed = %d", n)
 	}
+
+	// LW-210: the event's path is what RevealExport takes, and Go alone makes it absolute.
+	if ev.OutputPath != "exports/my-book-bundle.zip" {
+		t.Errorf("output path = %q, want it project-relative", ev.OutputPath)
+	}
+	var revealed string
+	b.deps.Reveal = func(p string) error { revealed = p; return nil }
+	if err := b.RevealExport(ev.OutputPath); err != nil || revealed != filepath.Join(dir, "exports", "my-book-bundle.zip") {
+		t.Errorf("RevealExport = %v, revealed %q", err, revealed)
+	}
+
+	// A failing profile: its file name is taken by a directory.
+	if err := os.Remove(revealed); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(revealed, "in-the-way"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := b.RunBatchExport(nil); err != nil {
+		t.Fatal(err)
+	}
+	rec.waitFor(t, events.TopicExportBatchFinished, 2)
+	rec.waitFor(t, events.TopicExportFailed, 1)
+	// I-01: no payload of either batch carries an absolute path.
+	for _, e := range rec.snapshot() {
+		data, err := json.Marshal(e.Payload)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.HasPrefix(e.Topic, "export:") && strings.Contains(string(data), filepath.Dir(dir)) {
+			t.Errorf("%s carries an absolute path: %s", e.Topic, data)
+		}
+	}
+}
+
+func TestRevealExport(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(root, "exports"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "exports", "a b.pdf"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(t.TempDir(), filepath.Join(root, "out")); err != nil {
+		t.Fatal(err)
+	}
+	h := newHarness(t, &fakePipeline{}, fakeManifest())
+	h.ws.root = root
+	var got []string
+	var revealErr error
+	h.b.deps.Reveal = func(p string) error { got = append(got, p); return revealErr }
+
+	for path, code := range map[string]ErrorCode{
+		"../secret":                            ErrPathTraversal,
+		"exports/../../secret":                 ErrPathTraversal,
+		filepath.Join(root, "exports/a b.pdf"): ErrPathTraversal,
+		"out/x.pdf":                            ErrPathTraversal,
+		"":                                     ErrValidationFailed,
+		"exports/gone.pdf":                     ErrValidationFailed,
+	} {
+		be := asBridgeError(t, h.b.RevealExport(path), code)
+		if strings.Contains(be.Message, root) {
+			t.Errorf("RevealExport(%q) message holds the project path: %s", path, be.Message)
+		}
+	}
+	if len(got) != 0 {
+		t.Fatalf("revealed %v for refused paths", got)
+	}
+	if err := h.b.RevealExport("exports/a b.pdf"); err != nil || !reflect.DeepEqual(got, []string{filepath.Join(root, "exports", "a b.pdf")}) {
+		t.Fatalf("RevealExport = %v, revealed %v", err, got)
+	}
+	revealErr = fmt.Errorf("no file manager for %s", root)
+	if be := asBridgeError(t, h.b.RevealExport("exports/a b.pdf"), ErrInternal); strings.Contains(be.Message, root) {
+		t.Errorf("message holds the project path: %s", be.Message)
+	}
+	h.ws.root = ""
+	asBridgeError(t, h.b.RevealExport("exports/a b.pdf"), ErrProjectNotOpen)
 }
 
 // Preflight runs under ExportDeps.Context, so it stops once the app context is cancelled (LW-198).
@@ -808,6 +900,10 @@ func TestRunBatchExport_PanicClearsTheActiveBatch(t *testing.T) {
 	}
 	if n := h.rec.count(events.TopicExportStarted); n != 0 {
 		t.Fatalf("export:started count = %d after a panic before any profile, want 0", n)
+	}
+	// The batch still ends with its one event, so the UI never waits forever.
+	if got := h.rec.waitFor(t, events.TopicExportBatchFinished, 1)[0].Payload; got != (exporter.ExportBatchFinishedPayload{BuildID: tBatch1}) {
+		t.Errorf("batch-finished after a panic = %+v", got)
 	}
 
 	id, err := h.b.RunBatchExport([]string{tProfA})

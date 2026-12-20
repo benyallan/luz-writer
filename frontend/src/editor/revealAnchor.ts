@@ -1,0 +1,50 @@
+// Opening a chapter at an exact place (LW-210): whoever opens a node-editor tab may ask for an
+// anchor first; the tab takes the request once its editor exists. Requests are not part of the
+// tab (the saved session must not jump there again), so they live here, by tab id.
+import { NodeSelection, TextSelection } from '@tiptap/pm/state'
+import type { Node as PMNode } from '@tiptap/pm/model'
+import type { Editor } from '@tiptap/vue-3'
+
+const pending = new Map<string, string>()
+
+/** Asks the tab `tabId`, about to be opened, to show `anchorId`. */
+export function requestAnchor(tabId: string, anchorId: string): void {
+  pending.set(tabId, anchorId)
+}
+
+/** The anchor requested for `tabId`, once. */
+export function takeAnchor(tabId: string): string | undefined {
+  const anchorId = pending.get(tabId)
+  pending.delete(tabId)
+  return anchorId
+}
+
+/** Position of the first block or semantic span with `anchorId`, or null. Annotation anchors
+ *  are not places to link to (D-31). */
+export function findAnchor(doc: PMNode, anchorId: string): number | null {
+  let found: number | null = null
+  doc.descendants((node, pos) => {
+    if (found !== null) return false
+    if ((node.type.name !== 'annotationAnchor' && node.attrs.anchorId === anchorId)
+      || node.marks.some((m) => m.type.name === 'semanticSpan' && m.attrs.anchorId === anchorId)) found = pos
+    return found === null
+  })
+  return found
+}
+
+/** Puts the cursor at `anchorId` and scrolls it into view; false when the text has no such anchor. */
+export function revealAnchor(editor: Editor, anchorId: string): boolean {
+  const { state, view } = editor
+  const pos = findAnchor(state.doc, anchorId)
+  if (pos === null) return false
+  const node = state.doc.nodeAt(pos)
+  const selection = node && !node.isText && node.isAtom && NodeSelection.isSelectable(node)
+    ? NodeSelection.create(state.doc, pos)
+    : TextSelection.near(state.doc.resolve(pos))
+  view.dispatch(state.tr.setSelection(selection))
+  view.focus()
+  const dom = view.nodeDOM(pos)
+  const element = dom instanceof HTMLElement ? dom : dom?.parentElement
+  element?.scrollIntoView?.({ block: 'center' })
+  return true
+}

@@ -135,6 +135,7 @@ func checkDocAssets(r *assetResolver, doc ast.Document) []PreFlightDiagnostic {
 				FilePath:   file,
 				Message:    fmt.Sprintf("%s references %q, %s", at, rel, msg),
 				Suggestion: sugg,
+				AnchorID:   nearestAnchor(doc.Doc, p),
 			})
 		}
 		st, err := r.resolve(rel)

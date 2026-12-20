@@ -1,9 +1,11 @@
 <script setup lang="ts">
 // Batch export panel (LW-101): "Export all enabled" with a preflight check, per-profile
 // progress and results, cancellation, and the diagnostics of each profile. Clicking a
-// diagnostic that points at a chapter opens it in a node-editor tab.
+// diagnostic that points at a chapter opens it in a node-editor tab, at the exact place when the
+// diagnostic names an anchor. "Show in folder" reveals an output through Go.
 import { onMounted } from 'vue'
 import DiagnosticsList from './DiagnosticsList.vue'
+import { requestAnchor } from '../../editor/revealAnchor'
 import { isBlocking, runProgress, stageLabel, useBatchExportStore, type ProfileRun } from '../../stores/batchExport'
 import { useLayoutStore } from '../../stores/layout'
 
@@ -31,10 +33,12 @@ const BATCH_LABELS: Record<string, string> = {
 }
 
 let openSeq = 0
-function openNode(nodeId: string): void {
+function openNode(nodeId: string, anchorId?: string): void {
   openSeq += 1
   const title = store.nodeTitle(nodeId) ?? 'Chapter'
-  layout.open({ id: `node-editor-${nodeId}-${Date.now().toString(36)}-d${openSeq}`, kind: 'node-editor', targetId: nodeId, title, pinned: false })
+  const id = `node-editor-${nodeId}-${Date.now().toString(36)}-d${openSeq}`
+  if (anchorId) requestAnchor(id, anchorId)
+  layout.open({ id, kind: 'node-editor', targetId: nodeId, title, pinned: false })
 }
 
 function errorCount(id: string): number {
@@ -133,6 +137,14 @@ onMounted(() => {
     >
       {{ store.startError.message }}
     </p>
+    <p
+      v-if="store.revealError"
+      class="luz-batch__error"
+      role="alert"
+      data-testid="luz-batch-reveal-error"
+    >
+      Could not show the file: {{ store.revealError.message }}
+    </p>
 
     <ul class="luz-batch__profiles">
       <li
@@ -176,6 +188,14 @@ onMounted(() => {
             📄 {{ o.fileName }}<template v-if="o.pageCount > 0">
               · {{ o.pageCount }} page(s)
             </template> · {{ (o.durationMs / 1000).toFixed(1) }} s
+            <button
+              type="button"
+              data-testid="luz-batch-reveal"
+              :aria-label="`Show ${o.fileName} in folder`"
+              @click="store.reveal(o)"
+            >
+              Show in folder
+            </button>
           </li>
         </ul>
         <p

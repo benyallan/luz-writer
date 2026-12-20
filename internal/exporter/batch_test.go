@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -111,7 +112,7 @@ func newTestBatch(t *testing.T, m ManifestReader, hub Publisher, cpus int, pls m
 			t.Fatal(err)
 		}
 	}
-	b := NewBatchExporter(BatchDeps{Manifest: m, Pipelines: reg, Hub: hub, NewID: func() string { return "01BATCH00000000000000000AA" }})
+	b := NewBatchExporter(BatchDeps{Manifest: m, Root: func() (string, error) { return "/proj", nil }, Pipelines: reg, Hub: hub, NewID: func() string { return "01BATCH00000000000000000AA" }})
 	b.numCPU = func() int { return cpus }
 	return b
 }
@@ -444,12 +445,12 @@ func TestRunBatch_WithRealHub(t *testing.T) {
 }
 
 // buildCompletedGolden is the wire form of BuildCompletedEvent (references/04 §BuildCompletedEvent).
-const buildCompletedGolden = `{"buildId":"01BATCH00000000000000000AA","projectId":"01PROJECT0000000000000000A","profileId":"01PROFILE0000000000000000A","profileName":"Print A5","targetFormat":"pdf","outputPath":"/proj/exports/book.pdf","pageCount":128,"trimWidthMm":148,"trimHeightMm":210,"bleedMm":3.5,"durationMs":4210}`
+const buildCompletedGolden = `{"buildId":"01BATCH00000000000000000AA","projectId":"01PROJECT0000000000000000A","profileId":"01PROFILE0000000000000000A","profileName":"Print A5","targetFormat":"pdf","outputPath":"exports/book.pdf","pageCount":128,"trimWidthMm":148,"trimHeightMm":210,"bleedMm":3.5,"durationMs":4210}`
 
 func TestBuildCompletedEvent_JSONGolden(t *testing.T) {
 	ev := BuildCompletedEvent{
 		BuildID: "01BATCH00000000000000000AA", ProjectID: "01PROJECT0000000000000000A", ProfileID: "01PROFILE0000000000000000A",
-		ProfileName: "Print A5", TargetFormat: "pdf", OutputPath: "/proj/exports/book.pdf", PageCount: 128,
+		ProfileName: "Print A5", TargetFormat: "pdf", OutputPath: "exports/book.pdf", PageCount: 128,
 		TrimWidthMm: 148, TrimHeightMm: 210, BleedMm: 3.5, DurationMs: 4210,
 	}
 	raw, err := json.Marshal(ev)
@@ -665,5 +666,44 @@ func TestRunBatch_RepeatedIDRunsOnce(t *testing.T) {
 	_, rs = b.RunBatch(context.Background(), []string{"A", "A"})
 	if len(rs) != 1 {
 		t.Fatalf("without a project: %d results, want 1", len(rs))
+	}
+}
+
+// LW-210 (I-01): an output path leaves the exporter project-relative, never absolute.
+func TestProjectRelative(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct{ root, out, want string }{
+		{"/proj", "/proj/exports/a b.pdf", "exports/a b.pdf"},
+		{"/proj/", "/proj/book.pdf", "book.pdf"},
+		{"/proj", "/elsewhere/exports/book.pdf", "book.pdf"},
+		{"/proj", "/project/book.pdf", "book.pdf"},
+		{"", "/proj/exports/book.pdf", "book.pdf"},
+	} {
+		if got := projectRelative(filepath.FromSlash(c.root), filepath.FromSlash(c.out)); got != c.want {
+			t.Errorf("projectRelative(%q, %q) = %q, want %q", c.root, c.out, got, c.want)
+		}
+	}
+}
+
+// LW-210: the event and the plugins hook carry the same relative path.
+func TestRunBatch_OutputPathIsProjectRelative(t *testing.T) {
+	t.Parallel()
+	hub := events.NewHub()
+	var published, hooked []string
+	var mu sync.Mutex
+	hub.Subscribe(events.TopicExportCompleted, func(e events.Envelope) {
+		mu.Lock()
+		defer mu.Unlock()
+		published = append(published, e.Payload.(BuildCompletedEvent).OutputPath)
+	})
+	b := newTestBatch(t, manifestWith(profile("A", "pdf", true)), hub, 1, map[string]Pipeline{"pdf": funcPipeline(
+		func(_ context.Context, p workspace.ExportProfile, _ func(string, int)) ProfileResult {
+			return okResult(p, 2)
+		})})
+	b.OnBuildCompleted(func(e BuildCompletedEvent) { hooked = append(hooked, e.OutputPath) })
+	b.RunBatch(context.Background(), nil)
+	want := []string{"exports/p-A-0.pdf", "exports/p-A-1.pdf"}
+	if !slices.Equal(published, want) || !slices.Equal(hooked, want) {
+		t.Errorf("published %v, hooked %v, want %v", published, hooked, want)
 	}
 }
