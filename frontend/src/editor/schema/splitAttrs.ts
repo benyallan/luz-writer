@@ -1,6 +1,6 @@
-import { Extension, extensions, getSplittedAttributes, type CommandProps, type Editor, type RawCommands } from '@tiptap/core'
-import { Fragment, type Mark, type Node as PMNode } from '@tiptap/pm/model'
-import type { Transaction } from '@tiptap/pm/state'
+import { Extension, extensions, getNodeType, getSplittedAttributes, type CommandProps, type Editor, type RawCommands } from '@tiptap/core'
+import { Fragment, type Attrs, type Mark, type Node as PMNode, type NodeType } from '@tiptap/pm/model'
+import { TextSelection, type Transaction } from '@tiptap/pm/state'
 import { ReplaceAroundStep, ReplaceStep } from '@tiptap/pm/transform'
 
 /*
@@ -18,6 +18,12 @@ import { ReplaceAroundStep, ReplaceStep } from '@tiptap/pm/transform'
  */
 
 const original = (extensions.Commands.config.addCommands as unknown as () => RawCommands)()
+
+function childrenOf(node: PMNode): PMNode[] {
+  const out: PMNode[] = []
+  node.forEach((child) => out.push(child))
+  return out
+}
 
 /** The split made by a step added to `tr` since `firstStep`, if any. */
 function findSplit(tr: Transaction, firstStep: number): { pos: number; depth: number } | undefined {
@@ -50,8 +56,7 @@ function splitMark(editor: Editor, mark: Mark): Mark | null {
 function cleanMarks(tr: Transaction, editor: Editor, pos: number, start: number): void {
   const before = tr.doc.resolve(pos).nodeBefore
   const block = tr.doc.resolve(start).parent
-  const nodes: PMNode[] = []
-  block.forEach((node) => nodes.push(node))
+  const nodes = childrenOf(block)
   let changed = 0
   for (const mark of before?.marks ?? []) {
     const next = splitMark(editor, mark)
@@ -110,15 +115,40 @@ function cleanSplit({ tr, editor }: CommandProps, firstStep: number, item: PMNod
 }
 
 /**
- * Enter in the empty last item of a nested list moves it one level up: TipTap deletes it and
- * creates another, where the cursor is. It is the same item, so it keeps its attrs.
+ * Enter in an empty block that ends the last item of a nested list moves that block to a new item
+ * one level up, after the item holding the list. Blocks that followed the nested list go with it.
+ * Returns false when the cursor is anywhere else.
+ *
+ * This replaces TipTap's own handling, which loses the attrs of the moved item, repeats those of
+ * the outer one and, with some blocks after the nested list, deletes text.
  */
-function keepOutdented(tr: Transaction, block: PMNode, item: PMNode): void {
-  const { $from } = tr.selection
-  if ($from.depth < 2 || $from.parent.type !== block.type || $from.node(-1).type !== item.type) return
-  const [blockPos, itemPos] = [$from.before(), $from.before($from.depth - 1)]
-  tr.setNodeMarkup(blockPos, undefined, block.attrs)
-  tr.setNodeMarkup(itemPos, undefined, item.attrs)
+function outdentEmptyBlock({ tr, state, dispatch, editor }: CommandProps, type: NodeType, overrideAttrs: Attrs): boolean {
+  const { selection } = state
+  const { $from } = selection
+  if (!(selection instanceof TextSelection) || !selection.empty || $from.depth < 4 || $from.parent.content.size > 0) return false
+  const [outer, list, item, block] = [$from.node(-3), $from.node(-2), $from.node(-1), $from.parent]
+  if (item.type !== type || outer.type !== type) return false
+  if ($from.indexAfter(-1) !== item.childCount || $from.indexAfter(-2) !== list.childCount) return false
+  const paragraph = type.contentMatch.defaultType
+  if (!paragraph) return false
+  if (!dispatch) return true
+
+  // An item with no other block moves whole, so it keeps its attrs; otherwise the item is new.
+  const whole = item.childCount === 1
+  const attrs = whole ? item.attrs : getSplittedAttributes(editor.extensionManager.attributes, type.name, item.attrs)
+  const rest = childrenOf(list).slice(0, -1)
+  if (!whole) rest.push(item.copy(Fragment.from(childrenOf(item).slice(0, -1))))
+  const at = $from.index(-3)
+  const stays = childrenOf(outer).slice(0, at)
+  if (rest.length > 0) stays.push(list.copy(Fragment.from(rest)))
+  // An item starts with a paragraph, so another empty block becomes one, with the attrs it can hold.
+  const moved = [paragraph.create(block.attrs), ...childrenOf(outer).slice(at + 1)]
+
+  const first = outer.copy(Fragment.from(stays))
+  const pos = $from.before(-3)
+  tr.replaceWith(pos, pos + outer.nodeSize, [first, type.create({ ...attrs, ...overrideAttrs }, moved)])
+  tr.setSelection(TextSelection.create(tr.doc, pos + first.nodeSize + 2)).scrollIntoView()
+  return true
 }
 
 export const SplitAttrsExtension = Extension.create({
@@ -139,13 +169,13 @@ export const SplitAttrsExtension = Extension.create({
         cleanLift(props, steps)
         return true
       },
-      splitListItem: (type, overrideAttrs) => (props) => {
+      splitListItem: (typeOrName, overrideAttrs = {}) => (props) => {
+        if (outdentEmptyBlock(props, getNodeType(typeOrName, props.state.schema), overrideAttrs)) return true
         const steps = props.tr.steps.length
         const { $from } = props.state.selection
         const item = $from.depth > 1 ? $from.node(-1) : undefined
-        if (!original.splitListItem(type, overrideAttrs)(props)) return false
-        if (findSplit(props.tr, steps)) cleanSplit(props, steps, item)
-        else if (item && props.tr.steps.length > steps) keepOutdented(props.tr, $from.parent, item)
+        if (!original.splitListItem(typeOrName, overrideAttrs)(props)) return false
+        cleanSplit(props, steps, item)
         return true
       },
     }

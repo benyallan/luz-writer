@@ -191,6 +191,36 @@ describe('Enter in the empty last item of a nested list (LW-257)', () => {
     type(editor, 'x')
     expect(textOf(editor.getJSON().content![0]!.content![1]!)).toBe('x')
   })
+
+  const p = (t: string): JSONContent => ({ type: 'paragraph', content: t ? [text(t)] : [] })
+  const item = (id: string, ...content: JSONContent[]): JSONContent => ({ type: 'listItem', attrs: { pluginData: { 'org.x': { id } } }, content })
+  const list = (...content: JSONContent[]): JSONContent => ({ type: 'bulletList', content })
+  const tree = (n: JSONContent): unknown => {
+    if (n.type === 'paragraph') return textOf(n)
+    const id = (n.attrs?.pluginData as Record<string, { id?: string }> | undefined)?.['org.x']?.id
+    return [...(n.type === 'listItem' ? [id ?? '-'] : []), ...(n.content ?? []).map(tree)]
+  }
+
+  it('moves only the empty block of an item that has others, and text after the nested list survives', () => {
+    const editor = makeEditor(list(item('o', p('a'), list(item('i', p('b')), item('j', p('c'), p('d'), p(''))), p('after'))))
+    let at = 0
+    editor.state.doc.descendants((node, pos) => {
+      if (node.isTextblock && node.content.size === 0) at = pos + 1
+    })
+    const [after] = enter(editor, at)
+    expect(tree(after!)).toEqual([['o', 'a', [['i', 'b'], ['j', 'c', 'd']]], ['-', '', 'after']])
+    type(editor, 'x')
+    expect(tree(editor.getJSON().content![0]!)).toEqual([['o', 'a', [['i', 'b'], ['j', 'c', 'd']]], ['-', 'x', 'after']])
+  })
+
+  it('a nested list left without items goes away', () => {
+    const editor = makeEditor(list(item('o', p('a'), list(item('i', p(''))))))
+    // Asking whether the command can run changes nothing.
+    const before = editor.state.doc
+    editor.commands.setTextSelection(8)
+    expect(editor.can().chain().splitListItem('listItem').command(({ tr }) => tr.doc.eq(before)).run()).toBe(true)
+    expect(tree(enter(editor, 8)[0]!)).toEqual([['o', 'a'], ['i', '']])
+  })
 })
 
 describe('Enter before a footnote inside a semanticSpan (LW-257)', () => {
@@ -227,6 +257,10 @@ describe('Enter anywhere in a full document (LW-257)', () => {
     { type: 'blockquote', attrs: { ...own(), ...data() }, content: [p('ab'), p(''), p('cd'), p('')] },
     { type: 'semanticContainer', attrs: own(), content: [p(''), { type: 'blockquote', attrs: own(), content: [p(''), p('ef'), p('')] }, p('gh')] },
     list(item(p('i')), item(p('')), item(p('j'), list(item(p('k')), item(p('')), item(p('l')), item(p('')))), item(p('m'), p(''), p('n')), item(p(''))),
+    // Nested last items with several blocks, blocks after a nested list, and an empty heading.
+    list(item(p('t'), list(item(p('u')), item(p('v'), p('x'), p(''))), p('after'), p('')), item(p('z'))),
+    list(item(p('A'), list(item(p(''))), p('B')), item(p('C'), list(item(p('D')), item(p('E'), { type: 'heading', attrs: { level: 2, ...own() } })))),
+    list(item(p('F'), list(item(p('G'), list(item(p('H')), item(p('')))), item(p(''))), p('I'))),
     { type: 'blockquote', attrs: own(), content: [list(item(p('o')), item(p('')), item(p('q')))] },
     { type: 'table', content: [{ type: 'tableRow', content: [{ type: 'tableCell', attrs: data(), content: [p('r'), p(''), p('s')] }] }] },
     p('end'),
