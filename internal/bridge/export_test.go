@@ -561,6 +561,7 @@ func TestNewExportBridge_RegistersErrorsOnce(t *testing.T) {
 	}
 	asBridgeError(t, MapExportError(exporter.ErrPreflightBlocked), ErrPreFlightFailed)
 	asBridgeError(t, MapExportError(exporter.ErrProfileNotFound), ErrValidationFailed)
+	asBridgeError(t, MapExportError(exporter.ErrUnsupportedImage), ErrValidationFailed)
 	asBridgeError(t, MapExportError(exporter.ErrNothingToExport), ErrValidationFailed)
 }
 
