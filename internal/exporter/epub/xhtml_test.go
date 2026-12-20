@@ -259,3 +259,36 @@ func TestRenderSection_FootnoteNumbersRestartPerSection(t *testing.T) {
 		}
 	}
 }
+
+// LW-252: HeadingOffset shifts sectioning headings like texgen's BaseHeadingOffset.
+func TestRenderSection_HeadingOffset(t *testing.T) {
+	doc := decodeDoc(t, `[
+		{"type":"paragraph","attrs":{"role":"chapter"},"content":[{"type":"text","text":"C"}]},
+		{"type":"heading","attrs":{"role":"section"},"content":[{"type":"text","text":"S"}]},
+		{"type":"heading","attrs":{"level":5},"content":[{"type":"text","text":"H5"}]},
+		{"type":"heading","attrs":{"level":3,"role":"epigraph"},"content":[{"type":"text","text":"E"}]},
+		{"type":"paragraph","content":[{"type":"text","text":"P"}]}]`)
+	cases := []struct {
+		offset int
+		want   []string
+	}{
+		{0, []string{"<h1>C</h1>", "<h2>S</h2>", "<h5>H5</h5>", `<h3 class="epigraph">E</h3>`, "<p>P</p>"}},
+		{1, []string{"<h2>C</h2>", "<h3>S</h3>", "<h6>H5</h6>", `<h3 class="epigraph">E</h3>`, "<p>P</p>"}},
+		{4, []string{"<h5>C</h5>", "<h6>S</h6>", "<h6>H5</h6>", `<h3 class="epigraph">E</h3>`}},
+		{-3, []string{"<h1>C</h1>", "<h2>S</h2>"}},
+		{9, []string{"<h6>C</h6>"}},
+	}
+	for _, c := range cases {
+		ctx := testCtx()
+		ctx.HeadingOffset = c.offset
+		got, err := RenderSection(doc, "t", ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, w := range c.want {
+			if !bytes.Contains(got, []byte(w)) {
+				t.Errorf("offset %d: missing %s in\n%s", c.offset, w, got)
+			}
+		}
+	}
+}
