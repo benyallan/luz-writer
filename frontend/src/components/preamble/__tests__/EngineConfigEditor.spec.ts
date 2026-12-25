@@ -160,4 +160,23 @@ describe('EngineConfigEditor (LW-206)', () => {
     expect(store.dirty).toBe(false)
     expect(store.draft.engineId).toBe('xelatex')
   })
+
+  it('a save that ends after another project opened changes nothing there (LW-264)', async () => {
+    for (const error of [{ code: 'ERR_INTERNAL', message: 'x' }, null]) {
+      setActivePinia(createPinia())
+      await mountEditor()
+      const store = useEngineConfigStore()
+      store.update({ ...store.draft, engineId: 'pdflatex' })
+      t.saveError = error
+      const saving = store.save()
+      // Another window opens a project, and the author edits it before the save ends.
+      t.emit('project:manifest-updated', { ...manifest({ ...START, defaultEngine: 'xelatex' }), projectId: 'other' })
+      store.update({ ...store.draft, engineId: 'lualatex' })
+      await saving
+      expect(store.error).toBeNull()
+      expect(store.dirty).toBe(true)
+      expect(store.saving).toBe(false)
+      w.unmount()
+    }
+  })
 })

@@ -46,8 +46,9 @@ export const useWorkspaceStore = defineStore('workspace', () => {
   const layout = useLayoutStore()
   /** Returns a reason to refuse the switch, or null; may save pending work first. */
   type SwitchGuard = () => Promise<string | null> | string | null
-  const switchGuards = new Set<SwitchGuard>()
-  const changeHooks = new Set<() => void>()
+  // By owner, or by the hook itself when none is given.
+  const switchGuards = new Map<unknown, SwitchGuard>()
+  const changeHooks = new Map<unknown, () => void>()
   const removedHooks = new Set<(ids: ReadonlySet<string>) => void>()
 
   function onNodesRemoved(hook: (ids: ReadonlySet<string>) => void): () => void {
@@ -55,20 +56,31 @@ export const useWorkspaceStore = defineStore('workspace', () => {
     return () => removedHooks.delete(hook)
   }
 
-  function onBeforeProjectSwitch(guard: SwitchGuard): () => void {
-    switchGuards.add(guard)
-    return () => switchGuards.delete(guard)
+  /**
+   * Registers a hook and returns its removal. An `owner` (a store id) has one hook of each kind: a
+   * later one replaces it, so a hot update that runs a store's setup again leaves no hook that
+   * reads the old state (LW-264).
+   */
+  function register<H>(hooks: Map<unknown, H>, hook: H, owner: string | undefined): () => void {
+    const key = owner ?? hook
+    hooks.set(key, hook)
+    return () => {
+      if (hooks.get(key) === hook) hooks.delete(key)
+    }
   }
 
-  function onProjectChange(hook: () => void): () => void {
-    changeHooks.add(hook)
-    return () => changeHooks.delete(hook)
+  function onBeforeProjectSwitch(guard: SwitchGuard, owner?: string): () => void {
+    return register(switchGuards, guard, owner)
+  }
+
+  function onProjectChange(hook: () => void, owner?: string): () => void {
+    return register(changeHooks, hook, owner)
   }
 
   /** Runs the guards; false (with lastError set) when one refuses the switch. */
   async function mayLeaveProject(): Promise<boolean> {
     if (manifest.value === null) return true
-    for (const guard of [...switchGuards]) {
+    for (const guard of [...switchGuards.values()]) {
       const reason = await guard()
       if (reason !== null) {
         lastError.value = { code: 'ERR_VALIDATION_FAILED', message: reason }
@@ -92,7 +104,7 @@ export const useWorkspaceStore = defineStore('workspace', () => {
     manifest.value = next
     if ((next?.projectId ?? null) !== previousId) {
       // A failing hook must not stop the others, nor the layout reset (LW-217).
-      for (const hook of [...changeHooks]) {
+      for (const hook of [...changeHooks.values()]) {
         try {
           hook()
         } catch (e) {
