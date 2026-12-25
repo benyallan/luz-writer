@@ -28,6 +28,23 @@ with SCAD. Newest batch first. Update it at the end of every batch, in a few lin
 
 ## Batches
 
+### Batch 7: 2026-12-25 (14:44 to 15:02), follow-ups of batch 6
+- **PRs:** #214 to #217 (4 code; +285 / -87)
+- **Cards closed:** LW-266, LW-267, LW-268, LW-270
+- **Decisions:** none new
+- **Challenges and reviews:** 4 of 4 approved first time.
+  - #214: the new test for table margins also showed that a table inside a table cell broke the PDF. Both are
+    fixed. The first push still had failing tests, corrected before the review. The reviewer compiled 112
+    combinations of document, preamble and TeX engine.
+  - #217: on 13,909 random block changes, all 537 refused ones left the document alone. Before, 457 of 571
+    refused ones changed it.
+  - #216: 60,000 random runs of two windows never left editor and disk apart.
+  - Checks of three cards run at the same time shared one backup file and mixed up their sources. The changes
+    were rebuilt from a script, the tool was fixed, and most checks were run again.
+  - Findings that were there before were parked as LW-271 to LW-273. LW-271 can lose typed text.
+- **Effort:** about 18 min of wall-clock time; 1 human prompt; 32 API calls; output 62 k / cache write 0.29 M / cache read 6.8 M
+- **Not verified:** the running app, two real windows, an EPUB reader or checker
+
 ### Batch 6: 2026-12-25 (13:25 to 14:16), tables and safer windows
 - **PRs:** #208 to #212 (5 code, one of them with a new row in ADR-0001; +1218 / -154)
 - **Cards closed:** LW-251, LW-256, LW-263, LW-264; LW-255 and LW-259 with #212, which the owner merges
