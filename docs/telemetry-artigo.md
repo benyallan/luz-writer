@@ -28,6 +28,21 @@ with SCAD. Newest batch first. Update it at the end of every batch, in a few lin
 
 ## Batches
 
+### Batch 5: 2026-12-25 (06:09 to 07:20), safer load, create and log handling
+- **PRs:** #202 to #206 (5 code; +1015 / -181)
+- **Cards closed:** LW-143, LW-218, LW-253, LW-254, LW-262
+- **Decisions:** none new.
+- **Challenges and reviews:** 4 of 5 approved first time.
+  - #205 (hiding folder paths in the TeX log) was rejected three times, the last time for its text only. Real
+    logs showed a leak the card did not know of: TeX breaks long lines inside a path. The first review found
+    that the fix missed LuaTeX, which breaks earlier before an accented letter.
+  - #205: two versions of the fix took quadratic time on some lines. A test caught one and the review the
+    other; a random search then found more slow patterns. The rare paths that still show are listed in the PR.
+  - #206: the reviewer ran 40 rounds of 8 processes creating the same project; one won each time.
+  - Smaller findings were parked as LW-264 and LW-265.
+- **Effort:** about 71 min of wall-clock time; 1 human prompt; 83 API calls; output 148 k / cache write 1.07 M / cache read 18.1 M
+- **Not verified:** the running app, the system clipboard, hot updates in development, real logs from Windows or macOS
+
 ### Batch 4: 2026-12-25 (05:39 to 06:06), export checks and pasted anchors
 - **PRs:** #196 to #200 (5 code; +956 / -155)
 - **Cards closed:** LW-179, LW-226, LW-258, LW-260, LW-261
