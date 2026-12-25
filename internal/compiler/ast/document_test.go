@@ -318,7 +318,7 @@ func TestWalk_PreOrderPaths(t *testing.T) {
 	}
 	var got []visit
 	ast.Walk(root, func(path []int, n ast.Node) bool {
-		got = append(got, visit{path, n.Type})
+		got = append(got, visit{slices.Clone(path), n.Type})
 		return true
 	})
 	want := []visit{
@@ -431,5 +431,27 @@ func TestCatalog_ClosedSchema(t *testing.T) {
 	ast.MarkTypes()[0] = "mutated"
 	if !ast.IsNodeType("doc") || !ast.IsMarkType("bold") {
 		t.Fatal("catalog mutated through accessor")
+	}
+}
+
+// LW-253: Walk does not copy the path for every node, which is quadratic in the depth.
+func TestWalk_DeepDocumentAllocatesLinearly(t *testing.T) {
+	const depth = 5000
+	root := ast.Node{Type: ast.NodeText}
+	for range depth {
+		root = ast.Node{Type: ast.NodeBlockquote, Content: []ast.Node{root}}
+	}
+	deepest := 0
+	allocs := testing.AllocsPerRun(5, func() {
+		ast.Walk(root, func(path []int, _ ast.Node) bool {
+			deepest = max(deepest, len(path))
+			return true
+		})
+	})
+	if deepest != depth {
+		t.Fatalf("deepest path = %d, want %d", deepest, depth)
+	}
+	if allocs > 100 {
+		t.Errorf("%v allocations for %d levels, want the path to be reused", allocs, depth)
 	}
 }

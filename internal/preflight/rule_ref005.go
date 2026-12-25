@@ -2,6 +2,7 @@ package preflight
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/benyallan/luz-writer/internal/compiler/ast"
@@ -205,7 +206,7 @@ func refScope(in Input) func(string) bool {
 func refWalk(root ast.Node) (anchors []refAnchor, refs []refCrossRef) {
 	ast.Walk(root, func(p []int, n ast.Node) bool {
 		if id := refBlockAnchor(n); id != "" {
-			anchors = append(anchors, refAnchor{id: id, path: p})
+			anchors = append(anchors, refAnchor{id: id, path: slices.Clone(p)})
 		}
 		prevSpan := ""
 		var prevRef *refCrossRef

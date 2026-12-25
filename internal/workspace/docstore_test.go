@@ -1186,3 +1186,51 @@ func TestDocStore_ConcurrentSaveAndUpdate(t *testing.T) {
 		t.Fatalf("final Load: %v", err)
 	}
 }
+
+// LW-253: a stored file nested deeper than a save allows does not open, by any way of reading it;
+// one at the limit does.
+func TestDocStore_LoadRejectsTooDeepNesting(t *testing.T) {
+	t.Parallel()
+	s, _, root := newTestDocStore(t, nil)
+	if err := os.MkdirAll(filepath.Join(root, "nodes"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	write := func(quotes int) {
+		t.Helper()
+		n := ast.Node{Type: ast.NodeParagraph, Content: []ast.Node{{Type: ast.NodeText, Text: "x"}}}
+		for range quotes {
+			n = ast.Node{Type: ast.NodeBlockquote, Content: []ast.Node{n}}
+		}
+		doc := ast.NewEmptyDocument(dsNodeA)
+		doc.Doc.Content = []ast.Node{n}
+		data, err := json.Marshal(doc)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(dsNodeFile(root, dsNodeA), data, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	keep := func(*ast.NodeDocument) error { return nil }
+	m := workspace.ProjectManifest{Tree: []workspace.NodeItem{{ID: dsNodeA, HasContent: true}}}
+
+	write(ast.MaxNestingDepth - 2)
+	doc, err := s.Load(dsNodeA)
+	if err != nil {
+		t.Fatalf("Load at the limit: %v", err)
+	}
+	if _, err := s.Save(doc); err != nil {
+		t.Fatalf("Save at the limit: %v", err)
+	}
+
+	write(ast.MaxNestingDepth - 1)
+	_, loadErr := s.Load(dsNodeA)
+	_, _, revErr := s.LoadWithRevision(dsNodeA)
+	_, updateErr := s.Update(dsNodeA, keep)
+	_, indexErr := BuildAnchorIndex(m, s)
+	for name, err := range map[string]error{"Load": loadErr, "LoadWithRevision": revErr, "Update": updateErr, "BuildAnchorIndex": indexErr} {
+		if !errors.Is(err, ast.ErrValidationFailed) || !strings.Contains(err.Error(), "nesting is deeper than 128 levels") {
+			t.Errorf("%s one level too deep: err = %v", name, err)
+		}
+	}
+}
