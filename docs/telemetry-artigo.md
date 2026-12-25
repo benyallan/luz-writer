@@ -28,6 +28,23 @@ with SCAD. Newest batch first. Update it at the end of every batch, in a few lin
 
 ## Batches
 
+### Batch 10: 2026-12-25 (20:16 to 20:43), text lost between windows and on closing
+- **PRs:** #224 and #225 (2 code, one with a contract change; +289 / -45)
+- **Cards closed:** LW-272, LW-277
+- **Decisions:** D-44 amended by the user: Keep mine writes only over the version known at the click, and asks
+  again when there is a newer one
+- **Challenges and reviews:** 1 of 2 approved first time.
+  - #224: in 12,000 random runs, the old Keep mine wrote 414 times over a version the author did not know of; the
+    new one never did. But a save that can be refused opened a new gap: closing the tab right after Keep mine
+    lost the author's text. The author's random test never closed a tab; the reviewer's did, and found it.
+  - #225: in 25,000 random runs with failures, no text was lost after a failed save. Before, 402 were lost with
+    the project and 55 with a closed tab.
+  - The reviewer corrected an earlier test of theirs, in which timers of one run fired in the next.
+  - Findings were parked as LW-278, which needs a decision of the user on quitting, and LW-279. LW-279 is partly
+    a consequence of #225: without a project open in Go, the author can only quit.
+- **Effort:** about 27 min of wall-clock time; 3 human prompts; 59 API calls; output 92 k / cache write 0.48 M / cache read 13.8 M
+- **Not verified:** the running app, two real windows, a full disk
+
 ### Batch 9: 2026-12-25 (19:43 to 20:02), follow-ups of batch 8
 - **PRs:** #222 (1 code; +182 / -19)
 - **Cards closed:** LW-274, and LW-275 without a code change
