@@ -37,8 +37,9 @@ type CreateNodeRequest struct {
 // existing file with that id (an orphan) fails the call with ErrNodeFileExists and the manifest
 // is not touched. When the manifest cannot be saved, the node file just written is removed.
 //
-// An unknown ParentID returns ErrNodeNotFound. On any error the manifest on disk and in memory is
-// unchanged.
+// A non-empty Role must be a block role of the role catalog, as in UpdateNodeMetadata; any other
+// returns ErrUnknownRole. An unknown ParentID returns ErrNodeNotFound. Both are checked before the
+// node file is written. On any error the manifest on disk and in memory is unchanged.
 //
 // On success it returns the new node and a deep copy of the saved manifest, for the
 // project:manifest-updated event.
@@ -47,6 +48,9 @@ func (s *Service) CreateNode(req CreateNodeRequest) (*workspace.NodeItem, *works
 	defer s.mu.Unlock()
 	if s.manifest == nil {
 		return nil, nil, ErrProjectNotOpen
+	}
+	if req.Role != "" && !s.roleCatalog().IsBlockRole(req.Role) {
+		return nil, nil, fmt.Errorf("workspace: create node: role %q: %w", req.Role, ErrUnknownRole)
 	}
 
 	m := cloneManifest(s.manifest)

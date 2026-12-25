@@ -10,9 +10,9 @@ import (
 	"github.com/benyallan/luz-writer/internal/domain/workspace"
 )
 
-// ErrUnknownRole is returned by Service.UpdateNodeMetadata when the role is not empty and the
-// role catalog does not know it. It wraps ast.ErrValidationFailed, so the bridge maps it to
-// ERR_VALIDATION_FAILED.
+// ErrUnknownRole is returned by Service.CreateNode and Service.UpdateNodeMetadata when the role
+// is not empty and the role catalog does not know it. It wraps ast.ErrValidationFailed, so the
+// bridge maps it to ERR_VALIDATION_FAILED.
 var ErrUnknownRole = fmt.Errorf("workspace: unknown node role: %w", ast.ErrValidationFailed)
 
 // UpdateNodeMetadata sets the role and the excludeFromDefaultBuild flag of nodeID and merges

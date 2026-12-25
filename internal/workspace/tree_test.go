@@ -116,14 +116,14 @@ func TestService_CreateNode_AtRootAppendsLastWithoutFile(t *testing.T) {
 	t.Parallel()
 	s, dir, m := createProject(t)
 
-	n, _, err := s.CreateNode(CreateNodeRequest{Title: "Part One", Role: "part"})
+	n, _, err := s.CreateNode(CreateNodeRequest{Title: "Part One", Role: "section"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !ids.IsValid(n.ID) {
 		t.Errorf("id %q is not a ULID", n.ID)
 	}
-	if n.Title != "Part One" || n.Slug != "part-one" || n.Role != "part" || n.HasContent {
+	if n.Title != "Part One" || n.Slug != "part-one" || n.Role != "section" || n.HasContent {
 		t.Errorf("node = %+v", n)
 	}
 	if n.Children == nil || len(n.Children) != 0 {
@@ -225,6 +225,35 @@ func TestService_CreateNode_Errors(t *testing.T) {
 		assertUnchanged(t, s, dir, data, m)
 		if entries, _ := os.ReadDir(filepath.Join(dir, nodesDir)); len(entries) != 1 {
 			t.Errorf("nodes/ holds %d files, want 1", len(entries))
+		}
+	})
+
+	t.Run("unknown role", func(t *testing.T) {
+		t.Parallel()
+		s, dir, _ := createProject(t)
+		data, m := snapshot(t, s, dir)
+
+		for _, role := range []string{"org.example.poem", "Chapter", "part"} {
+			_, _, err := s.CreateNode(CreateNodeRequest{Title: "X", Role: role, HasContent: true})
+			if !errors.Is(err, ErrUnknownRole) || !errors.Is(err, ast.ErrValidationFailed) {
+				t.Errorf("role %q: err = %v, want ErrUnknownRole wrapping ErrValidationFailed", role, err)
+			}
+		}
+		assertUnchanged(t, s, dir, data, m)
+		if entries, _ := os.ReadDir(filepath.Join(dir, nodesDir)); len(entries) != 1 {
+			t.Errorf("nodes/ holds %d files, want 1", len(entries))
+		}
+	})
+
+	t.Run("plugin role from the service catalog", func(t *testing.T) {
+		t.Parallel()
+		s := NewService(nil, customRoles{})
+		t.Cleanup(func() { _ = s.Close() })
+		if _, err := s.Create(filepath.Join(t.TempDir(), "book"), "Book", ""); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := s.CreateNode(CreateNodeRequest{Title: "X", Role: "org.example.poem"}); err != nil {
+			t.Errorf("a role of the catalog was refused: %v", err)
 		}
 	})
 
