@@ -3,6 +3,7 @@ package exporter
 import (
 	"errors"
 	"fmt"
+	"path"
 	"path/filepath"
 	"strings"
 	"time"
@@ -37,8 +38,9 @@ var (
 	ErrMissingNodeSlugToken = errors.New("exporter: outputPattern needs {nodeSlug} for split_per_node")
 
 	// ErrInvalidOutputPattern is returned when an outputPattern cannot name an output
-	// file: it is empty, a token it uses has no value, or it resolves to the project
-	// root itself.
+	// file: it is empty, holds a backslash, ends in a directory, has an extension that does
+	// not fit the target format, a token it uses has no value, or it resolves to the
+	// project root itself.
 	ErrInvalidOutputPattern = errors.New("exporter: invalid outputPattern")
 )
 
@@ -66,7 +68,8 @@ func ProjectSlug(title string) string {
 //   - an unknown {token} or a stray "{" / "}" wraps ErrUnknownToken;
 //   - v.NodeSlug is set but pattern has no {nodeSlug} wraps ErrMissingNodeSlugToken;
 //   - an empty pattern, a used token with an empty value (or a zero v.Date for {date}),
-//     or a result naming projectRoot itself wraps ErrInvalidOutputPattern;
+//     a pattern that checkPatternShape refuses, or a result naming projectRoot itself
+//     wraps ErrInvalidOutputPattern;
 //   - a token value that is "." or ".." or holds a path separator or NUL, or a result
 //     that escapes projectRoot (a "..", an absolute path, a symlink out), wraps
 //     fsutil.ErrPathTraversal (ERR_PATH_TRAVERSAL). The final check is fsutil.SafeJoin.
@@ -110,6 +113,10 @@ func ResolveOutputPath(projectRoot, pattern string, v PatternVars) (string, erro
 	if err != nil {
 		return "", fmt.Errorf("exporter: outputPattern %q: %w", pattern, err)
 	}
+	// After SafeJoin, so that a pattern which also escapes the project keeps ERR_PATH_TRAVERSAL.
+	if err := checkPatternShape(pattern); err != nil {
+		return "", err
+	}
 	root, err := filepath.Abs(projectRoot)
 	if err != nil {
 		return "", fmt.Errorf("exporter: project root %q: %w", projectRoot, err)
@@ -118,6 +125,40 @@ func ResolveOutputPath(projectRoot, pattern string, v PatternVars) (string, erro
 		return "", fmt.Errorf("%w: %q names the project root", ErrInvalidOutputPattern, pattern)
 	}
 	return out, nil
+}
+
+// checkPatternShape returns an error wrapping ErrInvalidOutputPattern when pattern cannot name a
+// file on every OS: it holds a backslash (a separator on Windows, part of a file name elsewhere),
+// or its last segment is empty, "." or "..", so that it names a directory.
+func checkPatternShape(pattern string) error {
+	if strings.Contains(pattern, `\`) {
+		return fmt.Errorf(`%w: %q has a "\"; use "/" between folders`, ErrInvalidOutputPattern, pattern)
+	}
+	switch pattern[strings.LastIndex(pattern, "/")+1:] {
+	case "", ".", "..":
+		return fmt.Errorf("%w: %q ends in a folder, not in a file name", ErrInvalidOutputPattern, pattern)
+	}
+	return nil
+}
+
+// checkPatternExt returns an error wrapping ErrInvalidOutputPattern when the extension of pattern
+// does not fit targetFormat: .pdf for pdf and .epub for epub, in any letter case. A tex-bundle is
+// a .zip archive or a directory of any name (references/04 §PIPELINE tex-bundle), and an unknown
+// format is reported by ValidateProfile, so neither is checked.
+func checkPatternExt(pattern, targetFormat string) error {
+	var want string
+	switch targetFormat {
+	case workspace.FormatPDF:
+		want = ".pdf"
+	case workspace.FormatEPUB:
+		want = ".epub"
+	default:
+		return nil
+	}
+	if !strings.EqualFold(path.Ext(pattern), want) {
+		return fmt.Errorf("%w: %q must end in %s for %s", ErrInvalidOutputPattern, pattern, want, targetFormat)
+	}
+	return nil
 }
 
 // patternTokens returns the set of token names used in pattern. Every "{...}" must be a

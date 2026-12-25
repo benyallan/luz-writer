@@ -110,6 +110,11 @@ func TestResolveOutputPath_Errors(t *testing.T) {
 		{"date without clock", "{date}.pdf", PatternVars{}, ErrInvalidOutputPattern},
 		{"empty project slug", "{projectSlug}.pdf", withProject(""), ErrInvalidOutputPattern},
 		{"root itself", ".", vars(), ErrInvalidOutputPattern},
+		{"trailing slash", "exports/", vars(), ErrInvalidOutputPattern},
+		{"trailing slash after a token", "exports/{profileSlug}/", vars(), ErrInvalidOutputPattern},
+		{"last segment is dot", "exports/.", vars(), ErrInvalidOutputPattern},
+		{"last segment is dotdot", "exports/x/..", vars(), fsutil.ErrPathTraversal},
+		{"backslash", `a\b.pdf`, vars(), fsutil.ErrPathTraversal},
 		{"root via cleanup", "exports/..x/../", vars(), fsutil.ErrPathTraversal},
 	}
 	for _, tt := range tests {
@@ -189,13 +194,19 @@ func TestValidateProfile_Valid(t *testing.T) {
 	custom.PreambleSource = workspace.PreambleSourceCustomFile
 	custom.CustomPreamblePath = "preambles/custom.tex"
 
+	bundleDir := custom
+	bundleDir.OutputPattern = "exports/{projectSlug}-v1.2" // a directory bundle, any name
+
+	upper := validPDF()
+	upper.OutputPattern = "exports/{profileSlug}.PDF"
+
 	preset := validPDF()
 	preset.PreambleSource = workspace.PreambleSourcePluginPreset
 	preset.SourcePresetID = "com.example.kdp/6x9"
 
 	for name, p := range map[string]workspace.ExportProfile{
 		"default pdf": validPDF(), "epub zero geometry": epub, "split with nodeSlug": split,
-		"tex-bundle custom file": custom, "plugin preset": preset,
+		"tex-bundle custom file": custom, "tex-bundle directory": bundleDir, "upper-case extension": upper, "plugin preset": preset,
 	} {
 		t.Run(name, func(t *testing.T) {
 			if err := ValidateProfile(p, testComps); err != nil {
@@ -218,6 +229,16 @@ func TestValidateProfile_Invalid(t *testing.T) {
 		{"unknown token", func(p *workspace.ExportProfile) { p.OutputPattern = "exports/{author}.pdf" }, "outputPattern", ErrUnknownToken},
 		{"split without nodeSlug", func(p *workspace.ExportProfile) { p.CompositionID = splitID }, "outputPattern", ErrMissingNodeSlugToken},
 		{"merged with nodeSlug", func(p *workspace.ExportProfile) { p.OutputPattern = "exports/{nodeSlug}.pdf" }, "outputPattern", nil},
+		{"pattern ends in a folder", func(p *workspace.ExportProfile) { p.OutputPattern = "exports/" }, "outputPattern", ErrInvalidOutputPattern},
+		{"pattern with a backslash", func(p *workspace.ExportProfile) { p.OutputPattern = `exports\a.pdf` }, "outputPattern", ErrInvalidOutputPattern},
+		{"tex-bundle ends in a folder", func(p *workspace.ExportProfile) {
+			p.TargetFormat, p.OutputPattern = workspace.FormatTexBundle, "exports/bundle/"
+		}, "outputPattern", ErrInvalidOutputPattern},
+		{"pdf named .epub", func(p *workspace.ExportProfile) { p.OutputPattern = "exports/x.epub" }, "outputPattern", ErrInvalidOutputPattern},
+		{"pdf without extension", func(p *workspace.ExportProfile) { p.OutputPattern = "exports/{projectSlug}" }, "outputPattern", ErrInvalidOutputPattern},
+		{"epub named .pdf", func(p *workspace.ExportProfile) {
+			p.TargetFormat, p.OutputPattern = workspace.FormatEPUB, "{projectSlug}.pdf"
+		}, "outputPattern", ErrInvalidOutputPattern},
 		{"custom file without path", func(p *workspace.ExportProfile) { p.PreambleSource = workspace.PreambleSourceCustomFile }, "customPreamblePath", nil},
 		{"unknown preamble source", func(p *workspace.ExportProfile) { p.PreambleSource = "inline" }, "preambleSource", nil},
 		{"pdf zero geometry", func(p *workspace.ExportProfile) { p.PageGeometry = workspace.PageGeometry{} }, "pageGeometry", workspace.ErrInvalidPageGeometry},

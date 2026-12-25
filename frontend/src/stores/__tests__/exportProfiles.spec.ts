@@ -120,6 +120,20 @@ describe('profileProblems', () => {
     expect(profileProblems(profile({ slug: 'Print!' }), [], modes).slug).toContain('lowercase')
   })
 
+  it('checks that outputPattern names a file that fits the format (LW-132)', () => {
+    const hint = (outputPattern: string, targetFormat = 'pdf') => profileProblems(profile({ outputPattern, targetFormat }), [], modes).outputPattern
+    expect(hint('exports/')).toContain('file name')
+    expect(hint('exports/.')).toContain('file name')
+    expect(hint('a\\b.pdf')).toContain('"/"')
+    expect(hint('x.epub')).toContain('.pdf')
+    expect(hint('x.pdf', 'epub')).toContain('.epub')
+    expect(hint('exports/', 'tex-bundle')).toContain('file name')
+    expect(hint('x.PDF')).toBeUndefined()
+    expect(hint('x.epub', 'epub')).toBeUndefined()
+    expect(hint('exports/x', 'tex-bundle')).toBeUndefined()
+    expect(hint('exports/x.zip', 'tex-bundle')).toBeUndefined()
+  })
+
   it('checks outputPattern tokens against the composition mode', () => {
     expect(profileProblems(profile({ compositionId: SPLIT.id }), [], modes).outputPattern).toContain('{nodeSlug}')
     expect(profileProblems(profile({ outputPattern: 'x-{nodeSlug}.pdf' }), [], modes).outputPattern).toContain('split')
