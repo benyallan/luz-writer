@@ -28,6 +28,21 @@ with SCAD. Newest batch first. Update it at the end of every batch, in a few lin
 
 ## Batches
 
+### Batch 11: 2026-12-25 (20:58 to 21:14), quitting with unsaved text
+- **PRs:** #227 (1 code, with a contract change; +575 / -142)
+- **Cards closed:** LW-278
+- **Decisions:** the user chose that the app asks before quitting loses text. 06-ipc amended: the window answers
+  a held close with `app:close-ready` or `app:close-held`, and no longer quits by itself
+- **Challenges and reviews:** 1 of 1 approved first time; two of the four findings were fixed before the merge.
+  - Reading the old code showed a second loss: another click on the close button skipped the saving.
+  - First time a reviewer ran the real app: a production build in a headless compositor, with the folder dialog
+    replaced and a read-only folder to make saves fail. 10 cases, all as designed.
+  - That run found what the unit tests could not: with unsaved text, SIGTERM (a logout, for example) no longer
+    ends the app. Parked as LW-280, with a question that may be invisible in a minimised window.
+  - A gap of a few instructions in the 5 s limit: 3 wrong quits in 200,000 runs before the fix, 0 after.
+- **Effort:** about 16 min of wall-clock time; 2 human prompts; 32 API calls; output 55 k / cache write 0.36 M / cache read 6.9 M
+- **Not verified:** Windows and macOS, a real logout, quitting with a folder dialog or an export open
+
 ### Batch 10: 2026-12-25 (20:16 to 20:43), text lost between windows and on closing
 - **PRs:** #224 and #225 (2 code, one with a contract change; +289 / -45)
 - **Cards closed:** LW-272, LW-277
