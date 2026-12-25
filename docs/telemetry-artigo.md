@@ -28,6 +28,18 @@ with SCAD. Newest batch first. Update it at the end of every batch, in a few lin
 
 ## Batches
 
+### Batch 15: 2026-12-25 (22:07 to 22:17), no false conflict after reopening the project
+- **PRs:** #235 (1 code; +158 / -1)
+- **Cards closed:** LW-282
+- **Decisions:** none new
+- **Challenges and reviews:** 1 of 1 approved first time.
+  - In the real app no edit made after a reopen was saved before the change; now all are, without a conflict.
+  - The first version passed every test but still gave a false conflict to text typed 6 to 10 ms after the click.
+    Typing at many moments in the real app showed it; the editors now stay blocked until the chapters are loaded.
+  - The review measured what that wait costs: 26 ms with 42 chapters, but no time limit if one never answers (LW-288).
+- **Effort:** about 10 min of wall-clock time; 1 human prompt; 17 API calls; output 26 k / cache write 0.29 M / cache read 3.4 M
+- **Not verified:** Windows and macOS, a second window on the same project, the native folder dialog
+
 ### Batch 14: 2026-12-25 (21:56 to 22:06), closing and switching projects from the window
 - **PRs:** #233 (1 code; +118 / -4)
 - **Cards closed:** LW-283
