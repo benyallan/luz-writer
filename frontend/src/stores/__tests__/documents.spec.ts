@@ -628,6 +628,41 @@ describe('useDocumentsStore: more than one window (LW-256)', () => {
     expect(t.saves()[2]![1]).toBe(4)
   })
 
+  it.each([
+    ['keepMine', 'loadTheirs'],
+    ['loadTheirs', 'keepMine'],
+  ] as const)('%s and then %s during a save: the last choice wins, in the editor and on disk (LW-268)', async (first, last) => {
+    const s = useDocumentsStore()
+    const e = await ready(s)
+    // The disk: a write lands when its save ends.
+    let disk = { doc: para('theirs'), revision: 3 }
+    t.handlers[LOAD] = () => ({ document: { ...nodeDoc('n1', '', 0).document, doc: disk.doc }, revision: disk.revision })
+    const ends: (() => void)[] = []
+    t.handlers[SAVE] = ([doc, base]) =>
+      new Promise((resolve, reject) =>
+        ends.push(() => {
+          if (base !== -1 && base !== disk.revision) return reject({ code: 'ERR_REVISION_CONFLICT', message: '', details: { currentRevision: disk.revision } })
+          disk = { doc: (doc as { doc: DocJSON }).doc, revision: disk.revision + 1 }
+          resolve(disk.revision)
+        }),
+      )
+    s.update('n1', para('mine'), 'p')
+    const saving = s.flush('n1')
+    await settle()
+    fromOther(3)
+    const choices = [s[first]('n1'), s[last]('n1')]
+    for (let k = 0; k < 4; k++) {
+      ends.shift()?.()
+      await settle()
+    }
+    await Promise.all([saving, ...choices])
+    const winner = para(last === 'keepMine' ? 'mine' : 'theirs')
+    expect(docOf(e.document!)).toEqual(winner)
+    expect(disk.doc).toEqual(winner)
+    expect(e.dirty).toBe(false)
+    expect(e.conflict).toBe(false)
+  })
+
   it('Keep mine calls off a Load theirs that is still running', async () => {
     const s = useDocumentsStore()
     const e = await ready(s)
