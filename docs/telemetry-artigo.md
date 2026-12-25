@@ -28,6 +28,21 @@ with SCAD. Newest batch first. Update it at the end of every batch, in a few lin
 
 ## Batches
 
+### Batch 8: 2026-12-25 (19:22 to 19:37), follow-ups of batch 7
+- **PRs:** #219 and #220 (2 code; +147 / -9)
+- **Cards closed:** LW-271, LW-273
+- **Decisions:** none new. LW-272 waits for a decision of the user on D-44
+- **Challenges and reviews:** 2 of 2 approved first time.
+  - #219: in 20,000 random runs, text typed after the last Load theirs was never lost. Before, it was lost in
+    1,585 runs.
+  - #220: the card named two ways to lose the anchor of a block. Reproducing them showed a third, easier to
+    reach: typing "# " at the start of a paragraph. One of the two came from a TipTap plugin that takes a
+    document of empty blocks for one just deleted.
+  - Findings were parked as LW-274 and LW-275. LW-274 holds a leftover of LW-273: a list selected as a whole
+    still loses the anchors.
+- **Effort:** about 15 min of wall-clock time; 1 human prompt; 22 API calls; output 47 k / cache write 0.20 M / cache read 3.2 M
+- **Not verified:** the running app, two real windows, an EPUB reader
+
 ### Batch 7: 2026-12-25 (14:44 to 15:02), follow-ups of batch 6
 - **PRs:** #214 to #217 (4 code; +285 / -87)
 - **Cards closed:** LW-266, LW-267, LW-268, LW-270
