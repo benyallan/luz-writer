@@ -1,5 +1,6 @@
 <script setup lang="ts">
-// Asks before quitting loses text that could not be saved (LW-278). The rest of the window is
+// Asks before quitting loses text that could not be saved (LW-278) or project settings that were
+// not (LW-285). The rest of the window is
 // inert while it shows (App.vue), so the focus stays between its two buttons.
 import { onBeforeUnmount, onMounted, ref } from 'vue'
 import type { UnsavedText } from '../../lifecycle/closeGuard'
@@ -37,7 +38,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
         id="luz-quit-title"
         class="luz-quit__title"
       >
-        Some text could not be saved
+        Some changes are not saved
       </h2>
       <div id="luz-quit-text">
         <ul class="luz-quit__list">

@@ -15,7 +15,7 @@ export const CLOSE_READY_EVENT = 'app:close-ready'
 export const CLOSE_HELD_EVENT = 'app:close-held'
 export const FLUSH_TIMEOUT_MS = 3000
 
-/** A chapter whose text is not saved, and why. */
+/** A chapter whose text is not saved, or project settings that are not (LW-285), and why. */
 export interface UnsavedText {
   nodeId: string
   title: string
@@ -29,7 +29,7 @@ export interface CloseGuardDeps {
   emit: (name: string) => void
   /** Saves every pending document (documents store flushAll). */
   flush: () => Promise<void>
-  /** What is still not saved (documents store unsaved). */
+  /** What is still not saved (documents store unsaved, and unsavedSettings). */
   unsaved: () => UnsavedText[]
   timeoutMs?: number
 }

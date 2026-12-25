@@ -38,8 +38,13 @@ class FakeTransport implements Transport {
     if (method === 'ProjectBridge.SaveCompositions' && this.fail) return Promise.reject(this.fail)
     return Promise.resolve(undefined as T)
   }
-  on(): () => void {
-    return () => {}
+  private subs = new Map<string, (p: unknown) => void>()
+  on(topic: string, cb: (p: unknown) => void): () => void {
+    this.subs.set(topic, cb)
+    return () => this.subs.delete(topic)
+  }
+  emit(topic: string, payload: unknown): void {
+    this.subs.get(topic)?.({ topic, seq: 1, payload })
   }
   saves(): BuildComposition[][] {
     return this.calls.filter(([m]) => m === 'ProjectBridge.SaveCompositions').map(([, a]) => a[0] as BuildComposition[])
@@ -189,6 +194,7 @@ describe('CompositionsEditor', () => {
     expect(w.get('[data-testid="luz-composition-problem"]').text()).toContain('Node b is listed twice')
     expect(save().attributes('disabled')).toBeDefined()
     w.unmount()
+    setActivePinia(createPinia()) // the draft outlives its editor (LW-285)
 
     const NESTED: BuildComposition = { ...ALL, selection: { strategy: 'explicit', nodeIds: ['a1', 'b', 'a'], respectExcludeFlag: true } }
     mountEditor(manifest([NESTED]))
@@ -196,6 +202,7 @@ describe('CompositionsEditor', () => {
     expect(w.get('[data-testid="luz-composition-problem"]').text()).toContain('Node a1 is inside Node a')
     expect(save().attributes('disabled')).toBeDefined()
     w.unmount()
+    setActivePinia(createPinia()) // the draft outlives its editor (LW-285)
 
     const FINE: BuildComposition = { ...ALL, selection: { strategy: 'explicit', nodeIds: ['a1', 'b'], respectExcludeFlag: true } }
     mountEditor(manifest([FINE]))
@@ -268,5 +275,42 @@ describe('CompositionsEditor', () => {
 
     await w.get('[data-testid="luz-compositions-revert"]').trigger('click')
     expect(w.get('[data-testid="luz-composition-item"]').text()).toBe('Again from Go')
+  })
+
+  it('keeps unsaved changes when the editor is left, and shares them between editors (LW-285)', async () => {
+    mountEditor()
+    await w.get('[data-testid="luz-composition-name"]').setValue('Mine')
+    w.unmount()
+    w = mount(CompositionsEditor)
+    expect(w.get('[data-testid="luz-composition-item"]').text()).toBe('Mine')
+    expect(w.find('[data-testid="luz-compositions-dirty"]').exists()).toBe(true)
+    await save().trigger('click')
+    await flushPromises()
+    expect(t.saves()[0]![0]!.name).toBe('Mine')
+  })
+
+  it('refuses to close the project until the changes are saved or reverted (LW-285)', async () => {
+    mountEditor()
+    const store = useWorkspaceStore()
+    const closes = () => t.calls.filter(([m]) => m === 'ProjectBridge.CloseProject').length
+    await w.get('[data-testid="luz-composition-name"]').setValue('Mine')
+    await store.closeProject()
+    expect(closes()).toBe(0)
+    expect(store.lastError?.message).toContain('Unsaved composition changes')
+    expect(w.get('[data-testid="luz-composition-item"]').text()).toBe('Mine')
+
+    await w.get('[data-testid="luz-compositions-revert"]').trigger('click')
+    await store.closeProject()
+    expect(closes()).toBe(1)
+    expect(w.findAll('[data-testid="luz-composition-item"]')).toHaveLength(0)
+  })
+
+  it('drops the changes when another window switched the project (LW-285)', async () => {
+    mountEditor()
+    await w.get('[data-testid="luz-composition-name"]').setValue('Mine')
+    t.emit('project:manifest-updated', { ...manifest([{ ...ALL, name: 'Other book' }]), projectId: 'p2' })
+    await flushPromises()
+    expect(w.get('[data-testid="luz-composition-item"]').text()).toBe('Other book')
+    expect(w.find('[data-testid="luz-compositions-dirty"]').exists()).toBe(false)
   })
 })
