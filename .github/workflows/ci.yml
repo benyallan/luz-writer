@@ -82,7 +82,9 @@ jobs:
         working-directory: frontend
       - run: wails build -clean -tags webkit2_41
       - name: The committed bindings match the Go code
-        run: git diff --exit-code -- frontend/wailsjs
+        run: |
+          git add --intent-to-add -- frontend/wailsjs # so that a new file counts too
+          git diff --exit-code -- frontend/wailsjs
 
   other-systems:
     name: ${{ matrix.os }}
@@ -124,15 +126,21 @@ jobs:
           KNOWN: ${{ matrix.known }}
         run: |
           packages=$(go list ./...)
-          go test -race $(grep -vE "$KNOWN" <<< "$packages")
+          # An empty list blocks on every package; no package left is an error.
+          blocking=$(grep -vE "${KNOWN:-^$}" <<< "$packages")
+          go test -race $blocking
       - name: Go tests with known failures (not blocking)
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && matrix.known != '' }}
         env:
           KNOWN: ${{ matrix.known }}
         run: |
           packages=$(go list ./...)
-          go test -race $(grep -E "$KNOWN" <<< "$packages") ||
+          known=$(grep -E "$KNOWN" <<< "$packages")
+          if go test -race $known; then
+            echo "::warning::The packages with known failures pass now: take them off the list in ci.yml"
+          else
             echo "::warning::Known failures in the Go tests of this system: see the log, and the card named in ci.yml"
+          fi
       - run: npm ci
         if: ${{ !cancelled() }}
         working-directory: frontend
