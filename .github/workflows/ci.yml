@@ -1,0 +1,154 @@
+# Mandatory gates (LW-004; the list is in .claude/skills/luz-git-ci/SKILL.md) on every pull request
+# to main and every push to it. Windows and macOS run only on main, or by hand (Run workflow).
+# Tests that need a real TeX installation (-tags integration) do not run here.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# A new push to a pull request replaces its running checks; on main every commit is checked.
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
+env:
+  WAILS_VERSION: v2.11.0 # the version in go.mod
+
+jobs:
+  go:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - name: Libraries of the window (GTK, WebKit)
+        run: sudo apt-get update -q && sudo apt-get install -yq --no-install-recommends libgtk-3-dev libwebkit2gtk-4.1-dev
+      - run: make fmt-check
+      - run: make vet
+      - run: make test
+
+  frontend:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: lts/*
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - run: npm ci
+      - run: npm run type-check
+      - run: npm run type-check:node
+      - run: npm run lint
+      - run: npm run test -- --run
+
+  wails-build:
+    needs: [go, frontend]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: lts/*
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: Libraries of the window (GTK, WebKit)
+        run: sudo apt-get update -q && sudo apt-get install -yq --no-install-recommends libgtk-3-dev libwebkit2gtk-4.1-dev
+      - run: go install github.com/wailsapp/wails/v2/cmd/wails@$WAILS_VERSION
+      - run: npm ci
+        working-directory: frontend
+      - run: wails build -clean -tags webkit2_41
+      - name: The committed bindings match the Go code
+        run: |
+          git add --intent-to-add -- frontend/wailsjs # so that a new file counts too
+          git diff --exit-code -- frontend/wailsjs
+
+  other-systems:
+    name: ${{ matrix.os }}
+    if: github.event_name != 'pull_request'
+    strategy:
+      fail-fast: false
+      matrix:
+        # known: Go packages whose tests fail there today. They run without blocking; every other
+        # package blocks. Shorten the list as they are fixed: never add to it for a new failure.
+        include:
+          - os: windows-latest # LW-291
+            known: internal/(bridge|compiler/engines|exporter|platform/fsutil|preflight|workspace)$
+          - os: macos-latest # LW-290
+            known: internal/(compiler/engines|exporter)$
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Keep the line ends of the repository (Windows)
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: lts/*
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - run: go vet ./...
+      # The next steps run even when an earlier one fails, so one run shows everything.
+      - name: Go tests
+        if: ${{ !cancelled() }}
+        env:
+          KNOWN: ${{ matrix.known }}
+        run: |
+          packages=$(go list ./...)
+          # An empty list blocks on every package; no package left is an error.
+          blocking=$(grep -vE "${KNOWN:-^$}" <<< "$packages")
+          go test -race $blocking
+      - name: Go tests with known failures (not blocking)
+        if: ${{ !cancelled() && matrix.known != '' }}
+        env:
+          KNOWN: ${{ matrix.known }}
+        run: |
+          packages=$(go list ./...)
+          known=$(grep -E "$KNOWN" <<< "$packages")
+          if go test -race $known; then
+            echo "::warning::The packages with known failures pass now: take them off the list in ci.yml"
+          else
+            echo "::warning::Known failures in the Go tests of this system: see the log, and the card named in ci.yml"
+          fi
+      - run: npm ci
+        if: ${{ !cancelled() }}
+        working-directory: frontend
+      - run: npm run test -- --run
+        if: ${{ !cancelled() }}
+        working-directory: frontend
+      - name: wails build
+        if: ${{ !cancelled() }}
+        run: |
+          go install github.com/wailsapp/wails/v2/cmd/wails@$WAILS_VERSION
+          wails build -clean
