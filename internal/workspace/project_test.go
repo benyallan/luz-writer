@@ -7,8 +7,10 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"slices"
 	"sort"
+	"strings"
 	"sync"
 	"testing"
 
@@ -669,5 +671,141 @@ func TestService_OpenNormalizesOldSelections(t *testing.T) {
 	}
 	if ids := got.Compositions[len(got.Compositions)-1].Selection.NodeIDs; !slices.Equal(ids, []string{node}) {
 		t.Errorf("nodeIds = %v, want [%s]", ids, node)
+	}
+}
+
+// constIDs always gives the same id, so the project and its node share it.
+type constIDs struct{}
+
+func (constIDs) New() string { return "01JD000000000000000000DS0A" }
+
+// LW-143: a manifest that Open would reject is refused before anything is written.
+func TestService_CreateValidatesBeforeWriting(t *testing.T) {
+	t.Parallel()
+	base := t.TempDir()
+	empty := filepath.Join(base, "empty")
+	if err := os.Mkdir(empty, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	s := NewService(constIDs{}, nil)
+	for _, dir := range []string{empty, filepath.Join(base, "a", "b", "book")} {
+		var problems workspace.ValidationErrors
+		if _, err := s.Create(dir, "Book", ""); !errors.As(err, &problems) {
+			t.Fatalf("Create = %v, want ValidationErrors", err)
+		}
+	}
+	if got := listTree(t, base); !slices.Equal(got, []string{"empty/"}) {
+		t.Fatalf("left on disk: %v", got)
+	}
+}
+
+// LW-143: a Create that fails half way removes its files and the parents it made, and nothing
+// that was there or that somebody else put there.
+func TestService_CreateFailureRemovesOnlyItsOwn(t *testing.T) {
+	t.Parallel()
+	base := t.TempDir()
+	dir := filepath.Join(base, "a", "b", "book")
+	s := NewService(nil, nil)
+	m := s.newManifest("Book", "pt-BR")
+
+	created, err := prepareEmptyDir(dir)
+	want := []string{filepath.Join(base, "a"), filepath.Join(base, "a", "b"), dir}
+	if err != nil || !slices.Equal(created, want) {
+		t.Fatalf("prepareEmptyDir = %v, %v, want %v", created, err, want)
+	}
+	if again, err := makeDirs(dir); err != nil || len(again) != 0 {
+		t.Fatalf("makeDirs of a directory that exists = %v, %v, want none", again, err)
+	}
+	// Another Create claims the directory first.
+	p, err := s.createIn(dir, m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer p.fsys.Close()
+	before := listTree(t, base)
+	if _, err := s.createIn(dir, s.newManifest("Other", "pt-BR")); !errors.Is(err, ErrProjectExists) {
+		t.Fatalf("second createIn = %v, want ErrProjectExists", err)
+	}
+	removeEmptyDirs(created)
+	if got := listTree(t, base); !slices.Equal(got, before) {
+		t.Fatalf("the loser changed the winner's project: %v -> %v", before, got)
+	}
+
+	// A regular file where a parent should be: the parents above it stay, none is added.
+	if err := os.WriteFile(filepath.Join(base, "file"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	before = listTree(t, base)
+	if _, err := s.Create(filepath.Join(base, "file", "x", "book"), "Book", ""); err == nil {
+		t.Fatal("Create below a regular file succeeded")
+	}
+	if got := listTree(t, base); !slices.Equal(got, before) {
+		t.Fatalf("disk changed: %v -> %v", before, got)
+	}
+}
+
+// LW-143: a failure after the directories were made removes them, and keeps those that existed.
+func TestService_CreateCleansUpParents(t *testing.T) {
+	t.Parallel()
+	if os.Geteuid() == 0 || runtime.GOOS == "windows" {
+		t.Skip("needs a directory name the file system refuses only at the end")
+	}
+	base := t.TempDir()
+	long := strings.Repeat("x", 300) // longer than any file name may be
+	if _, err := NewService(nil, nil).Create(filepath.Join(base, "a", "b", long), "Book", ""); err == nil {
+		t.Fatal("Create with a name too long succeeded")
+	}
+	if got := listTree(t, base); len(got) != 0 {
+		t.Fatalf("left on disk: %v", got)
+	}
+}
+
+// LW-143: of many Creates on one directory one succeeds, and its project is intact.
+func TestService_ConcurrentCreatesOnOneDir(t *testing.T) {
+	t.Parallel()
+	for round := range 20 {
+		base := t.TempDir()
+		dir := filepath.Join(base, "books", "one")
+		if round%2 == 1 {
+			if err := os.MkdirAll(dir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}
+		const n = 8
+		services, errs := make([]*Service, n), make([]error, n)
+		start := make(chan struct{})
+		var wg sync.WaitGroup
+		for i := range n {
+			services[i] = NewService(nil, nil)
+			wg.Go(func() {
+				<-start
+				_, errs[i] = services[i].Create(dir, "Book", "")
+			})
+		}
+		close(start)
+		wg.Wait()
+		winner := -1
+		for i, err := range errs {
+			switch {
+			case err == nil && winner >= 0:
+				t.Fatalf("round %d: two Creates succeeded", round)
+			case err == nil:
+				winner = i
+			case !errors.Is(err, ErrProjectExists):
+				t.Fatalf("round %d: loser got %v, want ErrProjectExists", round, err)
+			}
+		}
+		if winner < 0 {
+			t.Fatalf("round %d: no Create succeeded: %v", round, errs)
+		}
+		m, _ := services[winner].Active()
+		if err := services[winner].Close(); err != nil {
+			t.Fatal(err)
+		}
+		reader := NewService(nil, nil)
+		if got, err := reader.Open(dir); err != nil || got.ProjectID != m.ProjectID {
+			t.Fatalf("round %d: Open = %+v, %v", round, got, err)
+		}
+		_ = reader.Close()
 	}
 }

@@ -10,6 +10,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"sync"
 
 	"github.com/benyallan/luz-writer/internal/compiler/ast"
@@ -100,22 +101,29 @@ func NewService(gen ids.Generator, roles ast.RoleCatalog) *Service {
 // state, I-WS-02). An empty lang means "pt-BR". The node file is written before
 // project.luz.json (see the Service doc).
 //
-// When Create fails it removes what it created, so dir is left as it was found, and the
-// previously active project stays open.
+// The manifest is validated before the first write, so Create never leaves a project that Open
+// rejects. Missing parents of dir are created too. When Create fails it removes what it created,
+// parents included, so the disk is left as it was found, and the previously active project stays
+// open. Of several Creates on one dir, in this process or another, one succeeds: making nodes/
+// claims the directory, the others get ErrProjectExists, and their cleanup only removes
+// directories that are empty (LW-143).
 func (s *Service) Create(dir, title, lang string) (*workspace.ProjectManifest, error) {
 	if lang == "" {
 		lang = defaultLanguage
 	}
 
-	createdDir, err := prepareEmptyDir(dir)
-	if err != nil {
-		return nil, err
+	m := s.newManifest(title, lang)
+	if err := workspace.ValidateManifest(*m); err != nil {
+		return nil, fmt.Errorf("workspace: create project: %w", err)
 	}
-	p, err := s.createIn(dir, title, lang)
+
+	createdDirs, err := prepareEmptyDir(dir)
+	var p *project
+	if err == nil {
+		p, err = s.createIn(dir, m)
+	}
 	if err != nil {
-		if createdDir {
-			_ = os.RemoveAll(dir)
-		}
+		removeEmptyDirs(createdDirs)
 		return nil, err
 	}
 
@@ -125,9 +133,9 @@ func (s *Service) Create(dir, title, lang string) (*workspace.ProjectManifest, e
 	return cloneManifest(p.manifest), nil
 }
 
-// createIn writes the new project into the empty directory dir and returns it, not yet active.
+// createIn writes the new project m into the empty directory dir and returns it, not yet active.
 // On failure it removes every entry it created inside dir.
-func (s *Service) createIn(dir, title, lang string) (_ *project, err error) {
+func (s *Service) createIn(dir string, m *workspace.ProjectManifest) (_ *project, err error) {
 	fsys, err := os.OpenRoot(dir)
 	if err != nil {
 		return nil, fmt.Errorf("workspace: create project: %w", err)
@@ -145,12 +153,15 @@ func (s *Service) createIn(dir, title, lang string) (_ *project, err error) {
 
 	for _, d := range projectDirs {
 		if err := fsys.Mkdir(d, 0o755); err != nil {
+			if errors.Is(err, fs.ErrExist) {
+				// Another Create claimed dir after it was found empty.
+				err = errors.Join(ErrProjectExists, err)
+			}
 			return nil, fmt.Errorf("workspace: create project: %w", err)
 		}
 		created = append(created, d)
 	}
 
-	m := s.newManifest(title, lang)
 	p := newProject(dir, fsys, m, s.roles)
 
 	created = append(created, gitignoreFile)
@@ -202,33 +213,62 @@ func (s *Service) newManifest(title, lang string) *workspace.ProjectManifest {
 	}
 }
 
-// prepareEmptyDir checks that dir is absent or an empty directory and creates it when absent.
-// created reports whether this call created it.
-func prepareEmptyDir(dir string) (created bool, err error) {
+// prepareEmptyDir checks that dir is absent or an empty directory and creates it, with its
+// missing parents, when absent. created lists the directories this call made, outermost first,
+// also when it fails.
+func prepareEmptyDir(dir string) (created []string, err error) {
 	info, err := os.Stat(dir)
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
-		if err := os.MkdirAll(dir, 0o755); err != nil {
-			return false, fmt.Errorf("workspace: create project: %w", err)
+		if created, err = makeDirs(dir); err != nil {
+			return created, fmt.Errorf("workspace: create project: %w", err)
 		}
-		return true, nil
 	case err != nil:
-		return false, fmt.Errorf("workspace: create project: %w", err)
+		return nil, fmt.Errorf("workspace: create project: %w", err)
 	case !info.IsDir():
-		return false, fmt.Errorf("workspace: create project: %s is not a directory: %w", dir, ErrProjectExists)
+		return nil, fmt.Errorf("workspace: create project: %s is not a directory: %w", dir, ErrProjectExists)
 	}
 
 	f, err := os.Open(dir)
 	if err != nil {
-		return false, fmt.Errorf("workspace: create project: %w", err)
+		return created, fmt.Errorf("workspace: create project: %w", err)
 	}
 	defer f.Close()
 	if _, err := f.Readdirnames(1); err == nil {
-		return false, fmt.Errorf("workspace: create project: %s: %w", dir, ErrProjectExists)
+		return created, fmt.Errorf("workspace: create project: %s: %w", dir, ErrProjectExists)
 	} else if !errors.Is(err, io.EOF) {
-		return false, fmt.Errorf("workspace: create project: %w", err)
+		return created, fmt.Errorf("workspace: create project: %w", err)
 	}
-	return false, nil
+	return created, nil
+}
+
+// makeDirs is os.MkdirAll that returns the directories it made, outermost first. One that
+// somebody else makes at the same time is not in the list.
+func makeDirs(dir string) (created []string, err error) {
+	if parent := filepath.Dir(dir); parent != dir {
+		if _, err := os.Stat(parent); errors.Is(err, fs.ErrNotExist) {
+			if created, err = makeDirs(parent); err != nil {
+				return created, err
+			}
+		}
+	}
+	switch err := os.Mkdir(dir, 0o755); {
+	case err == nil:
+		return append(created, dir), nil
+	case errors.Is(err, fs.ErrExist):
+		return created, nil
+	default:
+		return created, err
+	}
+}
+
+// removeEmptyDirs removes dirs, innermost first, up to the first that is not empty.
+func removeEmptyDirs(dirs []string) {
+	for _, dir := range slices.Backward(dirs) {
+		if os.Remove(dir) != nil {
+			return
+		}
+	}
 }
 
 // Open loads the project in dir and makes it the active project.
