@@ -1,6 +1,7 @@
 package bridge
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -584,11 +585,9 @@ func TestProjectBridge_SwitchCancelsTheActiveBatchFirst(t *testing.T) {
 		fakeManifest(profile(tProfA, "a", true)), tBatch1, tBatch2, "batch-3")
 	f := newProjFixture(t)
 	switches := 0
-	SetBeforeProjectSwitch(f.b, func() {
+	SetBeforeProjectSwitch(f.b, func() func() {
 		switches++
-		if err := h.b.CancelActiveBatchExport(); err != nil {
-			t.Errorf("cancel: %v", err)
-		}
+		return HoldBatchExports(h.b)
 	})
 	f.create(t, "a")
 	if switches != 1 {
@@ -642,4 +641,53 @@ func TestProjectBridge_SwitchCancelsTheActiveBatchFirst(t *testing.T) {
 	if switches != 4 {
 		t.Fatalf("hook ran %d times, want 4", switches)
 	}
+}
+
+// LW-226: from the moment a switch stops the running batch until it is over, no batch starts.
+func TestProjectBridge_NoBatchStartsDuringASwitch(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t, &fakePipeline{}, fakeManifest(profile(tProfA, "a", true)), tBatch1)
+	f := newProjFixture(t)
+	SetBeforeProjectSwitch(f.b, func() func() { return HoldBatchExports(h.b) })
+	f.create(t, "a")
+
+	closing, goOn := make(chan struct{}), make(chan struct{})
+	f.b.closeWS = func() error {
+		close(closing)
+		<-goOn
+		return errors.New("boom")
+	}
+	closed := make(chan error, 1)
+	go func() { closed <- f.b.CloseProject() }()
+	<-closing
+	_, err := h.b.RunBatchExport(nil)
+	be := asBridgeError(t, err, ErrValidationFailed)
+	if !strings.Contains(be.Message, "opened or closed") {
+		t.Errorf("message = %q", be.Message)
+	}
+	close(goOn)
+	if err := <-closed; err == nil {
+		t.Fatal("CloseProject succeeded")
+	}
+
+	// The switch is over, even though it failed: batches start again.
+	if _, err := h.b.RunBatchExport(nil); err != nil {
+		t.Fatalf("RunBatchExport after the switch: %v", err)
+	}
+	waitIdle(t, h.b)
+}
+
+func TestHoldBatchExports_OverlappingSwitches(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t, &fakePipeline{}, fakeManifest(profile(tProfA, "a", true)), tBatch1)
+	first, second := HoldBatchExports(h.b), HoldBatchExports(h.b)
+	first()
+	first() // counts once
+	_, err := h.b.RunBatchExport(nil)
+	asBridgeError(t, err, ErrValidationFailed)
+	second()
+	if _, err := h.b.RunBatchExport(nil); err != nil {
+		t.Fatal(err)
+	}
+	waitIdle(t, h.b)
 }
