@@ -8,12 +8,14 @@ import { TextSelection } from '@tiptap/pm/state'
 import { createSchemaExtensions, fromEditorContent, toEditorContent } from '../../editor/schema'
 import { revealAnchor, takeAnchor } from '../../editor/revealAnchor'
 import { docOf, useDocumentsStore, type DocJSON } from '../../stores/documents'
+import { useWorkspaceStore } from '../../stores/workspace'
 import type { TabComponentProps } from '../layout/tabRegistry'
 import EditorToolbar from './EditorToolbar.vue'
 
 const props = defineProps<TabComponentProps>()
 
 const documents = useDocumentsStore()
+const workspace = useWorkspaceStore()
 const nodeId = props.tab.targetId
 const entry = documents.acquire(nodeId)
 
@@ -91,8 +93,11 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
+  <!-- Inert while a project is being opened, created or closed: what is typed after the last save
+       would go away with this project (LW-277). -->
   <section
     class="luz-node-editor"
+    :inert="workspace.busy || undefined"
     data-testid="luz-node-editor"
     :data-node-id="nodeId"
   >
