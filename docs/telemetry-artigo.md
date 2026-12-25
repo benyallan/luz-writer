@@ -28,6 +28,19 @@ with SCAD. Newest batch first. Update it at the end of every batch, in a few lin
 
 ## Batches
 
+### Batch 14: 2026-12-25 (21:56 to 22:06), closing and switching projects from the window
+- **PRs:** #233 (1 code; +118 / -4)
+- **Cards closed:** LW-283
+- **Decisions:** the user approved "Open project…" and "Close project" in the status bar
+- **Challenges and reviews:** 1 of 1 approved first time.
+  - A small change (two buttons) made earlier work reachable, and with it a known bug: opening the open project
+    again gives a false conflict (LW-282, now next).
+  - A look at the page at a narrow width showed a long title pushing the bar out of the window; no test had.
+  - The review in the real app found what the switch guards still miss: unsaved composition changes are dropped
+    silently (LW-285), and a late event can bring a closed project back in the window (LW-286). Also LW-287.
+- **Effort:** about 10 min of wall-clock time; 1 human prompt; 17 API calls; output 24 k / cache write 0.20 M / cache read 3.2 M
+- **Not verified:** Windows and macOS, choosing a folder in the native dialog
+
 ### Batch 13: 2026-12-25 (21:44 to 21:55), opening the current project again
 - **PRs:** #231 (1 code; +201 / -24)
 - **Cards closed:** LW-279
