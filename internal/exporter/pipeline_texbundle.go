@@ -294,27 +294,41 @@ func (bp *texBundlePipeline) now() time.Time {
 	return time.Now()
 }
 
-// blankUnit reports whether no node of u has anything to print: its documents are empty or hold
-// only empty body paragraphs, as the document of a node just created does (ast.NewEmptyDocument).
-// Every pipeline skips such a unit with a PF-RUN-000 warning: without this check its export
-// would be the title page alone (D-42).
+// blankUnit reports whether no node of u has anything to print, as the document of a node just
+// created does not (ast.NewEmptyDocument). Every pipeline skips such a unit with a PF-RUN-000
+// warning: without this check its export would be the title page alone (D-42).
 func blankUnit(u wsvc.ResolvedUnit, docs map[string]ast.NodeDocument) bool {
 	for _, n := range u.Nodes {
-		if slices.ContainsFunc(docs[n.ID].Doc.Content, func(c ast.Node) bool { return !blankParagraph(c) }) {
+		if slices.ContainsFunc(docs[n.ID].Doc.Content, prints) {
 			return false
 		}
 	}
 	return true
 }
 
-// blankParagraph reports whether n is a paragraph with no inline content and no role. One with
-// a role is kept: an empty chapter title still starts a chapter.
-func blankParagraph(n ast.Node) bool {
-	if n.Type != ast.NodeParagraph || len(n.Content) > 0 {
+// prints reports whether block or inline node n puts something in the book (LW-263): text other
+// than spaces, a footnote, an image, a scene break, a table, a table of contents entry with a
+// title of its own, or a chapter or section, even one with an empty title. Empty paragraphs,
+// lists and quotes do not. Any other node counts as printing, so nothing is skipped by mistake.
+func prints(n ast.Node) bool {
+	switch n.Type {
+	case ast.NodeText:
+		return strings.TrimSpace(n.Text) != ""
+	case ast.NodeHardBreak:
 		return false
+	case ast.NodeBulletList, ast.NodeOrderedList, ast.NodeListItem:
+	case ast.NodeParagraph, ast.NodeBlockquote, ast.NodeSemanticContainer:
+		a := ast.ParseBlockAttrs(n)
+		if _, section := tocLevelByRole[a.Role]; section {
+			return true
+		}
+		if a.IncludeInToc && a.TocTitle != nil && strings.TrimSpace(*a.TocTitle) != "" {
+			return true
+		}
+	default: // heading included: every one is a chapter, a section or a lower title
+		return true
 	}
-	role, _ := n.Attrs[ast.AttrRole].(string)
-	return role == "" || role == ast.RoleNone
+	return slices.ContainsFunc(n.Content, prints)
 }
 
 // blankUnitWarning is the PF-RUN-000 warning of a unit with nothing to print; output is what
