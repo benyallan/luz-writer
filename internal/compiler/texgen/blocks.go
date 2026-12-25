@@ -88,8 +88,8 @@ var alignEnv = map[string]string{
 //     (missing level = 1). The title is emitted in heading mode
 //     (EmitHeadingInline). Unstarred commands take an optional short title:
 //     tocTitle when set, otherwise PlainText of the content when it holds a
-//     link, crossRef, hardBreak or footnote, so the TOC, running heads and
-//     bookmarks stay clean. A starred command has no TOC entry, so tocTitle
+//     link, crossRef, hardBreak or footnote (even if that text is empty), so
+//     the TOC, running heads and bookmarks stay clean. A starred command has no TOC entry, so tocTitle
 //     is not used. anchorId becomes \label{id} right after the command.
 //   - Every other block is a body block. Role epigraph wraps it in luzepigraph,
 //     verse in luzverse, any plugin role in \begin{luzblock}{role}; role none
@@ -239,12 +239,12 @@ func (e *Emitter) sectionTeX(n ast.Node, path string, a blockAttrs, cmd string, 
 	if !a.inToc {
 		b.WriteString("*")
 	} else {
-		short := a.tocTitle
-		if short == "" && needsShortTitle(n.Content) {
-			short = plain
-		}
-		if short != "" {
-			b.WriteString(optArg(short))
+		if a.tocTitle != "" {
+			b.WriteString(optArg(a.tocTitle))
+		} else if needsShortTitle(n.Content) {
+			// Written even when plain is empty: without it a title that is only a note
+			// puts the note in the TOC, the running heads and the bookmarks (LW-154).
+			b.WriteString(optArg(plain))
 		}
 	}
 	b.WriteString("{" + title + "}")

@@ -12,7 +12,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/benyallan/luz-writer/internal/compiler/ast"
 	"github.com/benyallan/luz-writer/internal/compiler/solver"
+	"github.com/benyallan/luz-writer/internal/compiler/texgen"
 )
 
 // annotationPreamble is the real core preamble of a body with annotation
@@ -99,5 +101,82 @@ func TestAnnotationGoldens_TeXSmoke(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// TestNoteOnlyHeadings_TeXSmoke compiles headings whose only content is a note, with a TOC and
+// hyperref, on every engine (LW-154): the note must appear in none of the TOC, the running
+// heads and the bookmarks. Opt-in, like TestAnnotationGoldens_TeXSmoke.
+func TestNoteOnlyHeadings_TeXSmoke(t *testing.T) {
+	if os.Getenv("LUZ_TEX_SMOKE") != "1" {
+		t.Skip("set LUZ_TEX_SMOKE=1 to compile with real TeX engines")
+	}
+	toc := map[string]any{ast.AttrRole: "chapter", ast.AttrIncludeInToc: true}
+	doc := func(inline ast.Node, anns ...ast.Annotation) ast.NodeDocument {
+		return ast.NodeDocument{
+			Doc:         ast.Node{Type: ast.NodeDoc, Content: []ast.Node{{Type: ast.NodeParagraph, Attrs: toc, Content: []ast.Node{inline}}}},
+			Annotations: anns,
+		}
+	}
+	footnote := doc(ast.Node{Type: ast.NodeFootnote, Attrs: map[string]any{"id": "F1"}, Content: []ast.Node{{Type: ast.NodeText, Text: "LEAK"}}})
+	anchor := doc(ast.Node{Type: ast.NodeAnnotationAnchor, Attrs: map[string]any{"id": "K"}},
+		ast.Annotation{ID: "N1", Layer: "l", AnchorID: "K", AuthorType: ast.AuthorTypeUser, AuthorID: "u1", Kind: ast.KindComment, Body: "LEAK"})
+	bodies := map[string]string{}
+	emit := func(name string, d ast.NodeDocument, mode string) {
+		body, _, err := texgen.EmitDocument(d, texgen.EmitOptions{AnnotationModes: map[string]string{"l": mode}})
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if !strings.Contains(body, "LEAK") {
+			t.Fatalf("%s: the note is not in the body: %q", name, body)
+		}
+		bodies[name] = body
+	}
+	emit("footnote", footnote, texgen.ModeOmit)
+	for _, mode := range []string{texgen.ModeFootnote, texgen.ModeEndnote, texgen.ModeMargin} {
+		emit("anchor-"+mode, anchor, mode)
+	}
+	for _, engine := range []string{"lualatex", "xelatex", "pdflatex"} {
+		bin, err := exec.LookPath(engine)
+		if err != nil {
+			t.Logf("%s not installed: skipped", engine)
+			continue
+		}
+		preamble := annotationPreamble(t, engine)
+		for name, body := range bodies {
+			t.Run(engine+"/"+name, func(t *testing.T) {
+				t.Parallel()
+				dir := t.TempDir()
+				src := preamble + "\\begin{document}\n\\tableofcontents\n" + body + "Text.\\newpage Text.\\newpage Text.\n\\theendnotes\n\\end{document}\n"
+				if err := os.WriteFile(filepath.Join(dir, "main.tex"), []byte(src), 0o644); err != nil {
+					t.Fatal(err)
+				}
+				ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+				defer cancel()
+				for pass := 1; pass <= 2; pass++ {
+					cmd := exec.CommandContext(ctx, bin, "-interaction=nonstopmode", "-halt-on-error", "-no-shell-escape", "main.tex")
+					cmd.Dir = dir
+					if out, err := cmd.CombinedOutput(); err != nil {
+						t.Fatalf("%s pass %d: %v\n%s", engine, pass, err, tail(string(out), 40))
+					}
+				}
+				log, err := os.ReadFile(filepath.Join(dir, "main.log"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if strings.Contains(string(log), "Token not allowed in a PDF string") {
+					t.Error("the bookmark holds TeX that a PDF string cannot")
+				}
+				for _, file := range []string{"main.toc", "main.out"} {
+					raw, err := os.ReadFile(filepath.Join(dir, file))
+					if err != nil {
+						t.Fatal(err)
+					}
+					if strings.Contains(string(raw), "LEAK") || strings.Contains(string(raw), "note") {
+						t.Errorf("the note reached %s:\n%s", file, raw)
+					}
+				}
+			})
+		}
 	}
 }
