@@ -4,6 +4,10 @@ import (
 	"context"
 	"embed"
 	"log"
+	"os"
+	"os/signal"
+	goruntime "runtime"
+	"syscall"
 
 	"github.com/wailsapp/wails/v2"
 	"github.com/wailsapp/wails/v2/pkg/options"
@@ -29,6 +33,7 @@ func main() {
 	core, err := app.New(app.Options{
 		Emit: runtime.EventsEmit,
 		Quit: runtime.Quit,
+		Show: showWindow,
 		OnEvent: func(ctx context.Context, name string, cb func(data ...any)) func() {
 			return runtime.EventsOn(ctx, name, cb)
 		},
@@ -39,6 +44,16 @@ func main() {
 	if err != nil {
 		log.Fatalf("luz-writer: %v", err)
 	}
+
+	// Wails quits on the first of these signals only, and then waits for the author when some text
+	// cannot be saved; Terminate does not (LW-280).
+	signals := make(chan os.Signal, 1)
+	signal.Notify(signals, os.Interrupt, syscall.SIGTERM)
+	go func() {
+		for range signals {
+			core.Terminate()
+		}
+	}()
 
 	err = wails.Run(&options.App{
 		Title:  "Luz Writer",
@@ -57,4 +72,17 @@ func main() {
 	if err != nil {
 		log.Fatalf("luz-writer: %v", err)
 	}
+}
+
+// showWindow brings the main window back when it is minimised or hidden.
+func showWindow(ctx context.Context) {
+	if goruntime.GOOS == "windows" {
+		// There, unminimising a maximised window would shrink it.
+		if runtime.WindowIsMinimised(ctx) {
+			runtime.WindowUnminimise(ctx)
+		}
+		return
+	}
+	runtime.Show(ctx)
+	runtime.WindowUnminimise(ctx)
 }
