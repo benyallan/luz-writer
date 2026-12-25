@@ -28,8 +28,23 @@ with SCAD. Newest batch first. Update it at the end of every batch, in a few lin
 
 ## Batches
 
+### Batch 4: 2026-12-25 (05:39 to 06:06), export checks and pasted anchors
+- **PRs:** #196 to #200 (5 code; +956 / -155)
+- **Cards closed:** LW-179, LW-226, LW-258, LW-260, LW-261
+- **Decisions:** none new. A project with no text is no longer exported as a title page alone; it fails with
+  "nothing to export".
+- **Challenges and reviews:** 5 of 5 approved first time.
+  - #197: the failing opt-in test showed only half of the problem. A chapter just created in the app holds an
+    empty paragraph, so the check for blank chapters that already existed never matched it.
+  - #198: three mutation checks looked caught only because the new test did not compile; they were run again.
+  - #199: the reviewer compared the save, export and form checks on 18,356 patterns in three formats.
+  - #200: the reviewer made 2,022 pastes between chapters. They found an older bug in pasting part of a
+    nested list (parked as LW-262).
+- **Effort:** about 27 min of wall-clock time; 1 human prompt; 53 API calls; output 93 k / cache write 0.53 M / cache read 11.4 M
+- **Not verified:** the running app, pasting through the system clipboard, "Show in folder" on each operating system
+
 ### Batch 3: 2026-12-20 (19:59 to 20:28) and 2026-12-25 (05:11 to 05:36), editor ids and export fixes
-- **PRs:** #187 to #193 (6 code, 1 contract; +1085 / -95). Contract PR #194 was still open when this was written.
+- **PRs:** #187 to #193 (6 code, 1 contract; +1085 / -95). Contract PR #194 was merged later.
 - **Cards closed:** LW-132, LW-149, LW-152, LW-154, LW-185, LW-220, LW-257
 - **Decisions:** none new. #187 added two existing packages to the package map.
 - **Challenges and reviews:** 6 of 6 approved first time.
