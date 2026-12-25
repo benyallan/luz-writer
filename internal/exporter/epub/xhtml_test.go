@@ -181,6 +181,48 @@ func assertWellFormed(t *testing.T, data []byte) {
 	}
 }
 
+// TestRenderSection_ExternalLinks: every URL that PF-LNK-007 allows is a link (LW-267).
+func TestRenderSection_ExternalLinks(t *testing.T) {
+	for _, c := range []struct{ url, href string }{
+		{"https://e.x/a?b=1&c=2#d", "https://e.x/a?b=1&amp;c=2#d"},
+		{"https://e.x/50%", "https://e.x/50%25"},
+		{"https://e.x/50%2", "https://e.x/50%252"},
+		{"https://e.x/%zz%C3%a9", "https://e.x/%25zz%C3%a9"},
+		{"https://e.x/%2z", "https://e.x/%252z"},
+		{"https://e.x/a b", "https://e.x/a%20b"},
+		{`https://e.x/\{}^"<>` + "`|", "https://e.x/%5C%7B%7D%5E%22%3C%3E%60%7C"},
+		{"https://exämple.com/ação", "https://exämple.com/ação"},
+		{"https://e.x:port/", "https://e.x:port/"},
+		{"mailto:a@e.x?subject=50% off", "mailto:a@e.x?subject=50%25%20off"},
+		{"HTTPS://E.X", "HTTPS://E.X"},
+		{"javascript:alert(1)", ""},
+		{"https:", ""},
+		{"java\u200bscript:x", ""},
+		{"https://e.x/\x01", ""},
+	} {
+		if allowed := ast.LinkURLProblem(c.url) == ""; allowed != (c.href != "") {
+			t.Fatalf("%q: the policy allows it: %v", c.url, allowed)
+		}
+		doc := decodeDoc(t, `[]`)
+		doc.Doc.Content = []ast.Node{{Type: ast.NodeParagraph, Content: []ast.Node{{
+			Type: ast.NodeText, Text: "x", Marks: []ast.Mark{{Type: ast.MarkExternalLink, Attrs: map[string]any{"url": c.url}}},
+		}}}}
+		data, err := RenderSection(doc, "T", testCtx())
+		if err != nil {
+			t.Fatal(err)
+		}
+		assertWellFormed(t, data)
+		want := `<a href="` + c.href + `">x</a>`
+		if c.href == "" {
+			if bytes.Contains(data, []byte("<a ")) {
+				t.Errorf("%q became a link: %s", c.url, data)
+			}
+		} else if !bytes.Contains(data, []byte(want)) {
+			t.Errorf("%q: no %s in %s", c.url, want, data)
+		}
+	}
+}
+
 func TestRenderSection_EscapesMarkupInText(t *testing.T) {
 	doc := decodeDoc(t, `[{"type":"paragraph","attrs":{"anchorId":"a\"><script>x</script>"},"content":[
 		{"type":"text","text":"<script>alert('x')</script> & \u0001"}]}]`)
