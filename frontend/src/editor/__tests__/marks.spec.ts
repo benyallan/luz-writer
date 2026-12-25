@@ -324,7 +324,7 @@ describe('isOpenableUrl', () => {
   })
 })
 
-// The same answers as Go's linkURLProblem (internal/compiler/ast/validate.go).
+// The same answers as Go's LinkURLProblem (internal/compiler/ast/validate.go).
 describe('isAllowedLinkUrl', () => {
   it.each([
     ['https://example.com', true],

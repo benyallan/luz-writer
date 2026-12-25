@@ -27,7 +27,7 @@ export function isOpenableUrl(url: string): boolean {
 }
 
 /**
- * Mirror of Go's linkURLProblem (internal/compiler/ast/validate.go, D-17): whether url may be
+ * Mirror of Go's LinkURLProblem (internal/compiler/ast/validate.go, D-17): whether url may be
  * stored in an externalLink. The scheme, read after trimming whitespace (and U+FEFF), must be
  * http, https or mailto in any letter case, with a target after it; control and
  * invisible format characters are refused anywhere.
