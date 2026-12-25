@@ -319,7 +319,7 @@ func TestEPUBPipeline_FailuresWriteNothing(t *testing.T) {
 }
 
 func TestEPUBPipeline_BlankUnitIsAWarning(t *testing.T) {
-	s, dir := epProject(t, nil)
+	s, dir := epProject(t, newNodeDoc(t))
 	res := epPipeline(s).Run(context.Background(), epProfile(plCompBlank, "exports/b.epub"), nil)
 	if res.Err != nil || len(res.Artifacts) != 0 {
 		t.Fatalf("Err = %v, artifacts %+v", res.Err, res.Artifacts)

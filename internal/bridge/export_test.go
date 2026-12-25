@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/benyallan/luz-writer/internal/compiler/ast"
 	"github.com/benyallan/luz-writer/internal/compiler/solver"
 	domain "github.com/benyallan/luz-writer/internal/domain/workspace"
 	"github.com/benyallan/luz-writer/internal/events"
@@ -698,6 +699,12 @@ func TestExportBridge_RealWorkspaceTexBundle(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = ws.Close() })
+	// A new chapter is empty, and an export with nothing to print fails (LW-261).
+	doc := ast.NewEmptyDocument(m.Tree[0].ID)
+	doc.Doc.Content[0].Content = []ast.Node{{Type: ast.NodeText, Text: "Some text."}}
+	if _, err := ws.Docs().Save(doc); err != nil {
+		t.Fatal(err)
+	}
 
 	cat := solver.NewCatalog()
 	if err := cat.Register(append(solver.CoreOptionsA(), solver.CoreOptionsB()...)...); err != nil {

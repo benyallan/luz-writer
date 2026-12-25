@@ -63,7 +63,7 @@ type epubPipeline struct {
 //     source is ignored: an EPUB has no preamble, so no TeX rule runs); a Blocked report ends
 //     the run with ErrPreflightBlocked before anything is written;
 //  2. one EPUB per composition unit with content (merged: one; split_per_node: one per unit).
-//     A unit whose nodes all have empty documents is skipped with a PF-RUN-000 warning. Each
+//     A unit with nothing to print (blankUnit) is skipped with a PF-RUN-000 warning. Each
 //     book holds one section per content node (EPUB/sections/sec-NN.xhtml, rendered by
 //     epub.RenderSection), EPUB/nav.xhtml (the composition nodes nested by tree depth, with
 //     the includeInToc blocks of each node under it, nested by level), the base stylesheet
