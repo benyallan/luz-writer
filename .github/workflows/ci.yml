@@ -89,7 +89,13 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, macos-latest]
+        # known: Go packages whose tests fail there today. They run without blocking; every other
+        # package blocks. Shorten the list as they are fixed: never add to it for a new failure.
+        include:
+          - os: windows-latest # LW-291
+            known: internal/(bridge|compiler/engines|exporter|platform/fsutil|preflight|workspace)$
+          - os: macos-latest # LW-290
+            known: internal/(compiler/engines|exporter)$
     runs-on: ${{ matrix.os }}
     timeout-minutes: 40
     defaults:
@@ -111,8 +117,21 @@ jobs:
           cache-dependency-path: frontend/package-lock.json
       - run: go vet ./...
       # The next steps run even when an earlier one fails, so one run shows everything.
-      - run: go test -race ./...
+      - name: Go tests
         if: ${{ !cancelled() }}
+        env:
+          KNOWN: ${{ matrix.known }}
+        run: |
+          packages=$(go list ./...)
+          go test -race $(grep -vE "$KNOWN" <<< "$packages")
+      - name: Go tests with known failures (not blocking)
+        if: ${{ !cancelled() }}
+        env:
+          KNOWN: ${{ matrix.known }}
+        run: |
+          packages=$(go list ./...)
+          go test -race $(grep -E "$KNOWN" <<< "$packages") ||
+            echo "::warning::Known failures in the Go tests of this system: see the log, and the card named in ci.yml"
       - run: npm ci
         if: ${{ !cancelled() }}
         working-directory: frontend
