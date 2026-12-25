@@ -13,6 +13,7 @@ import { PluginDataExtension } from './nodes/pluginData'
 import { SceneBreak } from './nodes/sceneBreak'
 import { SemanticContainer } from './nodes/semanticContainer'
 import { evenTables, Table, TableCell, TableHeader, TableRow } from './nodes/table'
+import { ClearDocumentExtension } from './clearDocument'
 import { HeadingInputExtension, SplitAttrsExtension } from './splitAttrs'
 import { CopiedSliceExtension } from './copiedSlice'
 import { PastedIdsExtension } from './pastedIds'
@@ -90,6 +91,7 @@ export function createSchemaExtensions(options: SchemaOptions = {}): Extensions 
     }),
     SplitAttrsExtension,
     HeadingInputExtension,
+    ClearDocumentExtension,
     UniqueIdsExtension,
     CopiedSliceExtension,
     PastedIdsExtension.configure({ documentId: options.documentId ?? null }),

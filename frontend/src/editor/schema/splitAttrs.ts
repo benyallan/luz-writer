@@ -1,6 +1,6 @@
 import { CommandManager, Extension, extensions, InputRule, isNodeActive, getNodeType, getSplittedAttributes, type CommandProps, type Editor, type RawCommands } from '@tiptap/core'
 import { Fragment, type Attrs, type Mark, type Node as PMNode, type NodeType } from '@tiptap/pm/model'
-import { EditorState, TextSelection, type Transaction } from '@tiptap/pm/state'
+import { EditorState, NodeSelection, TextSelection, type Selection, type Transaction } from '@tiptap/pm/state'
 import { ReplaceAroundStep, ReplaceStep } from '@tiptap/pm/transform'
 
 /*
@@ -182,8 +182,8 @@ function deleteAcrossBlocks(tr: Transaction): boolean {
   return true
 }
 
-/** The text blocks of the selection, in order: of every selected cell, when cells are selected. */
-function selectedTextblocks({ doc, selection }: Transaction): { node: PMNode; pos: number }[] {
+/** The text blocks of `selection`, in order: of every selected cell, when cells are selected. */
+function textblocksIn(doc: PMNode, selection: Selection): { node: PMNode; pos: number }[] {
   const out: { node: PMNode; pos: number }[] = []
   for (const { $from, $to } of selection.ranges) {
     doc.nodesBetween($from.pos, $to.pos, (node, pos) => {
@@ -218,24 +218,35 @@ export const SplitAttrsExtension = Extension.create({
         const type = getNodeType(typeOrName, props.state.schema)
         // TipTap resets a block before it finds that the block cannot change, as with the first
         // paragraph of a list item that holds more: try on a copy, and leave such a block alone.
-        if (dispatch) {
-          const copy = EditorState.create({ doc: tr.doc, selection: tr.selection })
-          const trial = new CommandManager({ editor: props.editor, state: copy })
-          if (!original.setNode(typeOrName, attributes)(trial.buildProps(copy.tr))) return false
-        }
-        const blocks = selectedTextblocks(tr)
+        if (!dispatch) return original.setNode(typeOrName, attributes)(props)
+        const blocks = textblocksIn(tr.doc, tr.selection)
+        const [first, last] = [blocks[0], blocks.at(-1)]
+        // A selected list goes away when its items leave it, and the selection with it, so only the
+        // first item would change: select the text of all of them instead (LW-274).
+        // Not so for a node inside the text, such as a footnote: the next key would replace that text.
+        const chosen = tr.selection instanceof NodeSelection ? tr.selection : null
+        const wrapper = chosen?.node.isBlock && !chosen.node.isTextblock ? chosen : null
+        const selection = wrapper && first && last
+          ? TextSelection.create(tr.doc, first.pos + 1, last.pos + 1 + last.node.content.size)
+          : tr.selection
+        const copy = EditorState.create({ doc: tr.doc, selection })
+        const trial = new CommandManager({ editor: props.editor, state: copy })
+        if (!original.setNode(typeOrName, attributes)(trial.buildProps(copy.tr))) return false
+        tr.setSelection(selection)
+        const steps = tr.steps.length
         if (!original.setNode(typeOrName, attributes)(props)) return false
-        if (!dispatch) return true
-        // Without this, TipTap takes a selected document of empty blocks for one whose text was
-        // just deleted, and resets every block.
-        tr.setMeta('preventClearDocument', true)
-        // The blocks may have left a list, but they are the same ones in the same order.
-        const after = selectedTextblocks(tr)
-        if (after.length !== blocks.length) return true
-        after.forEach(({ node, pos }, i) => {
+        // The blocks may have left a list, but the start of the text of each is still in it.
+        const mapping = tr.mapping.slice(steps)
+        for (const block of blocks) {
+          const $start = tr.doc.resolve(mapping.map(block.pos + 1))
+          const node = $start.parent
           const own = node.type === type ? attributes : {}
-          tr.setNodeMarkup(pos, undefined, { ...node.attrs, ...blocks[i]!.node.attrs, ...own }, node.marks)
-        })
+          tr.setNodeMarkup($start.before(), undefined, { ...node.attrs, ...block.node.attrs, ...own }, node.marks)
+        }
+        // A wrapper that is still there, such as a quote, stays selected.
+        if (wrapper && tr.doc.nodeAt(wrapper.from)?.type === wrapper.node.type) {
+          tr.setSelection(NodeSelection.create(tr.doc, wrapper.from))
+        }
         return true
       },
       // TipTap's own passes on the attrs of the selection's parent. With a block selected as a whole
