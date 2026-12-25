@@ -2,7 +2,7 @@
 // Contract (LW-086): useLayoutStore() exposes root, focusedGroupId, maximizedGroupId, split, open,
 // close, move and resize. Every mutation replaces `root` with the tree returned by ops.ts, then
 // repairs focusedGroupId / maximizedGroupId when their group no longer exists.
-import { defineStore } from 'pinia'
+import { acceptHMRUpdate, defineStore } from 'pinia'
 import { ref, shallowRef } from 'vue'
 import {
   activateTab,
@@ -143,3 +143,4 @@ export const useLayoutStore = defineStore('layout', () => {
   }
 })
 
+if (import.meta.hot) import.meta.hot.accept(acceptHMRUpdate(useLayoutStore, import.meta.hot))

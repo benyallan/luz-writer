@@ -77,8 +77,15 @@ export class FakeTypography implements Transport {
         return Promise.resolve(undefined as T)
     }
   }
-  on(): () => void {
-    return () => {}
+  private seq = 0
+  private handlers = new Map<string, Set<(payload: unknown) => void>>()
+  on(topic: string, handler: (payload: unknown) => void): () => void {
+    const set = this.handlers.get(topic) ?? new Set()
+    this.handlers.set(topic, set.add(handler))
+    return () => set.delete(handler)
+  }
+  emit(topic: string, payload: unknown): void {
+    for (const handler of this.handlers.get(topic) ?? []) handler({ topic, seq: ++this.seq, payload })
   }
   count(method: string): number {
     return this.calls.filter(([m]) => m === `TypographyBridge.${method}`).length
