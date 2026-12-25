@@ -3,7 +3,6 @@ package preflight
 import (
 	"fmt"
 	"strings"
-	"unicode"
 
 	"github.com/benyallan/luz-writer/internal/compiler/ast"
 )
@@ -12,11 +11,10 @@ import (
 // executable or local-file PDF action. It checks the url of every externalLink mark in the
 // documents of Input.Docs (footnote bodies included):
 //
-//   - an error unless the scheme, read after trimming surrounding spaces and control
-//     characters and compared case-insensitively, is https, http or mailto. That covers run:
-//     (hyperref emits a PDF /Launch action), file:, javascript:, data:, any other scheme,
-//     and scheme-less or relative URLs (hyperref turns them into /GoToR); a control
-//     character left inside the URL, or nothing after the colon, is an error too;
+//   - an error when ast.LinkURLProblem refuses it, exactly the URLs that saving a document
+//     refuses (LW-251). That covers run: (hyperref emits a PDF /Launch action), file:,
+//     javascript:, data:, any other scheme, and scheme-less or relative URLs (hyperref turns
+//     them into /GoToR);
 //   - a warning for an allowed URL with more than one "#", whose tail after the second "#"
 //     is lost.
 //
@@ -34,8 +32,8 @@ const (
 	lnkHashSuggestion   = "percent-encode every \"#\" after the first as %23"
 )
 
-// lnkSchemes are the allowed schemes, lowercase.
-var lnkSchemes = map[string]bool{"https": true, "http": true, "mailto": true}
+// lnkMaxShown is how many characters of a URL a message quotes: a data: URL can be megabytes long.
+const lnkMaxShown = 80
 
 // Code returns "PF-LNK-007".
 func (LinkSchemeRule) Code() string { return lnkRuleCode }
@@ -64,7 +62,7 @@ func (LinkSchemeRule) Check(in Input) []PreFlightDiagnostic {
 				}
 				prev, havePrev = url, true
 				path := append(append([]int(nil), p...), i)
-				at := fmt.Sprintf("externalLink %q at %s in node %s", url, nodePath(path), doc.NodeID)
+				at := fmt.Sprintf("externalLink %q at %s in node %s", shownURL(url), nodePath(path), doc.NodeID)
 				sev, msg, sugg := linkProblem(url)
 				if msg == "" {
 					continue
@@ -96,45 +94,34 @@ func externalLinkURL(c ast.Node) (url string, ok bool) {
 	return "", false
 }
 
+// shownURL is url cut to lnkMaxShown characters.
+func shownURL(url string) string {
+	n := 0
+	for i := range url {
+		if n == lnkMaxShown {
+			return url[:i] + "…"
+		}
+		n++
+	}
+	return url
+}
+
 // linkProblem classifies url: msg is "" when the link is fine.
 func linkProblem(url string) (sev DiagnosticSeverity, msg, sugg string) {
-	t := strings.TrimFunc(url, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) || r == '\ufeff' })
-	for _, r := range t {
-		if unicode.IsControl(r) {
-			return SeverityError, "contains a control character", lnkSchemeSuggestion
+	t := ast.TrimLinkURL(url)
+	if problem := ast.LinkURLProblem(url); problem != "" {
+		// The scheme ast quotes can be as long as the URL.
+		msg = "is not allowed: " + shownURL(problem)
+		switch scheme, _, found := strings.Cut(t, ":"); {
+		case strings.EqualFold(scheme, "run"):
+			msg += "; it would launch a program from the PDF"
+		case !found:
+			msg += "; a relative link becomes a PDF action that opens a local file"
 		}
-	}
-	scheme, rest, found := strings.Cut(t, ":")
-	if !found || !isURLScheme(scheme) {
-		return SeverityError, "has no scheme: a relative link becomes a PDF action that opens a local file", lnkSchemeSuggestion
-	}
-	scheme = strings.ToLower(scheme)
-	if !lnkSchemes[scheme] {
-		what := fmt.Sprintf("uses the scheme %q, which is not allowed (https, http or mailto)", scheme)
-		if scheme == "run" {
-			what += ": it would launch a program from the PDF"
-		}
-		return SeverityError, what, lnkSchemeSuggestion
-	}
-	if rest == "" {
-		return SeverityError, "has nothing after the scheme", lnkSchemeSuggestion
+		return SeverityError, msg, lnkSchemeSuggestion
 	}
 	if strings.Count(t, "#") > 1 {
 		return SeverityWarning, "has more than one \"#\": the part after the second one is lost", lnkHashSuggestion
 	}
 	return "", "", ""
-}
-
-// isURLScheme reports whether s is an RFC 3986 scheme: ALPHA *( ALPHA / DIGIT / "+" / "-" / "." ).
-func isURLScheme(s string) bool {
-	for i := 0; i < len(s); i++ {
-		c := s[i]
-		switch {
-		case 'a' <= c && c <= 'z', 'A' <= c && c <= 'Z':
-		case i > 0 && ('0' <= c && c <= '9' || c == '+' || c == '-' || c == '.'):
-		default:
-			return false
-		}
-	}
-	return s != ""
 }

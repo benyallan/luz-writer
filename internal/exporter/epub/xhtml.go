@@ -496,10 +496,11 @@ func (r *renderer) text(n ast.Node, path string) (string, error) {
 			s = r.crossRef(m, s)
 		case ast.MarkExternalLink:
 			u, _ := m.Attrs["url"].(string)
+			u = ast.TrimLinkURL(u)
 			if !safeURL(u) {
 				continue // rendered unlinked; PF-LNK-007 reports the URL
 			}
-			a := `<a href="` + esc(strings.TrimSpace(u)) + `"`
+			a := `<a href="` + esc(u) + `"`
 			if t, _ := m.Attrs["title"].(string); t != "" {
 				a += ` title="` + esc(t) + `"`
 			}
@@ -537,7 +538,7 @@ func (r *renderer) crossRef(m ast.Mark, inner string) string {
 
 // safeURL accepts http, https and mailto URLs (PF-LNK-007).
 func safeURL(raw string) bool {
-	u, err := url.Parse(strings.TrimSpace(raw))
+	u, err := url.Parse(raw)
 	if err != nil {
 		return false
 	}

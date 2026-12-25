@@ -657,7 +657,7 @@ func (v *validator) marks(ms []Mark, path string) {
 				v.fail(ap+".url", "externalLink must have a url")
 			} else if s, ok := raw.(string); !ok {
 				v.fail(ap+".url", "must be a string, got %s", show(raw))
-			} else if msg := linkURLProblem(s); msg != "" {
+			} else if msg := LinkURLProblem(s); msg != "" {
 				v.fail(ap+".url", "%s, got %q", msg, s)
 			}
 			v.nullableString(m.Attrs, "title", ap)
@@ -673,15 +673,21 @@ func (v *validator) marks(ms []Mark, path string) {
 	}
 }
 
-// linkURLProblem returns why s is not an allowed externalLink url, or "". Per D-17 the scheme is
-// read after trimming surrounding whitespace and compared case-insensitively against http, https
-// and mailto. Control characters are refused anywhere, since browsers and PDF viewers drop some
-// of them ("java\tscript:").
-func linkURLProblem(s string) string {
+// TrimLinkURL returns an externalLink url without surrounding whitespace and U+FEFF: the form D-17
+// judges and every output writes.
+func TrimLinkURL(s string) string {
+	return strings.TrimFunc(s, func(r rune) bool { return unicode.IsSpace(r) || r == '\uFEFF' })
+}
+
+// LinkURLProblem returns why s is not an allowed externalLink url, or "". It is the one policy of
+// D-17, shared by Validate and the preflight rule PF-LNK-007 (LW-251): the scheme is read after
+// TrimLinkURL and compared case-insensitively against http, https and mailto. Control characters
+// are refused anywhere, since browsers and PDF viewers drop some of them ("java\tscript:").
+func LinkURLProblem(s string) string {
 	if !utf8.ValidString(s) {
 		return "must be valid UTF-8"
 	}
-	t := strings.TrimFunc(s, func(r rune) bool { return unicode.IsSpace(r) || r == '\uFEFF' })
+	t := TrimLinkURL(s)
 	for _, r := range t {
 		if isControl(r) {
 			return "must not contain control characters"

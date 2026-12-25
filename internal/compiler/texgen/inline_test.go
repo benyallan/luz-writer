@@ -196,6 +196,20 @@ func TestEmitInline_AllMarksExactNesting(t *testing.T) {
 	}
 }
 
+// TestEmitInline_LinkURLIsTrimmed: the spaces D-17 ignores never reach the link (LW-251).
+func TestEmitInline_LinkURLIsTrimmed(t *testing.T) {
+	var e Emitter
+	if err := e.EmitInline([]ast.Node{txt("x", link("\ufeff\u00a0 https://e.x/a b\u0085\n"))}); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := e.String(), `\href{https://e.x/a\%20b}{x}`; got != want {
+		t.Errorf("got %s want %s", got, want)
+	}
+	if err := (&Emitter{}).EmitInline([]ast.Node{txt("x", link(" \ufeff"))}); !errors.Is(err, ErrInvalidMark) {
+		t.Errorf("blank url: err = %v", err)
+	}
+}
+
 func TestEmitInline_ShuffledMarkOrderNeverChangesOutput(t *testing.T) {
 	rng := rand.New(rand.NewPCG(24, 2026))
 	for _, c := range inlineCases() {

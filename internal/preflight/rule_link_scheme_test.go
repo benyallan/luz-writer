@@ -1,10 +1,13 @@
 package preflight
 
 import (
+	"slices"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/benyallan/luz-writer/internal/compiler/ast"
+	"github.com/benyallan/luz-writer/internal/platform/ids"
 )
 
 const lnkNode = "01J0000000000000000000LNK1"
@@ -28,7 +31,7 @@ func TestLinkSchemeRule_AllowedSchemesAreClean(t *testing.T) {
 	for _, url := range []string{
 		"https://example.com/a?b=c#frag", "http://example.com", "mailto:a@example.com",
 		"HTTPS://EXAMPLE.COM", "Mailto:x@y.z", "  https://padded.example  ", "\thttp://tab.example\n",
-		"\u00a0https://nbsp.example", "\ufeffhttps://bom.example", "\x01https://control.example\x7f",
+		"\u00a0https://nbsp.example", "\ufeffhttps://bom.example",
 	} {
 		if d := lnkCheck(refPara("", refText("x", lnkMark(url)))); d != nil {
 			t.Errorf("%q: %+v", url, d)
@@ -45,13 +48,16 @@ func TestLinkSchemeRule_DisallowedURLsAreErrors(t *testing.T) {
 		{"javascript:alert(1)", `scheme "javascript"`},
 		{"data:text/html,x", `scheme "data"`},
 		{"ftp://example.com", `scheme "ftp"`},
-		{"chapter2.pdf", "no scheme"},
-		{"../other.pdf", "no scheme"},
-		{"/abs/path", "no scheme"},
-		{"", "no scheme"},
-		{"1http://x", "no scheme"},
-		{"java\tscript:alert(1)", "control character"},
-		{"https:", "nothing after the scheme"},
+		{"chapter2.pdf", "must start with an http, https or mailto scheme"},
+		{"../other.pdf", "must start with an http, https or mailto scheme"},
+		{"/abs/path", "must start with an http, https or mailto scheme"},
+		{"", "must start with an http, https or mailto scheme"},
+		{"1http://x", "must start with an http, https or mailto scheme"},
+		{"java\tscript:alert(1)", "control characters"},
+		{"\x01https://x", "control characters"},
+		{"https\u200b://x", "control characters"},
+		{"\xffhttps://x", "valid UTF-8"},
+		{"https:", "must have a target after the scheme"},
 	} {
 		d := lnkCheck(refPara("", refText("x", lnkMark(tc.url))))
 		if len(d) != 1 || d[0].Severity != SeverityError || d[0].RuleCode != "PF-LNK-007" || !strings.Contains(d[0].Message, tc.want) {
@@ -64,6 +70,50 @@ func TestLinkSchemeRule_DisallowedURLsAreErrors(t *testing.T) {
 		if d[0].Suggestion == "" {
 			t.Errorf("%q: no suggestion", tc.url)
 		}
+	}
+}
+
+// TestLinkSchemeRule_AgreesWithSave: a document that can be saved has no PF-LNK-007 error, and one
+// that cannot because of a URL has one (LW-251).
+func TestLinkSchemeRule_AgreesWithSave(t *testing.T) {
+	t.Parallel()
+	pads := []string{"", " ", "\t\n", "\u00a0", "\u0085", "\u3000", "\ufeff", "\x01", "\x7f", "\u200b", "\u202e", "\xff"}
+	urls := []string{"https://e.x/a", "HTTP://e.x", "mailto:a@e.x", "https:", "run:x", "file:///x", "javascript:x", "data:,", "a.pdf", "//e.x", "", ":x", "1http://x", "https://e.x/#a#b"}
+	allowed := 0
+	for _, u := range urls {
+		for _, before := range pads {
+			for _, after := range pads {
+				url := before + u + after
+				para := refPara("", refText("x", lnkMark(url)))
+				doc := ast.NewEmptyDocument(ids.New())
+				doc.Doc.Content = []ast.Node{para}
+				saved := ast.Validate(doc, ast.CoreRoles{}) == nil
+				clean := !slices.ContainsFunc(lnkCheck(para), func(d PreFlightDiagnostic) bool { return d.Severity == SeverityError })
+				if saved != clean {
+					t.Errorf("%q: saved %v, passes preflight %v", url, saved, clean)
+				}
+				if saved {
+					allowed++
+				}
+			}
+		}
+	}
+	if allowed == 0 {
+		t.Fatal("no URL was allowed")
+	}
+}
+
+func TestLinkSchemeRule_LongURLIsCut(t *testing.T) {
+	t.Parallel()
+	for _, url := range []string{"data:image/png;base64," + strings.Repeat("é", 1000), strings.Repeat("a", 1000) + ":x", strings.Repeat("a", 1000)} {
+		d := lnkCheck(refPara("", refText("x", lnkMark(url))))
+		if len(d) != 1 || len(d[0].Message) > 500 || !strings.Contains(d[0].Message, "…") || !utf8.ValidString(d[0].Message) {
+			t.Errorf("%.30q: %+v", url, d)
+		}
+	}
+	exact := "file:" + strings.Repeat("a", 75)
+	if d := lnkCheck(refPara("", refText("x", lnkMark(exact)))); len(d) != 1 || !strings.Contains(d[0].Message, `"`+exact+`"`) {
+		t.Errorf("80 characters were cut: %+v", d)
 	}
 }
 

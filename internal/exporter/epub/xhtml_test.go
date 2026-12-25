@@ -80,7 +80,7 @@ const fullDoc = `[
    {"type":"text","text":", "},
    {"type":"text","text":"lost","marks":[{"type":"crossRef","attrs":{"targetNodeId":"` + lostNode + `","targetAnchorId":"x","displayMode":"selection"}}]},
    {"type":"text","text":", "},
-   {"type":"text","text":"web","marks":[{"type":"externalLink","attrs":{"url":" https://example.com/a?b=1&c=2 ","title":"Ex \"ample\""}}]},
+   {"type":"text","text":"web","marks":[{"type":"externalLink","attrs":{"url":"\ufeff https://example.com/a?b=1&c=2 ","title":"Ex \"ample\""}}]},
    {"type":"text","text":", "},
    {"type":"text","text":"bad","marks":[{"type":"externalLink","attrs":{"url":"javascript:alert(1)","title":null}}]},
    {"type":"text","text":" end"},
