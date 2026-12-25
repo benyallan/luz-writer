@@ -9,7 +9,8 @@
 //   overlap; edits made while a save runs are saved right after it.
 // - document:updated from another window (own echoes are dropped by useLuzEvent) reloads a clean
 //   entry, or marks a dirty one as in conflict: autosave stops until the author keeps their
-//   version (saved over the remote one) or loads the remote one.
+//   version (saved over the remote one) or loads the remote one. "Keep mine" writes over the
+//   version known at the click, never over a later one: that one asks again (LW-272).
 // - Every save names the revision it was edited from (D-44, LW-195). When another window saved
 //   since then, Go writes nothing and answers ERR_REVISION_CONFLICT: the entry is in conflict,
 //   even if the document:updated event has not arrived yet. Events for a revision this window
@@ -45,9 +46,6 @@ export interface DocJSON {
   text?: string
 }
 
-/** baseRevision of a save that skips the revision check: the author kept their version. */
-export const OVERWRITE_REVISION = -1
-
 export type EntryStatus = 'loading' | 'ready' | 'error'
 
 export interface DocumentEntry {
@@ -59,6 +57,8 @@ export interface DocumentEntry {
   saving: boolean
   /** A remote change arrived while this entry had unsaved edits. */
   conflict: boolean
+  /** The conflict is a newer one: the node was saved elsewhere again after "Keep mine". */
+  conflictAgain: boolean
   error: BridgeError | null
   /** Bumped on every content change; `source` says who made it ('' = loaded from Go). */
   rev: number
@@ -70,7 +70,7 @@ interface Internal {
   timer: ReturnType<typeof setTimeout> | null
   /** Edit counter, to tell whether edits happened while a save was running. */
   edits: number
-  /** Revision the local content was edited from; OVERWRITE_REVISION after "Keep mine". */
+  /** Revision the local content was edited from, or the one that "Keep mine" replaces. */
   base: number
   /** Newest revision this window knows of: events up to it bring nothing new. */
   known: number
@@ -196,6 +196,7 @@ export const useDocumentsStore = defineStore('documents', () => {
       entry.status = 'ready'
       entry.dirty = false
       entry.conflict = false
+      entry.conflictAgain = false
       entry.error = null
       entry.rev += 1
       entry.source = ''
@@ -221,6 +222,7 @@ export const useDocumentsStore = defineStore('documents', () => {
         dirty: false,
         saving: false,
         conflict: false,
+        conflictAgain: false,
         error: null,
         rev: 0,
         source: '',
@@ -312,8 +314,6 @@ export const useDocumentsStore = defineStore('documents', () => {
         } catch (e) {
           failed = true
           const err = toBridgeError(e)
-          // The author chose to write over the version known now, not over a later one (LW-256).
-          if (i.base === OVERWRITE_REVISION) i.base = i.known
           if (err.code === 'ERR_REVISION_CONFLICT') {
             // Not an error to show: the conflict notice asks the author. With no pane left to
             // show it, say it in the workspace.
@@ -336,7 +336,10 @@ export const useDocumentsStore = defineStore('documents', () => {
     }
   }
 
-  /** Conflict: overwrite the remote version with the local one. */
+  /**
+   * Conflict: overwrite the remote version with the local one. Only the version known at the
+   * click: Go refuses the save when the node was saved elsewhere since, and the conflict is back.
+   */
   async function keepMine(nodeId: string): Promise<void> {
     const entry = entries.get(nodeId)
     if (!entry?.conflict) return
@@ -344,14 +347,16 @@ export const useDocumentsStore = defineStore('documents', () => {
     // A save still running started before this choice: its result must not clear the entry or
     // replace the base set below (LW-256).
     const choice = ++i.choice
+    const { known } = i
     while (i.inflight) await i.inflight
     if (entries.get(nodeId) !== entry || !entry.conflict || i.choice !== choice) return
     // A running "Load theirs" is called off.
     i.loadSeq += 1
     i.reloading = false
     entry.conflict = false
-    i.base = OVERWRITE_REVISION
+    i.base = known
     await flush(nodeId)
+    entry.conflictAgain = entry.conflict
   }
 
   /** Conflict: drop local edits and load the remote version. */

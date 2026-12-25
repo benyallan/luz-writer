@@ -107,7 +107,7 @@ onBeforeUnmount(() => {
       role="alert"
       data-testid="luz-node-editor-conflict"
     >
-      <span>This text was changed in another window.</span>
+      <span>This text was changed {{ entry.conflictAgain ? 'again ' : '' }}in another window.</span>
       <button
         type="button"
         data-testid="luz-conflict-keep-mine"

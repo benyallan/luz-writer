@@ -263,14 +263,14 @@ describe('useDocumentsStore: revision conflicts (LW-195)', () => {
     // The event of the write that caused the conflict arrives late: nothing new to ask.
     t.emit('document:updated', { nodeId: 'n1', originWindowId: 'w2', revision: 5 }, 'w2')
     await keeping
-    expect(t.saves().map((a) => a[1])).toEqual([1, -1])
+    expect(t.saves().map((a) => a[1])).toEqual([1, 5])
     expect(e.conflict).toBe(false)
     expect(e.dirty).toBe(false)
 
-    // Later saves are checked again, from the revision the overwrite returned.
+    // Later saves start from the revision the overwrite returned.
     s.update('n1', para('mine 2'), 'p')
     await s.flush('n1')
-    expect(t.saves()[2]![1]).toBe(100)
+    expect(t.saves()[2]![1]).toBe(6)
   })
 
   it('Load theirs takes the other version and its revision', async () => {
@@ -596,8 +596,8 @@ describe('useDocumentsStore: more than one window (LW-256)', () => {
     t.handlers[SAVE] = () => 8
     s.update('n1', para('mine 2'), 'p')
     await s.flush('n1')
-    // Checked against the version the author chose to replace, no longer an overwrite.
-    expect(t.saves().map((a) => a[1])).toEqual([-1, 7])
+    // Still checked against the version the author chose to replace.
+    expect(t.saves().map((a) => a[1])).toEqual([7, 7])
     expect(e.dirty).toBe(false)
   })
 
@@ -617,11 +617,11 @@ describe('useDocumentsStore: more than one window (LW-256)', () => {
     expect(e.dirty).toBe(true)
     saves[1]!(4)
     await Promise.all([saving, keeping])
-    expect(t.saves().map((a) => a[1])).toEqual([1, -1])
+    expect(t.saves().map((a) => a[1])).toEqual([1, 3])
     expect(e.dirty).toBe(false)
     expect(e.conflict).toBe(false)
 
-    // The second click left no overwrite behind: later saves are checked again.
+    // The second click changed nothing: later saves start from this one.
     t.handlers[SAVE] = () => 5
     s.update('n1', para('mine 2'), 'p')
     await s.flush('n1')
@@ -688,6 +688,68 @@ describe('useDocumentsStore: more than one window (LW-256)', () => {
     expect(e.dirty).toBe(false)
   })
 
+  it.each([
+    ['was not announced yet', false],
+    ['is announced while a save ends', true],
+  ])('Keep mine asks again when a write after the click %s (LW-272)', async (_name, announced) => {
+    const s = useDocumentsStore()
+    const e = await ready(s)
+    let disk = 3
+    const ends: (() => void)[] = []
+    t.handlers[SAVE] = ([, base]) =>
+      new Promise((resolve, reject) =>
+        ends.push(() => {
+          if (base !== disk) return reject({ code: 'ERR_REVISION_CONFLICT', message: '', details: { currentRevision: disk } })
+          resolve(++disk)
+        }),
+      )
+    s.update('n1', para('mine'), 'p')
+    const saving = announced ? s.flush('n1') : Promise.resolve()
+    await settle()
+    fromOther(3)
+    expect(e.conflictAgain).toBe(false)
+    const keeping = s.keepMine('n1')
+    disk = 4
+    if (announced) fromOther(4)
+    for (let k = 0; k < 3; k++) {
+      ends.shift()?.()
+      await settle()
+    }
+    await Promise.all([saving, keeping])
+    expect(disk).toBe(4)
+    expect(e.conflict).toBe(true)
+    expect(e.conflictAgain).toBe(true)
+    expect(e.dirty).toBe(true)
+    expect(docOf(e.document!)).toEqual(para('mine'))
+    expect(useWorkspaceStore().lastError).toBeNull()
+
+    // Now the author knows of revision 4 and may replace it.
+    const again = s.keepMine('n1')
+    await settle()
+    ends.shift()!()
+    await again
+    expect(t.saves().at(-1)![1]).toBe(4)
+    expect(disk).toBe(5)
+    expect(e.conflict).toBe(false)
+    expect(e.conflictAgain).toBe(false)
+    expect(e.dirty).toBe(false)
+  })
+
+  it('Load theirs after a second conflict clears it', async () => {
+    const s = useDocumentsStore()
+    const e = await ready(s)
+    s.update('n1', para('mine'), 'p')
+    fromOther(3)
+    t.handlers[SAVE] = () => {
+      throw { code: 'ERR_REVISION_CONFLICT', message: '', details: { currentRevision: 4 } }
+    }
+    await s.keepMine('n1')
+    expect(e.conflictAgain).toBe(true)
+    await s.loadTheirs('n1')
+    expect(e.conflict).toBe(false)
+    expect(e.conflictAgain).toBe(false)
+  })
+
   it('Keep mine calls off a Load theirs that is still running', async () => {
     const s = useDocumentsStore()
     const e = await ready(s)
@@ -700,7 +762,7 @@ describe('useDocumentsStore: more than one window (LW-256)', () => {
     loads[0]!(nodeDoc('n1', 'theirs', 3))
     await loading
     expect(docOf(e.document!)).toEqual(para('mine'))
-    expect(t.saves().map((a) => a[1])).toEqual([-1])
+    expect(t.saves().map((a) => a[1])).toEqual([3])
     expect(e.dirty).toBe(false)
   })
 
