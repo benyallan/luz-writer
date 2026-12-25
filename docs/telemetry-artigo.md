@@ -28,6 +28,20 @@ with SCAD. Newest batch first. Update it at the end of every batch, in a few lin
 
 ## Batches
 
+### Batch 12: 2026-12-25 (21:24 to 21:43), ending the app from outside
+- **PRs:** #229 (1 code, with a contract change; +131 / -3)
+- **Cards closed:** LW-280
+- **Decisions:** the user chose that the app does not ask on SIGTERM: it saves what it can and ends. 06-ipc amended
+- **Challenges and reviews:** 0 of 1 approved first time; approved on the second pass.
+  - The author ran the real app with the reviewer's driver from batch 11: 7 cases, all ended. The reviewer sent the
+    signal at other moments after launch and found a gap: between 60 and 200 ms it was lost in 6 of 6 runs, and
+    the app later quit without asking and lost text. After the fix, 26 of 26 runs ended, in at most 1.5 s.
+  - The reviewer corrected a claim of their own: main could also stay open after an early signal.
+  - A false alarm: a frozen case looked stuck, but the app had ended and only the test compositor was left.
+  - Parked as LW-281: SIGTERM while a folder dialog is open, which main had before.
+- **Effort:** about 19 min of wall-clock time; 2 human prompts; 29 API calls; output 34 k / cache write 0.38 M / cache read 8.0 M
+- **Not verified:** Windows and macOS, a real logout, a minimised window on Wayland, a signal during a TeX export
+
 ### Batch 11: 2026-12-25 (20:58 to 21:14), quitting with unsaved text
 - **PRs:** #227 (1 code, with a contract change; +575 / -142)
 - **Cards closed:** LW-278
