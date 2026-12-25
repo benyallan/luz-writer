@@ -244,7 +244,7 @@ func TestEmitDocument_Spec02Example(t *testing.T) {
 		`\includegraphics[width=0.8\linewidth]{assets/fig.png}`,
 		"\\caption{Figura}\n\\label{fig-1}",
 		"\\begin{itemize}\n\\item item\n\\end{itemize}",
-		"\\begin{tabularx}{\\linewidth}{XX}\n\\toprule\n{H} & {C} \\\\\n\\bottomrule\n\\end{tabularx}",
+		"\\noindent\\begin{tabularx}{\\linewidth}{XX}\n\\toprule\n{H} & {C} \\tabularnewline\n\\bottomrule\n\\end{tabularx}",
 	} {
 		if !strings.Contains(body, want) {
 			t.Errorf("body lacks %q\nbody:\n%s", want, body)
@@ -330,13 +330,13 @@ func TestEmitDocument_ExtraLiteral(t *testing.T) {
 		{"enumerate start", []ast.Node{ordered(5, li("e"))}, "\\begin{enumerate}\n\\setcounter{\\csname @enumctr\\endcsname}{4}\n\\item e\n\\end{enumerate}\n", nil},
 		{"item bracket", []ast.Node{bullets(li("[x]"))}, "\\begin{itemize}\n\\item{}[x]\n\\end{itemize}\n", nil},
 		{"table", []ast.Node{table(row(thText("H1"), thText("H2")), row(tdText("a & b"), td()))},
-			"\\begin{tabularx}{\\linewidth}{XX}\n\\toprule\n{H1} & {H2} \\\\\n\\midrule\n{a \\& b} & {} \\\\\n\\bottomrule\n\\end{tabularx}\n",
+			"\\noindent\\begin{tabularx}{\\linewidth}{XX}\n\\toprule\n{H1} & {H2} \\tabularnewline\n\\midrule\n{a \\& b} & {} \\tabularnewline\n\\bottomrule\n\\end{tabularx}\n",
 			[]string{FeatureBooktabs, FeatureTabularx}},
 		{"cell break", []ast.Node{table(row(td(para(nil, txt("a"), hardBreak(), txt("b")))))},
-			"\\begin{tabularx}{\\linewidth}{X}\n\\toprule\n{a\\newline{}b} \\\\\n\\bottomrule\n\\end{tabularx}\n",
+			"\\noindent\\begin{tabularx}{\\linewidth}{X}\n\\toprule\n{a\\newline{}b} \\tabularnewline\n\\bottomrule\n\\end{tabularx}\n",
 			[]string{FeatureBooktabs, FeatureTabularx}},
 		{"cell literal backslashes", []ast.Node{table(row(tdText(`\\ & \`)))},
-			"\\begin{tabularx}{\\linewidth}{X}\n\\toprule\n{\\textbackslash{}\\textbackslash{} \\& \\textbackslash{}} \\\\\n\\bottomrule\n\\end{tabularx}\n",
+			"\\noindent\\begin{tabularx}{\\linewidth}{X}\n\\toprule\n{\\textbackslash{}\\textbackslash{} \\& \\textbackslash{}} \\tabularnewline\n\\bottomrule\n\\end{tabularx}\n",
 			[]string{FeatureBooktabs, FeatureTabularx}},
 	}
 	for _, c := range cases {

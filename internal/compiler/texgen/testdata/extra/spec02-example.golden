@@ -16,9 +16,9 @@
 \item item
 \end{itemize}
 
-\begin{tabularx}{\linewidth}{XX}
+\noindent\begin{tabularx}{\linewidth}{XX}
 \toprule
-{H} & {C} \\
+{H} & {C} \tabularnewline
 \bottomrule
 \end{tabularx}
 
