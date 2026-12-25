@@ -163,6 +163,35 @@ func TestApp_ExportPreflightIsWired(t *testing.T) {
 	}
 }
 
+// LW-226: New wires project switches to the batch exports, for each way to switch. The manifest is
+// published before the switch is over, and Go subscribers run inside it.
+func TestApp_NoBatchExportDuringAProjectSwitch(t *testing.T) {
+	a := newApp(t, nil)
+	a.OnStartup(context.Background())
+	var during []error
+	unsubscribe := a.Hub().Subscribe(events.TopicProjectManifestUpdated, func(events.Envelope) {
+		_, err := a.Export.RunBatchExport([]string{ids.New()})
+		during = append(during, err)
+	})
+	dir := filepath.Join(t.TempDir(), "book")
+	if _, err := a.Project.CreateProject(dir, "Book", ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.Project.OpenProject(dir); err != nil {
+		t.Fatal(err)
+	}
+	unsubscribe()
+	if len(during) != 2 {
+		t.Fatalf("%d switches seen, want 2", len(during))
+	}
+	for _, err := range during {
+		wantBridgeCode(t, err, bridge.ErrValidationFailed)
+	}
+	if _, err := a.Export.RunBatchExport([]string{ids.New()}); err != nil {
+		t.Fatalf("RunBatchExport after the switch: %v", err)
+	}
+}
+
 func TestApp_OnShutdownStopsEverything(t *testing.T) {
 	rec := &emitRec{}
 	a := newApp(t, rec.emit)

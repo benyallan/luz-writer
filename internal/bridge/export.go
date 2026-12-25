@@ -84,6 +84,8 @@ type ExportBridge struct {
 	mu        sync.Mutex
 	active    *activeBatch
 	pendingID string
+	// holds counts the project switches in progress (HoldBatchExports).
+	holds int
 }
 
 // activeBatch is the batch running in the background.
@@ -342,12 +344,16 @@ func (b *ExportBridge) preflight(ctx context.Context, p domain.ExportProfile) ([
 // one per started batch, after all the others, when a new batch may start (D-45).
 //
 // Errors, and no batch started: no project open (ERR_PROJECT_NOT_OPEN); a batch already
-// running (ERR_VALIDATION_FAILED, details.activeBatchId); no profile given and none enabled
+// running (ERR_VALIDATION_FAILED, details.activeBatchId); a project being opened, created or
+// closed (ERR_VALIDATION_FAILED, HoldBatchExports); no profile given and none enabled
 // in batch (ERR_VALIDATION_FAILED). An unknown profile id does not fail the call: that
 // profile gets export:failed, the others run.
 func (b *ExportBridge) RunBatchExport(profileIDs []string) (string, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	if b.holds > 0 {
+		return "", &BridgeError{Code: ErrValidationFailed, Message: "a project is being opened or closed; try again when it is done"}
+	}
 	if b.active != nil {
 		return "", &BridgeError{Code: ErrValidationFailed, Message: "an export batch is already running",
 			Details: map[string]any{"activeBatchId": b.active.id}}
@@ -439,6 +445,24 @@ func anyEnabled(ps []domain.ExportProfile) bool {
 		}
 	}
 	return false
+}
+
+// HoldBatchExports makes b refuse new batches, then cancels the running one as
+// CancelActiveBatchExport does, so that no batch starts between that and the end of a project
+// switch (LW-226). Batches may start again once release was called for every hold; calling one
+// release more than once is harmless. It is a function, not a method, so Wails does not bind it.
+func HoldBatchExports(b *ExportBridge) (release func()) {
+	b.mu.Lock()
+	b.holds++
+	b.mu.Unlock()
+	if err := b.CancelActiveBatchExport(); err != nil {
+		slog.Warn("bridge: cancel batch export on project switch", "error", err)
+	}
+	return sync.OnceFunc(func() {
+		b.mu.Lock()
+		b.holds--
+		b.mu.Unlock()
+	})
 }
 
 // CancelActiveBatchExport cancels the running batch: running profiles are stopped through
