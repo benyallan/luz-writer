@@ -65,7 +65,8 @@ func NewProposalService(store *DocStore, hub *events.Hub) *ProposalService {
 }
 
 // Add validates p and stores it in nodeID's annotations with status pending, then publishes
-// plugin:proposal-added with origin "" (the proposal comes from a plugin, not a window).
+// document:updated, since the node file changed (LW-256), and plugin:proposal-added, both with
+// origin "" (the proposal comes from a plugin, not a window).
 //
 // p must have Kind "suggestion", AuthorType "plugin", a non-empty ID and AuthorID, Layer
 // "plugin:<AuthorID>", a non-empty OriginalText and Status "" or "pending". The anchor must
@@ -79,7 +80,7 @@ func (s *ProposalService) Add(nodeID string, p AnnotationProposal) error {
 	p.Status = ast.StatusPending
 	p.Resolved = false
 
-	_, err := s.store.Update(nodeID, func(doc *ast.NodeDocument) error {
+	_, rev, err := s.store.UpdateWithRevision(nodeID, func(doc *ast.NodeDocument) error {
 		for _, a := range doc.Annotations {
 			if a.ID == p.ID {
 				return fmt.Errorf("%w: %q in node %s", ErrProposalExists, p.ID, nodeID)
@@ -98,6 +99,7 @@ func (s *ProposalService) Add(nodeID string, p AnnotationProposal) error {
 	if err != nil {
 		return err
 	}
+	s.hub.Publish(events.TopicDocumentUpdated, "", DocumentUpdatedPayload{NodeID: nodeID, Revision: rev})
 	s.hub.Publish(events.TopicPluginProposalAdded, "", ProposalAddedPayload{NodeID: nodeID, Proposal: p})
 	return nil
 }
