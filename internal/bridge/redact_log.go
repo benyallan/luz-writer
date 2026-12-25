@@ -8,10 +8,12 @@ import (
 )
 
 // TeX breaks its log lines at this many characters (max_print_line), also in the middle of a
-// path. LuaTeX writes one more on some lines.
+// path. LuaTeX writes one more on some lines, and up to three bytes fewer rather than split a
+// character.
 const (
 	texLogWidth    = 79
 	texLogWidthMax = 80
+	texLogWidthMin = texLogWidth - (utf8.UTFMax - 1)
 )
 
 var (
@@ -28,8 +30,8 @@ var (
 	logFileEnd = regexp.MustCompile(`(?i)\.(?:tex|ltx|sty|cls|clo|cfg|def|ldf|fd|lua|luc|aux|log|toc|out|lof|lot|bbl|bib|bst|idx|ind|map|enc|tfm|vf|pfb|pfa|otf|ttf|ttc|afm|pdf|png|jpe?g|eps|svg|dat|txt|ini|fmt|cnf|mkii|code|gz)(?:[^\w.\-]|\.?$|[.\-][^\w])`)
 
 	// logPathGoesOn matches text that still holds part of the same path: plain words and then a
-	// separator inside a word.
-	logPathGoesOn = regexp.MustCompile(`^[^()\[\]{}<>\\/]*[^\s()\[\]{}<>\\/][\\/]`)
+	// separator inside a word, or right after a closed bracket: "a (b)/".
+	logPathGoesOn = regexp.MustCompile(`^[^()\[\]{}<>\\/]*(?:[^\s()\[\]{}<>\\/]|[(\[][^()\[\]{}<>\\/]*[)\]])[\\/]`)
 )
 
 // redactLog replaces the project root, the home directory and every other absolute path in the
@@ -53,7 +55,7 @@ func joinBrokenLines(lines []string) []string {
 	var b strings.Builder
 	for i, l := range lines {
 		b.WriteString(l)
-		if n := len(lines); i+1 < n && brokenLine(l) {
+		if n := len(lines); i+1 < n && brokenLine(l, lines[i+1]) {
 			continue
 		}
 		out = append(out, b.String())
@@ -62,10 +64,12 @@ func joinBrokenLines(lines []string) []string {
 	return out
 }
 
-// brokenLine reports whether TeX may have broken l. pdfTeX counts bytes, the others characters.
-func brokenLine(l string) bool {
+// brokenLine reports whether TeX may have broken l before next. pdfTeX and LuaTeX count bytes and
+// XeTeX characters; LuaTeX breaks early before a character that would not fit whole.
+func brokenLine(l, next string) bool {
 	full := func(n int) bool { return n >= texLogWidth && n <= texLogWidthMax }
-	return full(len(l)) || full(utf8.RuneCountInString(l))
+	return full(len(l)) || full(utf8.RuneCountInString(l)) ||
+		len(l) >= texLogWidthMin && len(l) < texLogWidth && next != "" && next[0] >= utf8.RuneSelf
 }
 
 // redactLogLine replaces every absolute path in a log line with "<path>". TeX prints file names
@@ -87,54 +91,88 @@ func redactLogLine(line string) string {
 		start, from := pos+m[4], pos+m[5]
 		b.WriteString(line[pos:start])
 		b.WriteString(pathPlaceholder)
-		end, limit := -1, len(line)
+		end, closer := -1, -1
 		if start > 0 {
 			switch opener := line[start-1]; opener {
 			case '"', '\'', '`':
-				closer := opener
+				quote := opener
 				if opener == '`' {
-					closer = '\'' // `file'
+					quote = '\'' // `file'
 				}
-				if !unclosed[closer] {
-					end = quoteEnd(line, from, closer)
-					unclosed[closer] = end < 0
+				if !unclosed[quote] {
+					end = quoteEnd(line, from, quote)
+					unclosed[quote] = end < 0
 				}
 			case '(', '[':
 				if brackets == nil {
 					brackets = bracketPairs(line)
 				}
 				if e, ok := brackets[start-1]; ok && e >= from {
-					limit = e
+					closer = e
 				}
 			}
 		}
 		if end < from {
-			end = barePathEndInLog(line, from, limit)
+			end = barePathEndInLog(line, from, closer)
 		}
 		pos = end
 	}
 }
 
-// barePathEndInLog returns where the unquoted path whose first characters end at from ends, at
-// most limit.
-func barePathEndInLog(line string, from, limit int) int {
-	if loc := logPathStop.FindStringIndex(line[from:limit]); loc != nil {
-		limit = from + loc[0]
-	}
-	for at := from; ; {
-		loc := logFileEnd.FindStringIndex(line[at:limit])
-		if loc == nil {
+// barePathEndInLog returns where the unquoted path whose first characters end at from ends.
+// closer is the index of the bracket that closes the one before the path, or -1. A folder name may
+// hold ": ", "; " or that bracket, so the path runs over them when more of it follows.
+func barePathEndInLog(line string, from, closer int) int {
+	hard := -1 // the first stop that no path runs over, once it is needed
+	for {
+		stop := logPathStopFrom(line, from)
+		limit := stop
+		if closer >= from {
+			limit = min(limit, closer)
+		}
+		for {
+			loc := logFileEnd.FindStringIndex(line[from:limit])
+			if loc == nil {
+				break
+			}
+			// The match may hold what follows the extension: step back over it.
+			end := from + loc[0] + 1
+			for end < limit && isWordByte(line[end]) {
+				end++
+			}
+			more := logPathGoesOn.FindStringIndex(line[end:limit])
+			if more == nil {
+				return end
+			}
+			from = end + more[1]
+		}
+		if limit+1 >= len(line) || limit != closer && !softStop(line, limit) {
 			return limit
 		}
-		// The match may hold what follows the extension: step back over it.
-		end := at + loc[0] + 1
-		for end < limit && isWordByte(line[end]) {
-			end++
+		next := limit + 1
+		if hard < 0 {
+			hard = logPathStopFrom(line, next)
 		}
-		more := logPathGoesOn.FindStringIndex(line[end:limit])
+		for hard+1 < len(line) && softStop(line, hard) {
+			hard = logPathStopFrom(line, hard+1)
+		}
+		more := logPathGoesOn.FindStringIndex(line[next:hard])
 		if more == nil {
-			return end
+			return limit
 		}
-		at = end + more[1]
+		from, closer = next+more[1], -1
 	}
+}
+
+// logPathStopFrom returns the index of the first logPathStop at or after from, or len(line).
+func logPathStopFrom(line string, from int) int {
+	if loc := logPathStop.FindStringIndex(line[from:]); loc != nil {
+		return from + loc[0]
+	}
+	return len(line)
+}
+
+// softStop reports whether the logPathStop at i is ": " or "; ".
+func softStop(line string, i int) bool {
+	return (line[i] == ':' || line[i] == ';') && (line[i+1] == ' ' || line[i+1] == '\t')
 }

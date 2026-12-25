@@ -29,6 +29,12 @@ func TestRedactLogLine(t *testing.T) {
 		{"end of a sentence", `Output written on /mnt/My Drive/a.pdf (3 pages).`, `Output written on <path> (3 pages).`},
 		{"full stop", `I read /mnt/My Drive/a.tex. Then more.`, `I read <path>. Then more.`},
 		{"double extension", `(/mnt/My Drive/a.tex.bak x/b.tex) y`, `(<path>) y`},
+		{"colon in a folder", `(/mnt/Project: secret/book.tex (./b.tex`, `(<path> (./b.tex`},
+		{"semicolon in a folder", `(/mnt/Notes; old; secret/book.tex) x`, `(<path>) x`},
+		{"text after a colon", `cannot open /mnt/My Drive/x: No such file`, `cannot open <path>: No such file`},
+		{"extension and brackets in a folder", `(/mnt/old.tex (secret)/file.tex) x`, `(<path>) x`},
+		{"files side by side", `(/mnt/a.tex (./c.tex)(./d.tex)) x`, `(<path> (./c.tex)(./d.tex)) x`},
+		{"closing bracket in a folder", `(/mnt/x) secret/book.tex) y`, `(<path>) y`},
 		{"tex quotes", "File `/mnt/Bob's Drive/a b' not found.", "File `<path>' not found."},
 		{"double quotes", `("/mnt/My Drive/x (final)/a b" (./c.tex`, `("<path>" (./c.tex`},
 		{"unclosed quote", `("/mnt/My Drive/a.tex`, `("<path>`},
@@ -60,6 +66,13 @@ func TestRedactLog_BrokenLines(t *testing.T) {
 	if got := redactLog(in); got != "(<path>)" {
 		t.Errorf("accents: %q", got)
 	}
+	// LuaTeX counts bytes and breaks before a character that does not fit.
+	for char, width := range map[string]int{"ç": 78, "中": 77, "😀": 76} {
+		in := pad("(\"/mnt/", width) + "\n" + char + "a/secret/book.tex\")"
+		if got := redactLog(in); got != `("<path>")` {
+			t.Errorf("%s after %d bytes: %q", char, width, got)
+		}
+	}
 	short := pad("(/mnt/a.tex) ", 78) + "\nnext"
 	if got := redactLog(short); strings.Count(got, "\n") != 1 {
 		t.Errorf("a shorter line was joined: %q", got)
@@ -78,7 +91,7 @@ func TestRedactLog_HomeStaysReadable(t *testing.T) {
 
 func TestRedactLogLine_LinearTime(t *testing.T) {
 	t.Parallel()
-	for _, unit := range []string{"(/a ", "/a b ", "`/a ", "/a.tex b/", `"/a`, "[/x)", "/a.tex.b ", "(/a.tex ", "x.tex "} {
+	for _, unit := range []string{"(/a ", "/a b ", "`/a ", "/a.tex b/", `"/a`, "[/x)", "/a.tex.b ", "(/a.tex ", "x.tex ", "x: y/", "x (b)/", "a; b"} {
 		line := "/q" + strings.Repeat(unit, 20_000) + "y/"
 		start := time.Now()
 		redactLogLine(line)
