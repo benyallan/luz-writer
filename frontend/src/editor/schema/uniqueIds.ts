@@ -80,13 +80,19 @@ function originalOf(list: Place[], before: Place[] | undefined, mapping: Mapping
   return list[0]!
 }
 
+/** `marks` with no anchorId on its semanticSpan, which goes too when nothing else is left in it. */
+export function withoutSpanAnchor(marks: readonly Mark[]): readonly Mark[] {
+  const mark = marks.find((m) => m.type.name === SPAN)
+  if (!mark?.attrs.anchorId) return marks
+  const clean = mark.type.create({ ...mark.attrs, anchorId: null })
+  const rest = mark.removeFromSet(marks)
+  return clean.eq(mark.type.create()) ? rest : clean.addToSet(rest)
+}
+
 function dropSpanAnchor(tr: Transaction, pos: number): void {
   const node = tr.doc.nodeAt(pos)!
-  const mark = spanOf(node)!
-  const clean = mark.type.create({ ...mark.attrs, anchorId: null })
-  const rest = mark.removeFromSet(node.marks)
   // Not removeMark and addMark: they would also change the text inside a footnote.
-  tr.replaceWith(pos, pos + node.nodeSize, node.mark(clean.eq(mark.type.create()) ? rest : clean.addToSet(rest)))
+  tr.replaceWith(pos, pos + node.nodeSize, node.mark(withoutSpanAnchor(node.marks)))
 }
 
 /** The transaction that makes the ids of `state` unique again, or null when they are. */

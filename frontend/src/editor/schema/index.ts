@@ -14,6 +14,7 @@ import { SceneBreak } from './nodes/sceneBreak'
 import { SemanticContainer } from './nodes/semanticContainer'
 import { Table, TableCell, TableHeader, TableRow } from './nodes/table'
 import { SplitAttrsExtension } from './splitAttrs'
+import { PastedIdsExtension } from './pastedIds'
 import { UniqueIdsExtension } from './uniqueIds'
 import { UnknownAttrsExtension, knownAttrsOf, packUnknownAttrs, unpackUnknownAttrs, type KnownAttrs } from './unknownAttrs'
 
@@ -62,6 +63,8 @@ export interface SchemaOptions {
   onNavigate?: (target: CrossRefNavigation) => void
   /** Ctrl/Cmd+Click on an externalLink: open this http(s) URL (Wails BrowserOpenURL). */
   onOpenExternal?: (url: string) => void
+  /** The node being edited: ids pasted from another node are dropped (LW-258). */
+  documentId?: string
 }
 
 /**
@@ -86,6 +89,7 @@ export function createSchemaExtensions(options: SchemaOptions = {}): Extensions 
     }),
     SplitAttrsExtension,
     UniqueIdsExtension,
+    PastedIdsExtension.configure({ documentId: options.documentId ?? null }),
     SemanticContainer,
     SceneBreak,
     BookImage,
