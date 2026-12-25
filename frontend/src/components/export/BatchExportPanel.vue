@@ -12,6 +12,8 @@ import { useLayoutStore } from '../../stores/layout'
 const props = defineProps<{
   /** Unsaved profile changes: Go exports the saved profiles, so the run waits for a save. */
   dirty?: boolean
+  /** The same for unsaved composition changes. */
+  compositionsDirty?: boolean
 }>()
 
 const store = useBatchExportStore()
@@ -51,7 +53,7 @@ function runLine(r: ProfileRun): string {
 }
 
 function exportAll(): void {
-  if (!props.dirty) void store.run()
+  if (!props.dirty && !props.compositionsDirty) void store.run()
 }
 
 onMounted(() => {
@@ -70,7 +72,7 @@ onMounted(() => {
         type="button"
         class="luz-batch__primary"
         data-testid="luz-batch-run"
-        :disabled="!store.canRun || props.dirty"
+        :disabled="!store.canRun || props.dirty || props.compositionsDirty"
         @click="exportAll"
       >
         Export all enabled
@@ -108,6 +110,13 @@ onMounted(() => {
       data-testid="luz-batch-dirty"
     >
       Save your profile changes first: the export uses the saved profiles.
+    </p>
+    <p
+      v-if="props.compositionsDirty"
+      class="luz-batch__warn"
+      data-testid="luz-batch-compositions-dirty"
+    >
+      Save your composition changes first: the export uses the saved compositions.
     </p>
     <p
       v-if="store.enabledProfiles.length === 0"

@@ -96,6 +96,24 @@ describe('ExportProfilesManager', () => {
     expect(t.saves()[0]![0]).toMatchObject({ name: 'Impressão A5', slug: 'impressao-a5', pageGeometry: { trimWidthMm: 140 } })
   })
 
+  it('does not export while composition changes are not saved (LW-285)', async () => {
+    const w = await mountManager()
+    const run = () => w.get<HTMLButtonElement>('[data-testid="luz-batch-run"]').element.disabled
+    const warned = () => w.find('[data-testid="luz-batch-compositions-dirty"]').exists()
+    await w.get('[data-testid="luz-export-section-export"]').trigger('click')
+    await flushPromises()
+    expect(warned()).toBe(false)
+    expect(run()).toBe(false)
+    await w.get('[data-testid="luz-export-section-compositions"]').trigger('click')
+    await w.get('[data-testid="luz-composition-name"]').setValue('Mine')
+    await w.get('[data-testid="luz-export-section-export"]').trigger('click')
+    await flushPromises()
+    expect(warned()).toBe(true)
+    expect(run()).toBe(true)
+    await w.get('[data-testid="luz-export-section-compositions"]').trigger('click')
+    expect(w.get<HTMLInputElement>('[data-testid="luz-composition-name"]').element.value).toBe('Mine')
+  })
+
   it('creates, duplicates and deletes', async () => {
     const w = await mountManager()
     await w.get('[data-testid="luz-export-add"]').trigger('click')

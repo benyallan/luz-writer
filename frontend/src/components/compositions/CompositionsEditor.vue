@@ -1,11 +1,11 @@
 <script setup lang="ts">
 // Compositions editor (LW-098): create, edit and delete the project's build compositions and
-// preview the resolved node order. Edits stay in a local draft until Save, which sends the
-// whole list with ProjectBridge.SaveCompositions; Go validates and the manifest-updated event
-// refreshes the workspace store. The preview is informative; Go decides the real build order.
+// preview the resolved node order. Edits stay in the draft of the compositions store until
+// Save, so they survive leaving this section or closing the tab (LW-285). The preview is informative; Go decides the real build order.
 import { computed, ref, useId, watch } from 'vue'
-import { ProjectBridge, toBridgeError, type workspace as models } from '../../bridge'
+import { storeToRefs } from 'pinia'
 import type { BuildComposition, NodeItem } from '../../types/manifest'
+import { cloneCompositions, useCompositionsStore } from '../../stores/compositions'
 import { useWorkspaceStore } from '../../stores/workspace'
 import { MODES, STRATEGIES, resolveOrder } from './resolveOrder'
 import { newUlid } from '../../utils/ulid'
@@ -23,34 +23,18 @@ const STRATEGY_LABELS: Record<string, string> = {
   explicit: 'Chosen nodes, in this order',
 }
 
-function clone(list: BuildComposition[]): BuildComposition[] {
-  return list.map((c) => ({
-    ...c,
-    selection: { ...c.selection, nodeIds: [...(c.selection.nodeIds ?? [])] },
-  }))
-}
-
-const draft = ref<BuildComposition[]>([])
-const dirty = ref(false)
-const saving = ref(false)
-// edits counts the changes made to the draft, so a save keeps `dirty` when the draft changed
-// while SaveCompositions ran (those edits were not sent; LW-215).
-let edits = 0
+const store = useCompositionsStore()
+const { draft, dirty, saving } = storeToRefs(store)
+const { touch } = store
 const selectedId = ref<string | null>(null)
 const pendingDelete = ref<string | null>(null)
 
-function resetDraft(): void {
-  draft.value = clone(workspace.manifest?.compositions ?? [])
-  dirty.value = false
-  pendingDelete.value = null
-  if (!draft.value.some((c) => c.id === selectedId.value)) selectedId.value = draft.value[0]?.id ?? null
-}
-
-// Follow the manifest while there is nothing unsaved here.
+// The list was replaced (a revert, a new manifest, another project), not edited.
 watch(
-  () => workspace.manifest?.compositions,
+  draft,
   () => {
-    if (!dirty.value) resetDraft()
+    pendingDelete.value = null
+    if (!draft.value.some((c) => c.id === selectedId.value)) selectedId.value = draft.value[0]?.id ?? null
   },
   { immediate: true },
 )
@@ -152,11 +136,6 @@ const usedBy = computed<Map<string, string[]>>(() => {
   return out
 })
 
-function touch(): void {
-  edits++
-  dirty.value = true
-}
-
 function addComposition(): void {
   const c: BuildComposition = {
     id: newUlid(),
@@ -170,7 +149,7 @@ function addComposition(): void {
 }
 
 function duplicateComposition(c: BuildComposition): void {
-  const [copy] = clone([c])
+  const [copy] = cloneCompositions([c])
   if (!copy) return
   copy.id = newUlid()
   copy.name = `${c.name} (copy)`
@@ -228,28 +207,7 @@ function removeNode(c: BuildComposition, i: number): void {
 const canSave = computed(() => dirty.value && !saving.value && problems.value.size === 0)
 
 async function save(): Promise<void> {
-  if (!canSave.value) return
-  saving.value = true
-  const sent = edits
-  try {
-    // Plain JSON DTOs; the generated class type only adds a convertValues helper.
-    await ProjectBridge.SaveCompositions(clone(draft.value) as unknown as models.BuildComposition[])
-    // Keep the saved draft on screen: the manifest-updated event (which may already have come)
-    // brings the same list, and resetting now could flash the old one until it arrives.
-    // An edit made while the save ran was not sent: the draft stays dirty then.
-    if (edits === sent) {
-      dirty.value = false
-      pendingDelete.value = null
-    }
-  } catch (e) {
-    workspace.lastError = toBridgeError(e)
-  } finally {
-    saving.value = false
-  }
-}
-
-function revert(): void {
-  resetDraft()
+  if (canSave.value && (await store.save())) pendingDelete.value = null
 }
 </script>
 
@@ -270,7 +228,7 @@ function revert(): void {
         type="button"
         data-testid="luz-compositions-revert"
         :disabled="!dirty || saving"
-        @click="revert"
+        @click="store.revert()"
       >
         Revert
       </button>

@@ -18,6 +18,7 @@ import { useWorkspaceStore } from './stores/workspace'
 import { useLayoutStore } from './stores/layout'
 import { useDocumentsStore } from './stores/documents'
 import { installCloseGuard, type CloseGuard } from './lifecycle/closeGuard'
+import { unsavedSettings } from './lifecycle/unsavedSettings'
 
 registerTabKind('node-editor', NodeEditorTab)
 registerTabKind('export-profiles', ExportProfilesManager)
@@ -31,7 +32,8 @@ function openExportProfiles(): void {
   layout.open({ id: `export-profiles-${Date.now().toString(36)}`, kind: 'export-profiles', targetId: 'project', title: 'Export profiles', pinned: false })
 }
 
-// LW-204, LW-278: save pending edits before the app closes, and ask when some could not be. Only in the Wails main window (not in tests
+// LW-204, LW-278: save pending edits before the app closes, and ask when some could not be, or
+// when project settings are not saved (LW-285). Only in the Wails main window (not in tests
 // or a companion browser window).
 const documents = useDocumentsStore()
 const closeGuard = shallowRef<CloseGuard | null>(null)
@@ -49,7 +51,7 @@ onMounted(() => {
   void workspace.init()
   const lifecycle = wailsAppLifecycle()
   if (lifecycle) {
-    closeGuard.value = installCloseGuard({ ...lifecycle, flush: () => documents.flushAll(), unsaved: () => documents.unsaved() })
+    closeGuard.value = installCloseGuard({ ...lifecycle, flush: () => documents.flushAll(), unsaved: () => [...documents.unsaved(), ...unsavedSettings()] })
   }
 })
 

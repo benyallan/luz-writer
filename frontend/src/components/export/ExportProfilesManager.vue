@@ -10,12 +10,14 @@ import EngineConfigEditor from '../preamble/EngineConfigEditor.vue'
 import ProfileEditor from './ProfileEditor.vue'
 import PresetGallery from './PresetGallery.vue'
 import { useExportProfilesStore, TARGET_FORMATS, type ExportProfile } from '../../stores/exportProfiles'
+import { useCompositionsStore } from '../../stores/compositions'
 import { useLayoutStore } from '../../stores/layout'
 import type { TabComponentProps } from '../layout/tabRegistry'
 
 defineProps<Partial<TabComponentProps>>()
 
 const store = useExportProfilesStore()
+const compositions = useCompositionsStore()
 const layout = useLayoutStore()
 const section = ref<'profiles' | 'compositions' | 'export' | 'defaults'>('profiles')
 const selectedId = ref<string | null>(null)
@@ -151,6 +153,7 @@ function openPreamble(p: ExportProfile): void {
       v-else-if="section === 'export'"
       class="luz-export__fill"
       :dirty="store.dirty"
+      :compositions-dirty="compositions.dirty"
     />
 
     <EngineConfigEditor

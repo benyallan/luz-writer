@@ -3,6 +3,7 @@ import { flushPromises, mount } from '@vue/test-utils'
 import { createPinia, getActivePinia, setActivePinia } from 'pinia'
 import App from '../App.vue'
 import { setTransport } from '../bridge'
+import { useCompositionsStore } from '../stores/compositions'
 import { useDocumentsStore } from '../stores/documents'
 import { useWorkspaceStore } from '../stores/workspace'
 import type { ProjectManifest } from '../types/manifest'
@@ -73,7 +74,12 @@ describe('App', () => {
       expect(dialog().exists()).toBe(false)
       expect(emitted).not.toContain('app:close-ready')
 
+      // Project settings that are not saved are asked about too (LW-285).
+      documents.unsaved = () => []
+      useCompositionsStore().touch()
       await close()
+      expect(dialog().text()).toContain('Compositions: there are changes to save or revert')
+      expect(emitted.at(-1)).toBe('app:close-held')
       await wrapper.get('[data-testid="luz-quit-anyway"]').trigger('click')
       expect(emitted.at(-1)).toBe('app:close-ready')
     } finally {
