@@ -190,6 +190,7 @@ adopted and stays a fallback that needs an ADR amendment.
 | `@tiptap/core` | `2.27.3` | MIT | |
 | `@tiptap/pm` | `2.27.3` | MIT | bundles the ProseMirror packages (MIT) |
 | `@tiptap/starter-kit` | `2.27.3` | MIT | brings the matching `@tiptap/extension-*` packages |
+| `@tiptap/extension-code` | `2.27.3` | MIT | the `code` mark, extended by our schema (same-family rule below) |
 
 - **TipTap v2 is spec-named** (STACK: TipTapV2). npm `latest` is now `3.35.1`. The v2 line
   is published under the `v2-latest` dist-tag and still gets patch releases (2.27.3 came
