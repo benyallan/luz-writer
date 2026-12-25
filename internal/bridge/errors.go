@@ -212,12 +212,6 @@ const (
 	pathPlaceholder    = "<path>"
 )
 
-// absPathPattern matches absolute path tokens (Unix "/a/b", Windows "C:\a" or "C:/a", UNC
-// "\\host\share") that start a word, so relative paths and ratios like "1/2" are kept. A token
-// ends at the first space or punctuation; it redacts compiler log lines, where text follows a
-// path with no separator. Messages use redactAbsPaths instead.
-var absPathPattern = regexp.MustCompile(`(^|[\s"'(\[=:,;])((?:/|[A-Za-z]:[\\/]|\\\\)[^\s"'()\[\],;:]+)`)
-
 // absPathStart matches the start of an absolute path: what precedes it (group 1) and its first
 // characters (group 2).
 var absPathStart = regexp.MustCompile("(^|[\\s\"'`(\\[=:,;])((?:/|[A-Za-z]:[\\\\/]|\\\\\\\\)[^\\s\"')\\],;:])")
