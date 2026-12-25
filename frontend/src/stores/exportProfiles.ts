@@ -210,6 +210,10 @@ export function profileProblems(
       out.outputPattern = 'A split composition needs {nodeSlug} in the file name.'
     else if (mode === 'merged' && tokens.includes('nodeSlug'))
       out.outputPattern = '{nodeSlug} only works with a split composition.'
+    else if (pattern.includes('\\')) out.outputPattern = 'Use "/" between folders, not "\\".'
+    else if (/(^|\/)\.?$/.test(pattern)) out.outputPattern = 'Add a file name after the last "/".'
+    else if (p.targetFormat !== 'tex-bundle' && !pattern.toLowerCase().endsWith(`.${p.targetFormat}`))
+      out.outputPattern = `The file name must end in .${p.targetFormat}.`
   }
   if (p.preambleSource === 'custom_file' && !(p.customPreamblePath ?? '').trim())
     out.customPreamblePath = 'Choose the preamble file.'

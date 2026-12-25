@@ -19,6 +19,8 @@ var ErrInvalidProfile = errors.New("exporter: invalid export profile")
 //   - ErrUnknownToken: outputPattern has an unknown {token} or a stray brace;
 //   - ErrMissingNodeSlugToken: the composition is split_per_node and outputPattern has
 //     no {nodeSlug};
+//   - ErrInvalidOutputPattern: outputPattern has a backslash, ends in a folder, or has an
+//     extension that does not fit targetFormat (.pdf, .epub; a tex-bundle may have any);
 //   - workspace.ErrInvalidPageGeometry: pageGeometry is invalid for a TeX format.
 //
 // Rules: targetFormat is pdf, epub or tex-bundle; compositionId names one of comps;
@@ -56,6 +58,11 @@ func ValidateProfile(p workspace.ExportProfile, comps []workspace.BuildCompositi
 		errs = append(errs, fmt.Errorf("%w: outputPattern: %w", ErrInvalidProfile, err))
 	} else {
 		tokens = t
+		if err := checkPatternShape(p.OutputPattern); err != nil {
+			errs = append(errs, fmt.Errorf("%w: outputPattern: %w", ErrInvalidProfile, err))
+		} else if err := checkPatternExt(p.OutputPattern, p.TargetFormat); err != nil {
+			errs = append(errs, fmt.Errorf("%w: outputPattern: %w", ErrInvalidProfile, err))
+		}
 	}
 
 	comp, found := findComposition(comps, p.CompositionID)
