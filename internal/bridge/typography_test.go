@@ -507,7 +507,7 @@ func TestSaveEngineConfig_RejectsInvalidWithoutWriting(t *testing.T) {
 		{"empty engine", nil, func(c *workspace.EngineConfiguration) { c.DefaultEngine = "" }, "defaultEngine"},
 		{"select value not a choice", nil, func(c *workspace.EngineConfiguration) { c.PreambleOptions["core.babel"] = "klingon" }, "preambleOptions.core.babel"},
 		{"toggle value not a bool", nil, func(c *workspace.EngineConfiguration) { c.PreambleOptions["core.microtype"] = "yes" }, "preambleOptions.core.microtype"},
-		{"number value not a number", nil, func(c *workspace.EngineConfiguration) { c.PreambleOptions["core.tocdepth"] = "3" }, "preambleOptions.core.tocdepth"},
+		{"stored level outside the choices", nil, func(c *workspace.EngineConfiguration) { c.PreambleOptions["core.tocdepth"] = 2.5 }, "preambleOptions.core.tocdepth"},
 		{"hidden option", nil, func(c *workspace.EngineConfiguration) { c.PreambleOptions[solver.CoreGeometryID] = "a4paper" }, "preambleOptions.core.geometry"},
 		{"unknown core option", nil, func(c *workspace.EngineConfiguration) { c.PreambleOptions["core.nope"] = true }, "preambleOptions.core.nope"},
 		{"cycle", withPlugins(pluginToggle("a", pluginNS+".b"), pluginToggle("b", pluginNS+".a")), func(*workspace.EngineConfiguration) {}, "preambleOptions"},

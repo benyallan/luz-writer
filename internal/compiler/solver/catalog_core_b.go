@@ -128,9 +128,11 @@ func CoreOptionsB() []PreambleOption {
 				{Value: "double", Label: "Double"},
 			},
 			Weight: 270,
+			// memoir emulates setspace: \usepackage{setspace} does nothing there and the
+			// commands are \SingleSpacing, \OnehalfSpacing and \DoubleSpacing (LW-152).
 			EmitByEngine: map[string]string{
 				EmitFallbackEngine: `\usepackage{setspace}
-{{if eq .Value "onehalf"}}\onehalfspacing{{else if eq .Value "double"}}\doublespacing{{else}}\singlespacing{{end}}`,
+{{if eq .Value "onehalf"}}\ifdefined\OnehalfSpacing\OnehalfSpacing\else\onehalfspacing\fi{{else if eq .Value "double"}}\ifdefined\DoubleSpacing\DoubleSpacing\else\doublespacing\fi{{else}}\ifdefined\SingleSpacing\SingleSpacing\else\singlespacing\fi{{end}}`,
 			},
 		},
 		{
@@ -236,9 +238,20 @@ func CoreOptionsB() []PreambleOption {
 			Namespace:    "core",
 			Category:     coreBCategoryHeadings,
 			Label:        "Table of contents depth",
-			Description:  "Deepest heading level listed in the table of contents (0 chapter … 3 subsubsection).",
-			Control:      ControlNumber,
-			DefaultValue: 2,
+			Description:  "Deepest heading level listed in the table of contents.",
+			Control:      ControlSelect,
+			DefaultValue: "2",
+			// The strings are LaTeX's tocdepth numbers (D-26). A profile saved while this
+			// was a number field holds a JSON number, which NormalizeValue still accepts.
+			Choices: []OptionChoice{
+				{Value: "-1", Label: "Parts only"},
+				{Value: "0", Label: "Chapters"},
+				{Value: "1", Label: "Sections"},
+				{Value: "2", Label: "Subsections"},
+				{Value: "3", Label: "Subsubsections"},
+				{Value: "4", Label: "Paragraphs"},
+				{Value: "5", Label: "Subparagraphs"},
+			},
 			Weight:       800,
 			EmitByEngine: map[string]string{EmitFallbackEngine: `\setcounter{tocdepth}{ {{- .Value -}} }`},
 		},
