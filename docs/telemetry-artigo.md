@@ -28,6 +28,19 @@ with SCAD. Newest batch first. Update it at the end of every batch, in a few lin
 
 ## Batches
 
+### Batch 16: 2026-12-25 (22:21 to 22:29), unsaved composition changes are kept
+- **PRs:** #237 (1 code; +228 / -66)
+- **Cards closed:** LW-285
+- **Decisions:** none new
+- **Challenges and reviews:** 1 of 1 approved first time.
+  - In the real app the changes were lost on changing section, closing the tab and closing the project; now they stay.
+  - Checking the quit path showed the same loss for export profiles and typesetting defaults; one question covers all.
+  - Keeping the draft created a new risk, exporting the older saved compositions unnoticed, so the export now waits.
+  - An old test passed only because the draft was lost with its editor; it was changed on purpose.
+  - The review found three nits, one of them a contract wording that speaks only of text (LW-289).
+- **Effort:** about 8 min of wall-clock time; 1 human prompt; 15 API calls; output 26 k / cache write 0.33 M / cache read 3.8 M
+- **Not verified:** Windows and macOS, a composition removed in a second window
+
 ### Batch 15: 2026-12-25 (22:07 to 22:17), no false conflict after reopening the project
 - **PRs:** #235 (1 code; +158 / -1)
 - **Cards closed:** LW-282
