@@ -1,16 +1,6 @@
 import { Extension, isNodeEmpty } from '@tiptap/core'
 import { isHistoryTransaction } from '@tiptap/pm/history'
 import { Plugin, PluginKey } from '@tiptap/pm/state'
-import type { Node as PMNode } from '@tiptap/pm/model'
-
-function countTextblocks(doc: PMNode): number {
-  let count = 0
-  doc.descendants((node) => {
-    if (node.isTextblock) count += 1
-    return !node.isTextblock
-  })
-  return count
-}
 
 /**
  * When all the text is selected and an edit leaves the document empty, TipTap takes it for a
@@ -18,8 +8,10 @@ function countTextblocks(doc: PMNode): number {
  * blocks, that also undid every other command, such as Quote or a colour, and lost the anchorId of
  * each block; undo and redo did not bring back the document they should (LW-274).
  *
- * This marks the edits that deleted nothing with the meta that TipTap's plugin checks for. It is a
- * transaction filter only because a filter sees every transaction before that plugin does.
+ * This sets the meta that TipTap's plugin checks for on undo, on redo, on content set by the host
+ * (a remote reload) and on edits that deleted nothing. A deletion leaves a cursor; a command that
+ * changes empty blocks leaves them selected. It is a transaction filter only because a filter sees
+ * every transaction before that plugin does.
  */
 export const ClearDocumentExtension = Extension.create({
   name: 'luzClearDocument',
@@ -28,10 +20,12 @@ export const ClearDocumentExtension = Extension.create({
     return [
       new Plugin({
         key: new PluginKey('luzClearDocument'),
-        filterTransaction(tr, { doc }) {
+        filterTransaction(tr) {
           if (!tr.docChanged || !isNodeEmpty(tr.doc)) return true
-          const nothingDeleted = isNodeEmpty(doc) && countTextblocks(tr.doc) >= countTextblocks(doc)
-          if (nothingDeleted || isHistoryTransaction(tr)) tr.setMeta('preventClearDocument', true)
+          const nothingDeleted = !tr.selection.empty
+          // setContent(content, false) sets preventUpdate.
+          const setByHost = tr.getMeta('preventUpdate') === true
+          if (nothingDeleted || setByHost || isHistoryTransaction(tr)) tr.setMeta('preventClearDocument', true)
           return true
         },
       }),

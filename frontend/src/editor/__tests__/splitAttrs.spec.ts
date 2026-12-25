@@ -440,6 +440,22 @@ describe('a list selected as a whole becomes headings (LW-274)', () => {
   })
 })
 
+describe('a node inside the text is selected (LW-274)', () => {
+  it.each([
+    ['footnote', { type: 'footnote', attrs: { id: '01ARZ3NDEKTSV4RRFFQ69G5FAV' }, content: [text('note')] }],
+    ['annotationAnchor', { type: 'annotationAnchor', attrs: { id: 'n1' } }],
+  ])('%s: Heading in a list item does not select the text around it', (_name, inner) => {
+    const item = { ...block('paragraph'), content: [text('abc'), inner, text('def')] }
+    const editor = makeEditor({ type: 'bulletList', content: [{ type: 'listItem', content: [item] }] })
+    editor.view.dispatch(editor.state.tr.setSelection(NodeSelection.create(editor.state.doc, 6)))
+    expect(editor.commands.setHeading({ level: 2 })).toBe(true)
+    type(editor, 'X')
+    const node = editor.getJSON().content![0]!
+    expect([node.type, node.attrs]).toEqual(['heading', { ...STRUCTURE, ...STYLE, level: 2 }])
+    expect(textOf(node)).toMatch(/^abc.*X.*def$/)
+  })
+})
+
 describe('a document of only empty blocks, all selected (LW-274)', () => {
   const empty = (anchorId: string): JSONContent => ({ ...block('paragraph', { anchorId }), content: [] })
   const make = (...content: JSONContent[]) => {
@@ -482,6 +498,21 @@ describe('a document of only empty blocks, all selected (LW-274)', () => {
     const editor = make({ type: 'blockquote', content: [empty('a1'), empty('a2')] })
     run(editor)
     expect(editor.getJSON().content!.map(shape)).toEqual([['paragraph', null]])
+  })
+
+  it('deleting them resets a list item that must keep a paragraph', () => {
+    const heading = { ...block('heading', { anchorId: 'a2', level: 2 }), content: [] }
+    const editor = make({ type: 'bulletList', content: [{ type: 'listItem', content: [empty('a1'), heading] }] })
+    editor.commands.deleteSelection()
+    // TipTap's reset takes one of the two blocks out of the list.
+    expect(editor.getJSON().content!.map(shape)).toEqual([['bulletList', ['listItem', ['paragraph', null]]], ['paragraph', null]])
+  })
+
+  it('content set by the host is not reset', () => {
+    const editor = make({ type: 'blockquote', content: [block('paragraph')] })
+    const remote = { type: 'doc', content: [{ type: 'blockquote', content: [empty('a1')] }] }
+    editor.commands.setContent(remote, false)
+    expect(editor.getJSON().content!.map(shape)).toEqual([['blockquote', ['paragraph', 'a1']]])
   })
 
   it('a change of type and a deletion of text in one chain resets it too', () => {

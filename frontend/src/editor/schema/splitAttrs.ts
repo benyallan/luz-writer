@@ -223,7 +223,9 @@ export const SplitAttrsExtension = Extension.create({
         const [first, last] = [blocks[0], blocks.at(-1)]
         // A selected list goes away when its items leave it, and the selection with it, so only the
         // first item would change: select the text of all of them instead (LW-274).
-        const wrapper = tr.selection instanceof NodeSelection && !tr.selection.node.isTextblock ? tr.selection : null
+        // Not so for a node inside the text, such as a footnote: the next key would replace that text.
+        const chosen = tr.selection instanceof NodeSelection ? tr.selection : null
+        const wrapper = chosen?.node.isBlock && !chosen.node.isTextblock ? chosen : null
         const selection = wrapper && first && last
           ? TextSelection.create(tr.doc, first.pos + 1, last.pos + 1 + last.node.content.size)
           : tr.selection
