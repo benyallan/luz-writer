@@ -1,8 +1,8 @@
 % features: booktabs,tabularx
-\begin{tabularx}{\linewidth}{XX}
+\noindent\begin{tabularx}{\linewidth}{XX}
 \toprule
-{[a] after toprule} & {b} \\
-{*c} & {} \\
+{[a] after toprule} & {b} \tabularnewline
+{*c} & {} \tabularnewline
 \bottomrule
 \end{tabularx}
 

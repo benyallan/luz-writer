@@ -1,10 +1,10 @@
 % features: booktabs,tabularx
-\begin{tabularx}{\linewidth}{XXX}
+\noindent\begin{tabularx}{\linewidth}{XXX}
 \toprule
-{Name} & {Value \& unit} & {Notes} \\
+{Name} & {Value \& unit} & {Notes} \tabularnewline
 \midrule
-{a\&b} & {back\textbackslash{}slash\newline{}line two} & {} \\
-{short row} & {} & {} \\
+{a\&b} & {back\textbackslash{}slash\newline{}line two} & {} \tabularnewline
+{short row} & {} & {} \tabularnewline
 \bottomrule
 \end{tabularx}
 

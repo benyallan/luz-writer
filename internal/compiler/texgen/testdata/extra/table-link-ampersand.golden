@@ -1,9 +1,9 @@
 % features: booktabs,hyperref,tabularx
-\begin{tabularx}{\linewidth}{XX}
+\noindent\begin{tabularx}{\linewidth}{XX}
 \toprule
-{Link} & {Note} \\
+{Link} & {Note} \tabularnewline
 \midrule
-{\href{https://e.x/?a=1&b=2}{query}} & {see\footnote{\href{https://e.x/?c=3&d=4\#frag}{note link}}} \\
+{\href{https://e.x/?a=1&b=2}{query}} & {see\footnote{\href{https://e.x/?c=3&d=4\#frag}{note link}}} \tabularnewline
 \bottomrule
 \end{tabularx}
 

@@ -26,12 +26,12 @@ A map of the town follows.
 
 \section{The Market}\label{market}
 
-\begin{tabularx}{\linewidth}{XX}
+\noindent\begin{tabularx}{\linewidth}{XX}
 \toprule
-{Stall} & {Goods} \\
+{Stall} & {Goods} \tabularnewline
 \midrule
-{North} & {Fish} \\
-{South} & {Bread \& salt} \\
+{North} & {Fish} \tabularnewline
+{South} & {Bread \& salt} \tabularnewline
 \bottomrule
 \end{tabularx}
 

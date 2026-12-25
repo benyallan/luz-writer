@@ -1,0 +1,46 @@
+% features: booktabs,tabularx
+Before.
+
+\noindent\begin{tabularx}{\linewidth}{XX}
+\toprule
+{A} & {B} \tabularnewline
+\bottomrule
+\end{tabularx}
+
+After.
+
+\begin{itemize}
+\item Item
+
+\noindent\begin{tabularx}{\linewidth}{XX}
+\toprule
+{in} & {list} \tabularnewline
+\bottomrule
+\end{tabularx}
+\item \noindent\begin{tabularx}{\linewidth}{XX}
+\toprule
+{first} & {block} \tabularnewline
+\bottomrule
+\end{tabularx}
+\end{itemize}
+
+\begin{quote}
+Quoted.
+
+\noindent\begin{tabularx}{\linewidth}{XX}
+\toprule
+{in} & {quote} \tabularnewline
+\bottomrule
+\end{tabularx}
+\end{quote}
+
+\noindent\begin{tabularx}{\linewidth}{XX}
+\toprule
+{Outer\par \noindent\begin{tabularx}{\linewidth}{XX}
+\toprule
+{in} & {cell} \tabularnewline
+\bottomrule
+\end{tabularx}} & {B} \tabularnewline
+\bottomrule
+\end{tabularx}
+

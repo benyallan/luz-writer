@@ -9,11 +9,11 @@ With a note\footnote{inside\endnote{Note inside a footnote} the note.}
 \item Item
 \end{itemize}
 
-\begin{tabularx}{\linewidth}{X}
+\noindent\begin{tabularx}{\linewidth}{X}
 \toprule
-{Head} \\
+{Head} \tabularnewline
 \midrule
-{Cell\endnote{Table note}} \\
+{Cell\endnote{Table note}} \tabularnewline
 \bottomrule
 \end{tabularx}
 
