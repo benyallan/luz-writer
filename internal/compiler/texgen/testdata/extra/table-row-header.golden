@@ -1,8 +1,8 @@
 % features: booktabs,tabularx
-\begin{tabularx}{\linewidth}{XX}
+\noindent\begin{tabularx}{\linewidth}{XX}
 \toprule
-{H} & {C} \\
-{H2} & {C2} \\
+{H} & {C} \tabularnewline
+{H2} & {C2} \tabularnewline
 \bottomrule
 \end{tabularx}
 

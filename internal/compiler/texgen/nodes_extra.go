@@ -300,7 +300,7 @@ func listTeX(e *Emitter, n ast.Node) (string, FeatureSet, error) {
 
 // tableTeX renders a table:
 //
-//	\begin{tabularx}{\linewidth}{X…X}
+//	\noindent\begin{tabularx}{\linewidth}{X…X}
 //	\toprule
 //	<header rows>
 //	\midrule
@@ -308,13 +308,18 @@ func listTeX(e *Emitter, n ast.Node) (string, FeatureSet, error) {
 //	\bottomrule
 //	\end{tabularx}
 //
+// Without \noindent the table, as wide as the line, would start at the paragraph
+// indent and end in the right margin (LW-266).
+//
 // There is one X column per cell of the widest row; shorter rows are padded
 // with empty cells. The leading rows made only of tableHeader cells are the
 // header, followed by \midrule when body rows follow; a tableHeader cell in
 // a later row (a row header) is an ordinary cell. Cells are emitted by
 // cellTeX, each as one {…} group, so every row starts with '{': a first cell
 // whose text starts with '[' or '*' can never be read as the optional
-// argument of \toprule, \midrule or the \\ ending the previous row. colspan and rowspan other than 1 are not supported
+// argument of \toprule, \midrule or the \tabularnewline ending the previous row.
+// Rows never end in \\: cellTeX would rewrite it in a table inside a cell, and the
+// PDF would fail (LW-266). colspan and rowspan other than 1 are not supported
 // (ErrInvalidBlockAttr).
 func tableTeX(e *Emitter, n ast.Node) (string, FeatureSet, error) {
 	if len(n.Content) == 0 {
@@ -357,7 +362,7 @@ func tableTeX(e *Emitter, n ast.Node) (string, FeatureSet, error) {
 	}
 
 	var b strings.Builder
-	b.WriteString(`\begin{tabularx}{\linewidth}{` + strings.Repeat("X", cols) + "}\n")
+	b.WriteString(`\noindent\begin{tabularx}{\linewidth}{` + strings.Repeat("X", cols) + "}\n")
 	b.WriteString("\\toprule\n")
 	for i, cells := range rows {
 		if i == headerRows && headerRows > 0 {
@@ -366,7 +371,7 @@ func tableTeX(e *Emitter, n ast.Node) (string, FeatureSet, error) {
 		for len(cells) < cols {
 			cells = append(cells, "{}")
 		}
-		b.WriteString(strings.Join(cells, " & ") + ` \\` + "\n")
+		b.WriteString(strings.Join(cells, " & ") + ` \tabularnewline` + "\n")
 	}
 	b.WriteString("\\bottomrule\n")
 	b.WriteString(`\end{tabularx}`)

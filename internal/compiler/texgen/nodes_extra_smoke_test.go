@@ -96,7 +96,11 @@ func TestExtraGoldens_TeXSmoke(t *testing.T) {
 				}
 			}
 			log, _ := os.ReadFile(filepath.Join(dir, "main.log"))
-			for _, bad := range []string{"Token not allowed in a PDF string", "Undefined control sequence", "There's no line here to end"} {
+			bads := []string{"Token not allowed in a PDF string", "Undefined control sequence", "There's no line here to end"}
+			if strings.HasPrefix(name, "table-") {
+				bads = append(bads, "Overfull \\hbox") // the table runs into the margin (LW-266)
+			}
+			for _, bad := range bads {
 				if strings.Contains(string(log), bad) {
 					t.Errorf("log reports %q", bad)
 				}

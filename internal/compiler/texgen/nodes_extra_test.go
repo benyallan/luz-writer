@@ -155,6 +155,15 @@ func extraCases() []docCase {
 				td(para(nil, txt("see"), fnote(txt("note link", link("https://e.x/?c=3&d=4#frag"))))),
 			),
 		)}, EmitOptions{}},
+		// The table fills the line and no more wherever it sits (LW-266).
+		{"table-positions", []ast.Node{
+			para(nil, txt("Before.")),
+			table(row(tdText("A"), tdText("B"))),
+			para(nil, txt("After.")),
+			bullets(item(para(nil, txt("Item")), table(row(tdText("in"), tdText("list")))), item(table(row(tdText("first"), tdText("block"))))),
+			quote(nil, para(nil, txt("Quoted.")), table(row(tdText("in"), tdText("quote")))),
+			table(row(td(para(nil, txt("Outer")), table(row(tdText("in"), tdText("cell")))), tdText("B"))),
+		}, EmitOptions{}},
 		// Annotation anchors emit nothing.
 		{"annotation-anchor", []ast.Node{para(nil, anchorNode("A1")), para(nil, txt("Before"), anchorNode("A2"), txt("after."))}, EmitOptions{AnnotationModes: map[string]string{"work-notes": "footnote"}}},
 		// BaseHeadingOffset.

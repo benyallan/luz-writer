@@ -1,11 +1,11 @@
 % features: booktabs,tabularx
-\begin{tabularx}{\linewidth}{XX}
+\noindent\begin{tabularx}{\linewidth}{XX}
 \toprule
-{[h] header} & {*h} \\
+{[h] header} & {*h} \tabularnewline
 \midrule
-{[b] after midrule} & {x} \\
-{*star after a row end} & {y} \\
-{[c] after a row end} & {*z} \\
+{[b] after midrule} & {x} \tabularnewline
+{*star after a row end} & {y} \tabularnewline
+{[c] after a row end} & {*z} \tabularnewline
 \bottomrule
 \end{tabularx}
 

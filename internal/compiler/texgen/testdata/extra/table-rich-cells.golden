@@ -1,12 +1,12 @@
 % features: booktabs,tabularx
-\begin{tabularx}{\linewidth}{XX}
+\noindent\begin{tabularx}{\linewidth}{XX}
 \toprule
-{Blocks} & {Inline} \\
+{Blocks} & {Inline} \tabularnewline
 \midrule
 {First.\par Second.\par \begin{itemize}
 \item i
 \item j\newline{}k
-\end{itemize}} & {Noted\footnote{Cell note.}\par \textbf{bold}} \\
+\end{itemize}} & {Noted\footnote{Cell note.}\par \textbf{bold}} \tabularnewline
 \bottomrule
 \end{tabularx}
 
