@@ -84,6 +84,8 @@ interface Internal {
   reloading: boolean
   /** The running load, so release() can wait for a reload to decide (LW-217). */
   loading: Promise<void> | null
+  /** Counts the clicks on Keep mine and Load theirs: the last one wins (LW-268). */
+  choice: number
 }
 
 interface DocumentUpdatedPayload {
@@ -137,7 +139,7 @@ export const useDocumentsStore = defineStore('documents', () => {
   function internal(nodeId: string): Internal {
     let i = internals.get(nodeId)
     if (!i) {
-      i = { refs: 0, timer: null, edits: 0, base: 0, known: 0, announced: 0, inflight: null, loadSeq: 0, reloading: false, loading: null }
+      i = { refs: 0, timer: null, edits: 0, base: 0, known: 0, announced: 0, inflight: null, loadSeq: 0, reloading: false, loading: null, choice: 0 }
       internals.set(nodeId, i)
     }
     return i
@@ -341,8 +343,9 @@ export const useDocumentsStore = defineStore('documents', () => {
     const i = internal(nodeId)
     // A save still running started before this choice: its result must not clear the entry or
     // replace the base set below (LW-256).
+    const choice = ++i.choice
     while (i.inflight) await i.inflight
-    if (entries.get(nodeId) !== entry || !entry.conflict) return
+    if (entries.get(nodeId) !== entry || !entry.conflict || i.choice !== choice) return
     // A running "Load theirs" is called off.
     i.loadSeq += 1
     i.reloading = false
@@ -356,11 +359,13 @@ export const useDocumentsStore = defineStore('documents', () => {
     const entry = entries.get(nodeId)
     if (!entry) return
     cancelTimer(nodeId)
-    await internals.get(nodeId)?.inflight
+    const i = internal(nodeId)
+    // Calls off a Keep mine that waits for the running save: its write would land after this load.
+    i.choice += 1
+    await i.inflight
     await load(nodeId)
   }
 
-  /** Saves every entry with pending edits. */
   /**
    * Waits, at most RELOAD_WAIT_MS, until no remote reload of the node runs; false when one is
    * still running then. Saving held-back edits before a reload decides (replace, or conflict)
@@ -410,7 +415,7 @@ export const useDocumentsStore = defineStore('documents', () => {
     if (blocked.length === 0) return null
     const titles = blocked.map((e) => `“${nodeTitle(e.nodeId)}”`).join(', ')
     return `Unresolved conflicting edits in ${titles}: open it and choose Keep mine or Load theirs before switching project.`
-  })
+  }, 'documents')
 
   // Deleted nodes (LW-188): their file is gone, so a save could only fail. Drop their entries
   // without saving; the tabs showing them are closed next (their release then finds nothing).
@@ -434,7 +439,7 @@ export const useDocumentsStore = defineStore('documents', () => {
     }
     internals.clear()
     entries.clear()
-  })
+  }, 'documents')
 
   function nodeTitle(nodeId: string): string {
     const find = (nodes: NodeItem[]): NodeItem | undefined => {
