@@ -6,7 +6,7 @@
 \usepackage{csquotes}
 \usepackage[protrusion=true,expansion=false]{microtype}
 \usepackage{setspace}
-\onehalfspacing
+\ifdefined\OnehalfSpacing\OnehalfSpacing\else\onehalfspacing\fi
 \usepackage{parskip}
 \usepackage[HTML]{xcolor}
 \usepackage{graphicx}

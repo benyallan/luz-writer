@@ -479,7 +479,7 @@ func TestSolver_Solve_InvalidUserValueFallsBack(t *testing.T) {
 	t.Parallel()
 	res, err := svCoreSolver(t).Solve(SolveInput{UserValues: map[string]any{
 		CoreBabelID:     "klingon",
-		CoreTocdepth:    "3",
+		CoreTocdepth:    2.5,
 		CoreCsquotesID:  "yes",
 		"plugin.absent": 1,
 		CoreFancyhdr:    nil, // explicit nil: off, no issue
@@ -835,10 +835,21 @@ func TestSolver_Solve_CompilesWithTeX(t *testing.T) {
 		}, true, "\\tableofcontents\n" + body},
 		{"texgen-body", func(eng string) SolveInput {
 			return SolveInput{EngineID: eng, Forced: forced, Mode: Batch,
-				// Not memoir: memoir + core.setspace does not compile (catalog
-				// defect reported in the LW-038 PR; out of this card's scope).
 				UserValues: map[string]any{CoreSetspace: "double", CoreDocumentClassID: "report"}}
 		}, true, body},
+	}
+
+	// memoir emulates setspace, so each spacing needs memoir's own command (LW-152).
+	for _, spacing := range []string{"single", "onehalf", "double"} {
+		configs = append(configs, struct {
+			name string
+			in   func(eng string) SolveInput
+			geo  bool
+			body string
+		}{"memoir-" + spacing, func(eng string) SolveInput {
+			return SolveInput{EngineID: eng, Mode: Batch,
+				UserValues: map[string]any{CoreSetspace: spacing, CoreDocumentClassID: "memoir"}}
+		}, true, minimalBody})
 	}
 
 	s := svCoreSolver(t)

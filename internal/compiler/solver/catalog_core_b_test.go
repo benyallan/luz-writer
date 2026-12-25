@@ -3,6 +3,7 @@ package solver
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"fmt"
 	"math"
 	"os"
@@ -339,7 +340,7 @@ func TestCoreOptionsB_MicrotypeGolden(t *testing.T) {
 var coreBGoldenPreamble = map[string]string{
 	engines.EngineLuaLaTeX: `\usepackage[protrusion=true,expansion=true]{microtype}
 \usepackage{setspace}
-\singlespacing
+\ifdefined\SingleSpacing\SingleSpacing\else\singlespacing\fi
 \usepackage{indentfirst}
 \usepackage[HTML]{xcolor}
 \usepackage{graphicx}
@@ -359,7 +360,7 @@ LUZMACROS
 `,
 	engines.EngineXeLaTeX: `\usepackage[protrusion=true,expansion=false]{microtype}
 \usepackage{setspace}
-\singlespacing
+\ifdefined\SingleSpacing\SingleSpacing\else\singlespacing\fi
 \usepackage{indentfirst}
 \usepackage[HTML]{xcolor}
 \usepackage{graphicx}
@@ -379,7 +380,7 @@ LUZMACROS
 `,
 	engines.EnginePDFLaTeX: `\usepackage[protrusion=true,expansion=true]{microtype}
 \usepackage{setspace}
-\singlespacing
+\ifdefined\SingleSpacing\SingleSpacing\else\singlespacing\fi
 \usepackage{indentfirst}
 \usepackage[HTML]{xcolor}
 \usepackage{graphicx}
@@ -477,14 +478,15 @@ func TestCoreOptionsB_ValueTemplates(t *testing.T) {
 		value any
 		want  string
 	}{
-		{CoreSetspace, "single", "\\usepackage{setspace}\n\\singlespacing"},
-		{CoreSetspace, "onehalf", "\\usepackage{setspace}\n\\onehalfspacing"},
-		{CoreSetspace, "double", "\\usepackage{setspace}\n\\doublespacing"},
+		{CoreSetspace, "single", "\\usepackage{setspace}\n\\ifdefined\\SingleSpacing\\SingleSpacing\\else\\singlespacing\\fi"},
+		{CoreSetspace, "onehalf", "\\usepackage{setspace}\n\\ifdefined\\OnehalfSpacing\\OnehalfSpacing\\else\\onehalfspacing\\fi"},
+		{CoreSetspace, "double", "\\usepackage{setspace}\n\\ifdefined\\DoubleSpacing\\DoubleSpacing\\else\\doublespacing\\fi"},
 		{CoreParagraphStyle, "indent", `\usepackage{indentfirst}`},
 		{CoreParagraphStyle, "parskip", `\usepackage{parskip}`},
-		{CoreTocdepth, 2, `\setcounter{tocdepth}{2}`},
-		{CoreTocdepth, float64(1), `\setcounter{tocdepth}{1}`}, // JSON numbers decode as float64
-		{CoreTocdepth, 0, `\setcounter{tocdepth}{0}`},
+		{CoreTocdepth, "-1", `\setcounter{tocdepth}{-1}`},
+		{CoreTocdepth, "0", `\setcounter{tocdepth}{0}`},
+		{CoreTocdepth, "2", `\setcounter{tocdepth}{2}`},
+		{CoreTocdepth, "5", `\setcounter{tocdepth}{5}`},
 	}
 	for _, c := range cases {
 		got, err := coreBRenderForTest(byID[c.id], engines.EngineLuaLaTeX, c.value)
@@ -520,6 +522,31 @@ func TestCoreOptionsB_ValueTemplates(t *testing.T) {
 			}
 		}
 	}
+}
+
+// Profiles saved while tocdepth was a number field hold JSON numbers: whole levels keep working,
+// anything else is refused instead of reaching \setcounter (LW-149).
+func TestCoreOptionsB_TocdepthAcceptsStoredNumbers(t *testing.T) {
+	t.Parallel()
+	for _, o := range CoreOptionsB() {
+		if o.ID != CoreTocdepth {
+			continue
+		}
+		for _, c := range []struct {
+			in   any
+			want any // nil: refused
+		}{
+			{float64(3), "3"}, {float64(-1), "-1"}, {json.Number("0"), "0"}, {"5", "5"},
+			{2.5, nil}, {float64(99), nil}, {float64(-2), nil}, {"2.0", nil}, {true, nil},
+		} {
+			got, err := NormalizeValue(o, c.in)
+			if got != c.want || (err == nil) != (c.want != nil) {
+				t.Errorf("NormalizeValue(tocdepth, %#v) = %#v, %v; want %#v", c.in, got, err, c.want)
+			}
+		}
+		return
+	}
+	t.Fatal("core.tocdepth not found")
 }
 
 func TestCoreOptionsB_LuzMacrosDefinesTexgenNames(t *testing.T) {
@@ -633,7 +660,7 @@ func TestCoreOptionsB_TeXSmoke(t *testing.T) {
 		body   string
 	}{
 		{"all-defaults", nil, nil, coreBSmokeBody},
-		{"all-alternate-choices", map[string]any{CoreSetspace: "onehalf", CoreParagraphStyle: "parskip", CoreTocdepth: float64(1)}, nil, coreBSmokeBody},
+		{"all-alternate-choices", map[string]any{CoreSetspace: "onehalf", CoreParagraphStyle: "parskip", CoreTocdepth: "1"}, nil, coreBSmokeBody},
 		{"double-spacing", map[string]any{CoreSetspace: "double"}, nil, coreBSmokeBody},
 		{"luz-macros-only", nil, []string{CoreLuzMacros}, coreBMinimalBody},
 	}
@@ -705,9 +732,9 @@ func TestCoreOptionsB_RenderRejectsValuesOutsideTheControl(t *testing.T) {
 		{CoreSetspace, "triple"},
 		{CoreSetspace, 1},
 		{CoreParagraphStyle, nil},
-		{CoreTocdepth, "2"},
-		{CoreTocdepth, math.NaN()},
-		{CoreTocdepth, math.Inf(1)},
+		{CoreTocdepth, "2.5"},
+		{CoreTocdepth, "6"},
+		{CoreTocdepth, "-2"},
 	} {
 		if got, err := coreBRenderForTest(byID[c.id], engines.EngineLuaLaTeX, c.value); err == nil {
 			t.Errorf("%s(%#v) = %q, want an error", c.id, c.value, got)

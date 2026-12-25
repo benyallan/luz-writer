@@ -50,7 +50,7 @@ The storm passed and the harbour was quiet again.
 \usepackage{csquotes}
 \usepackage[protrusion=true,expansion=true]{microtype}
 \usepackage{setspace}
-\singlespacing
+\ifdefined\SingleSpacing\SingleSpacing\else\singlespacing\fi
 \usepackage{indentfirst}
 \usepackage{graphicx}
 \usepackage{booktabs}

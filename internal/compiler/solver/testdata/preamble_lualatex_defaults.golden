@@ -4,7 +4,7 @@
 \usepackage{csquotes}
 \usepackage[protrusion=true,expansion=true]{microtype}
 \usepackage{setspace}
-\singlespacing
+\ifdefined\SingleSpacing\SingleSpacing\else\singlespacing\fi
 \usepackage{indentfirst}
 \providecommand{\luzspan}[2]{#2}
 \newenvironment{luzepigraph}{\par\begin{flushright}\small\itshape}{\end{flushright}\par}
