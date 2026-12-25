@@ -174,12 +174,18 @@ export const useWorkspaceStore = defineStore('workspace', () => {
     }
   }
 
+  /** The author's create, open or close worked: an error about the project before it is over. */
+  function switched(next: ProjectManifest | null): void {
+    setManifest(next)
+    dismissError()
+  }
+
   /** Asks Go for a folder and creates the project there. Cancelling the dialog changes nothing. */
   function createProject(name: string, defaultLang = ''): Promise<void> {
     return exclusive(async () => {
       if (!(await mayLeaveProject())) return
       const m = await ProjectBridge.CreateProjectInteractive(name.trim(), defaultLang)
-      if (m) setManifest(m)
+      if (m) switched(m)
     })
   }
 
@@ -188,7 +194,7 @@ export const useWorkspaceStore = defineStore('workspace', () => {
     return exclusive(async () => {
       if (!(await mayLeaveProject())) return
       const m = await ProjectBridge.OpenProjectInteractive()
-      if (m) setManifest(m)
+      if (m) switched(m)
     })
   }
 
@@ -196,7 +202,7 @@ export const useWorkspaceStore = defineStore('workspace', () => {
     return exclusive(async () => {
       if (!(await mayLeaveProject())) return
       await ProjectBridge.CloseProject()
-      setManifest(null)
+      switched(null)
     })
   }
 

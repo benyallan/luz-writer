@@ -70,6 +70,8 @@ onUnmounted(() => closeGuard.value?.uninstall())
         <StatusBar>
           <span
             v-if="workspace.manifest"
+            class="luz-status-title"
+            :title="workspace.manifest.title"
             data-testid="luz-project-title"
           >{{ workspace.manifest.title }}</span>
           <button
@@ -81,6 +83,28 @@ onUnmounted(() => closeGuard.value?.uninstall())
           >
             Export profiles
           </button>
+          <template #right>
+            <template v-if="workspace.isOpen">
+              <button
+                type="button"
+                class="luz-status-button"
+                data-testid="luz-open-project"
+                :disabled="workspace.busy"
+                @click="workspace.openProject()"
+              >
+                Open project…
+              </button>
+              <button
+                type="button"
+                class="luz-status-button"
+                data-testid="luz-close-project"
+                :disabled="workspace.busy"
+                @click="workspace.closeProject()"
+              >
+                Close project
+              </button>
+            </template>
+          </template>
         </StatusBar>
       </template>
     </AppShell>
@@ -115,8 +139,14 @@ onUnmounted(() => closeGuard.value?.uninstall())
 </template>
 
 <style scoped>
+.luz-status-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .luz-status-button {
-  margin-left: 12px;
+  flex: none;
   padding: 0 8px;
   border: 1px solid var(--luz-border);
   border-radius: 3px;
@@ -124,6 +154,12 @@ onUnmounted(() => closeGuard.value?.uninstall())
   color: inherit;
   font: inherit;
   cursor: pointer;
+  white-space: nowrap;
+}
+
+.luz-status-button:disabled {
+  opacity: 0.5;
+  cursor: default;
 }
 
 .luz-toast {

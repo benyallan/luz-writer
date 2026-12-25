@@ -40,4 +40,8 @@ defineSlots<{
   gap: 12px;
   min-width: 0;
 }
+
+.luz-status-bar__right {
+  flex: none;
+}
 </style>

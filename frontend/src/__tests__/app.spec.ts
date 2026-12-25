@@ -5,6 +5,7 @@ import App from '../App.vue'
 import { setTransport } from '../bridge'
 import { useDocumentsStore } from '../stores/documents'
 import { useWorkspaceStore } from '../stores/workspace'
+import type { ProjectManifest } from '../types/manifest'
 
 afterEach(() => setTransport(null))
 
@@ -80,5 +81,72 @@ describe('App', () => {
       vi.unstubAllGlobals()
     }
     expect(listeners.size).toBe(0)
+  })
+
+  it('closes the open project and opens another one from the status bar (LW-283)', async () => {
+    const manifest = (projectId: string, title: string) =>
+      ({ projectId, title, tree: [], compositions: [], exportProfiles: [] }) as unknown as ProjectManifest
+    const calls: string[] = []
+    let picked: ProjectManifest | null = null
+    let answer: (() => void) | null = null
+    setTransport({
+      call: (method) => {
+        const name = method.split('.').at(-1)!
+        calls.push(name)
+        if (name === 'GetActiveProject') return Promise.resolve(manifest('p1', 'Book One'))
+        if (name === 'OpenProjectInteractive') return new Promise<never>((resolve) => { answer = () => resolve(picked as never) })
+        return Promise.resolve(undefined)
+      },
+      on: () => () => {},
+    } as Parameters<typeof setTransport>[0])
+    const pinia = createPinia()
+    setActivePinia(pinia)
+    const wrapper = mount(App, { global: { plugins: [pinia] } })
+    const button = (id: string) => wrapper.find<HTMLButtonElement>(`[data-testid="${id}"]`)
+    const title = () => wrapper.find('[data-testid="luz-project-title"]')
+    const toast = () => wrapper.find('[data-testid="luz-toast"]')
+    try {
+      expect(button('luz-open-project').exists()).toBe(false)
+      expect(button('luz-close-project').exists()).toBe(false)
+      await flushPromises()
+      expect(title().text()).toBe('Book One')
+
+      // One switch at a time, and a cancelled dialog changes nothing.
+      await button('luz-open-project').trigger('click')
+      await flushPromises()
+      expect(button('luz-open-project').element.disabled).toBe(true)
+      expect(button('luz-close-project').element.disabled).toBe(true)
+      answer!()
+      await flushPromises()
+      expect(title().text()).toBe('Book One')
+      expect(button('luz-close-project').element.disabled).toBe(false)
+
+      // A refused switch says why and changes nothing.
+      let reason: string | null = 'Not now.'
+      useWorkspaceStore().onBeforeProjectSwitch(() => reason)
+      await button('luz-close-project').trigger('click')
+      await flushPromises()
+      expect(calls).not.toContain('CloseProject')
+      expect(toast().text()).toContain('Not now.')
+      expect(title().text()).toBe('Book One')
+
+      // Once it works, the old reason goes away.
+      reason = null
+      picked = manifest('p2', 'Book Two')
+      await button('luz-open-project').trigger('click')
+      await flushPromises()
+      answer!()
+      await flushPromises()
+      expect(title().text()).toBe('Book Two')
+      expect(toast().exists()).toBe(false)
+
+      await button('luz-close-project').trigger('click')
+      await flushPromises()
+      expect(calls).toContain('CloseProject')
+      expect(wrapper.find('[data-testid="luz-welcome"]').exists()).toBe(true)
+      expect(button('luz-close-project').exists()).toBe(false)
+    } finally {
+      wrapper.unmount()
+    }
   })
 })
