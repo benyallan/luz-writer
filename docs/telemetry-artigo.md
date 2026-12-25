@@ -28,6 +28,19 @@ with SCAD. Newest batch first. Update it at the end of every batch, in a few lin
 
 ## Batches
 
+### Batch 3: 2026-12-20 (19:59 to 20:28) and 2026-12-25 (05:11 to 05:36), editor ids and export fixes
+- **PRs:** #187 to #193 (6 code, 1 contract; +1085 / -95). Contract PR #194 was still open when this was written.
+- **Cards closed:** LW-132, LW-149, LW-152, LW-154, LW-185, LW-220, LW-257
+- **Decisions:** none new. #187 added two existing packages to the package map.
+- **Challenges and reviews:** 6 of 6 approved first time.
+  - #188: Enter over a selection of several blocks failed in quotes, containers and lists (about 4,000 of 21,686
+    selections tried). The first sweeps looked clean only because the test runner hid their output.
+  - #189: the memoir class had never compiled with the default options; the fix is one line per spacing.
+  - #190: the review found that a note-only chapter still fails in memoir, as it did before (parked as LW-260).
+  - A TeX test outside the normal gates was found failing on main (parked as LW-261).
+- **Effort:** about 54 min of wall-clock time in two sessions; 3 human prompts; 106 API calls; output 146 k / cache write 1.37 M / cache read 20.7 M
+- **Not verified:** the running app, "Show in folder" on each operating system
+
 ### Batch 2: 2026-12-20 (13:44 to 18:39), the nine pending decisions
 - **PRs:** #176 to #185 (9 code, 1 contract; +3065 / -347)
 - **Cards closed:** LW-187, LW-189, LW-190, LW-194, LW-195, LW-210, LW-238, LW-240, LW-246; also LW-257
