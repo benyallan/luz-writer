@@ -247,6 +247,28 @@ func TestEmitDocument_AnnotationInHeading(t *testing.T) {
 	}
 }
 
+// A title that is only an anchor still gets a short title, an empty one, so its note stays out
+// of the TOC, running heads and bookmarks (LW-154).
+func TestEmitDocument_AnnotationOnlyHeading(t *testing.T) {
+	t.Parallel()
+	d := nodeDoc(para(toc("chapter", true), anchorNode("K")))
+	d.Annotations = []ast.Annotation{ann("N1", "l", "K", "note")}
+	for mode, want := range map[string]string{
+		ModeOmit:     `\chapter[]{}`,
+		ModeFootnote: `\chapter[]{\footnote{note}}`,
+		ModeEndnote:  `\chapter[]{\endnote{note}}`,
+		ModeMargin:   `\chapter[]{\marginnote{note}}`,
+	} {
+		body, _, err := EmitDocument(d, EmitOptions{AnnotationModes: map[string]string{"l": mode}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if body != want+"\n" {
+			t.Errorf("%s: body = %q, want %q", mode, body, want+"\n")
+		}
+	}
+}
+
 func TestEmitDocument_AnnotationModeInvalid(t *testing.T) {
 	t.Parallel()
 	for _, modes := range []map[string]string{

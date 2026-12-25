@@ -93,6 +93,11 @@ func extraCases() []docCase {
 		{"footnote-glued-after-marks", []ast.Node{para(nil, txt("bold", bold), fnote(txt("n")), txt(".", bold))}, EmitOptions{}},
 		{"footnote-empty", []ast.Node{para(nil, txt("Empty note"), fnote())}, EmitOptions{}},
 		{"footnote-in-chapter-toc", []ast.Node{para(toc("chapter", true), txt("Title"), fnote(txt("About "), txt("this", link("https://example.com")), txt(".")))}, EmitOptions{}},
+		{"footnote-only-headings", []ast.Node{
+			para(toc("chapter", true), fnote(txt("Only a note."))),
+			head(2, attrs{ast.AttrIncludeInToc: true, ast.AttrTextColor: "#aa3300"}, fnote(txt("Coloured note."))),
+			para(toc("section", true, ast.AttrTocTitle, "Chosen"), fnote(txt("Titled note."))),
+		}, EmitOptions{}},
 		{"footnote-in-chapter-starred", []ast.Node{para(toc("chapter", false), txt("Starred"), fnote(txt("Star note.")))}, EmitOptions{}},
 		{"footnote-in-colored-section", []ast.Node{head(2, attrs{ast.AttrIncludeInToc: true, ast.AttrTextColor: "#aa3300"}, txt("Coloured"), fnote(txt("Note.")))}, EmitOptions{}},
 		{"footnote-in-list-and-quote", []ast.Node{quote(nil, bullets(item(para(nil, txt("Quoted item"), fnote(txt("Deep note.", italic))))))}, EmitOptions{}},

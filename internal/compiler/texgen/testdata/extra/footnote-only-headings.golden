@@ -1,0 +1,7 @@
+% features: hyperref,xcolor
+\chapter[]{\footnote{Only a note.}}
+
+\section[]{\texorpdfstring{\textcolor[HTML]{AA3300}{\footnote{Coloured note.}}}{}}
+
+\section[Chosen]{\footnote{Titled note.}}
+
