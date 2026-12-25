@@ -23,15 +23,17 @@ var (
 	logPathStart = regexp.MustCompile("(^|[\\s\"'`(\\[{<>|=:,;])((?:/|[A-Za-z]:[\\\\/]|\\\\\\\\[\\w.\\-]+[\\\\/])[^\\s\"')\\]},;:])")
 
 	// logPathStop matches what a bare path does not run over: a quote, the start of another path,
-	// the ": " or ":12" that follows a file name, and "; ".
-	logPathStop = regexp.MustCompile("\"|`|[\\s(\\[{<>|=,](?:/|[A-Za-z]:[\\\\/])[^\\s]|:\\s|:\\d+(?:[:\\s]|$)|;\\s")
+	// the ": " or ":12" that follows a file name, and "; ". It must match before every
+	// logPathStart, or the search for the end of each path could read the whole line again.
+	logPathStop = regexp.MustCompile("\"|`|[\\s'(\\[{<>|=:,;](?:/|[A-Za-z]:[\\\\/]|\\\\\\\\[\\w.\\-]+[\\\\/])[^\\s]|:\\s|:\\d+(?:[:\\s]|$)|;\\s")
 
-	// logFileEnd matches the end of a file name TeX reads or writes.
-	logFileEnd = regexp.MustCompile(`(?i)\.(?:tex|ltx|sty|cls|clo|cfg|def|ldf|fd|lua|luc|aux|log|toc|out|lof|lot|bbl|bib|bst|idx|ind|map|enc|tfm|vf|pfb|pfa|otf|ttf|ttc|afm|pdf|png|jpe?g|eps|svg|dat|txt|ini|fmt|cnf|mkii|code|gz)(?:[^\w.\-]|\.?$|[.\-][^\w])`)
+	// logFileEnd matches the end of a file name TeX reads or writes. Before a separator it is the
+	// name of a folder.
+	logFileEnd = regexp.MustCompile(`(?i)\.(?:tex|ltx|sty|cls|clo|cfg|def|ldf|fd|lua|luc|aux|log|toc|out|lof|lot|bbl|bib|bst|idx|ind|map|enc|tfm|vf|pfb|pfa|otf|ttf|ttc|afm|pdf|png|jpe?g|eps|svg|dat|txt|ini|fmt|cnf|mkii|code|gz)(?:[^\w.\-\\/\x{80}-\x{10FFFF}]|\.?$|[.\-][^\w\\/\x{80}-\x{10FFFF}])`)
 
-	// logPathGoesOn matches text that still holds part of the same path: plain words and then a
-	// separator inside a word, or right after a closed bracket: "a (b)/".
-	logPathGoesOn = regexp.MustCompile(`^[^()\[\]{}<>\\/]*(?:[^\s()\[\]{}<>\\/]|[(\[][^()\[\]{}<>\\/]*[)\]])[\\/]`)
+	// logPathGoesOn matches text that still holds part of the same path: plain words and closed
+	// brackets, and then a separator with no space before it.
+	logPathGoesOn = regexp.MustCompile(`^(?:[^()\[\]{}<>\\/]|[(\[][^()\[\]{}<>\\/]*[)\]])*(?:[^\s()\[\]{}<>\\/]|[(\[][^()\[\]{}<>\\/]*[)\]])[\\/]`)
 )
 
 // redactLog replaces the project root, the home directory and every other absolute path in the
@@ -123,7 +125,6 @@ func redactLogLine(line string) string {
 // closer is the index of the bracket that closes the one before the path, or -1. A folder name may
 // hold ": ", "; " or that bracket, so the path runs over them when more of it follows.
 func barePathEndInLog(line string, from, closer int) int {
-	hard := -1 // the first stop that no path runs over, once it is needed
 	for {
 		stop := logPathStopFrom(line, from)
 		limit := stop
@@ -150,14 +151,8 @@ func barePathEndInLog(line string, from, closer int) int {
 			return limit
 		}
 		next := limit + 1
-		if hard < 0 {
-			hard = logPathStopFrom(line, next)
-		}
-		for hard+1 < len(line) && softStop(line, hard) {
-			hard = logPathStopFrom(line, hard+1)
-		}
-		more := logPathGoesOn.FindStringIndex(line[next:hard])
-		if more == nil {
+		more := logPathGoesOn.FindStringIndex(line[next:])
+		if more == nil || hardStopIn(line, next, next+more[1]) {
 			return limit
 		}
 		from, closer = next+more[1], -1
@@ -170,6 +165,23 @@ func logPathStopFrom(line string, from int) int {
 		return from + loc[0]
 	}
 	return len(line)
+}
+
+// hardStopIn reports whether a logPathStop other than ": " and "; " starts in line[from:to].
+func hardStopIn(line string, from, to int) bool {
+	// A stop may need the character after its separator to match.
+	window := line[:min(to+utf8.UTFMax, len(line))]
+	for from < to {
+		stop := logPathStopFrom(window, from)
+		if stop >= to {
+			return false
+		}
+		if stop+1 >= len(window) || !softStop(window, stop) {
+			return true
+		}
+		from = stop + 1
+	}
+	return false
 }
 
 // softStop reports whether the logPathStop at i is ": " or "; ".

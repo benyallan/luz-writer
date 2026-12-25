@@ -33,6 +33,15 @@ func TestRedactLogLine(t *testing.T) {
 		{"semicolon in a folder", `(/mnt/Notes; old; secret/book.tex) x`, `(<path>) x`},
 		{"text after a colon", `cannot open /mnt/My Drive/x: No such file`, `cannot open <path>: No such file`},
 		{"extension and brackets in a folder", `(/mnt/old.tex (secret)/file.tex) x`, `(<path>) x`},
+		{"words after brackets in a folder", `(C:\Users\Ana\Notas; livro (final) secret\book.tex (./a.tex`, `(<path> (./a.tex`},
+		{"extension, brackets and words", `(/mnt/old.tex (b) secret/book.tex) x`, `(<path>) x`},
+		{"path after a semicolon", `/mnt/x; see /mnt/y.tex now`, `<path>; see <path> now`},
+		{"network paths", `(\\srv\My a.tex) \\srv\b.tex c`, `(<path>) <path> c`},
+		{"folder named like a file", `(/mnt/a.tex/secret (b)) x`, `(<path>) x`},
+		{"accent after an extension", `(/mnt/a.texé/secret (b)) x`, `(<path>) x`},
+		{"quote after a semicolon", `/mnt/My x; "a/b" c`, `<path>; "a/b" c`},
+		{"quote after two semicolons", `/mnt/My x; y; "a/b" c`, `<path>; y; "a/b" c`},
+		{"windows path after a semicolon", `D:\My x; see c:/z (w)`, `<path>; see <path>`},
 		{"files side by side", `(/mnt/a.tex (./c.tex)(./d.tex)) x`, `(<path> (./c.tex)(./d.tex)) x`},
 		{"closing bracket in a folder", `(/mnt/x) secret/book.tex) y`, `(<path>) y`},
 		{"tex quotes", "File `/mnt/Bob's Drive/a b' not found.", "File `<path>' not found."},
@@ -91,7 +100,7 @@ func TestRedactLog_HomeStaysReadable(t *testing.T) {
 
 func TestRedactLogLine_LinearTime(t *testing.T) {
 	t.Parallel()
-	for _, unit := range []string{"(/a ", "/a b ", "`/a ", "/a.tex b/", `"/a`, "[/x)", "/a.tex.b ", "(/a.tex ", "x.tex ", "x: y/", "x (b)/", "a; b"} {
+	for _, unit := range []string{"(/a ", "/a b ", "`/a ", "/a.tex b/", `"/a`, "[/x)", "/a.tex.b ", "(/a.tex ", "x.tex ", "x: y/", "x (b)/", "a; b", ";/a: (", ".tex.tex.tex \\\\h\\a", ":/a.tex", "'/a.tex", "/a<.tex", "é/.tex"} {
 		line := "/q" + strings.Repeat(unit, 20_000) + "y/"
 		start := time.Now()
 		redactLogLine(line)
