@@ -159,8 +159,9 @@ export const useDocumentsStore = defineStore('documents', () => {
     useWorkspaceStore().lastError = err
   }
 
-  function load(nodeId: string): Promise<void> {
-    const run = loadNow(nodeId)
+  /** `edits`: the edit counter whose text the load may replace; text typed later is a conflict. */
+  function load(nodeId: string, edits = internal(nodeId).edits): Promise<void> {
+    const run = loadNow(nodeId, edits)
     const i = internals.get(nodeId)
     if (i) {
       i.loading = run
@@ -171,12 +172,11 @@ export const useDocumentsStore = defineStore('documents', () => {
     return run
   }
 
-  async function loadNow(nodeId: string): Promise<void> {
+  async function loadNow(nodeId: string, edits: number): Promise<void> {
     const entry = entries.get(nodeId)
     if (!entry) return
     const i = internal(nodeId)
     const seq = ++i.loadSeq
-    const edits = i.edits
     i.announced = 0
     i.reloading = entry.status === 'ready'
     try {
@@ -362,8 +362,10 @@ export const useDocumentsStore = defineStore('documents', () => {
     const i = internal(nodeId)
     // Calls off a Keep mine that waits for the running save: its write would land after this load.
     i.choice += 1
+    // The author drops the text there is now, not what they type while the save ends (LW-271).
+    const { edits } = i
     await i.inflight
-    await load(nodeId)
+    await load(nodeId, edits)
   }
 
   /**

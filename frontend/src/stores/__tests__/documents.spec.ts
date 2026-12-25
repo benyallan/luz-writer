@@ -663,6 +663,31 @@ describe('useDocumentsStore: more than one window (LW-256)', () => {
     expect(e.conflict).toBe(false)
   })
 
+  it('text typed after Load theirs, while a save ends, is kept as a conflict (LW-271)', async () => {
+    const s = useDocumentsStore()
+    const e = await ready(s)
+    const saves = hold(SAVE)
+    s.update('n1', para('mine'), 'p')
+    const saving = s.flush('n1')
+    await settle()
+    fromOther(3)
+    t.handlers[LOAD] = () => nodeDoc('n1', 'theirs', 3)
+    const loading = s.loadTheirs('n1')
+    s.update('n1', para('mine, and more'), 'p')
+    saves[0]!(2)
+    await Promise.all([saving, loading])
+    expect(docOf(e.document!)).toEqual(para('mine, and more'))
+    expect(e.conflict).toBe(true)
+    expect(e.dirty).toBe(true)
+    expect(t.saves()).toHaveLength(1)
+
+    // Asked again, the author can still take the other version.
+    await s.loadTheirs('n1')
+    expect(docOf(e.document!)).toEqual(para('theirs'))
+    expect(e.conflict).toBe(false)
+    expect(e.dirty).toBe(false)
+  })
+
   it('Keep mine calls off a Load theirs that is still running', async () => {
     const s = useDocumentsStore()
     const e = await ready(s)
