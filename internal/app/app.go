@@ -66,6 +66,9 @@ type Options struct {
 	// Quit quits the app, once the window answers a held close or closeGrace ends. Nil means
 	// OnBeforeClose never holds a close.
 	Quit QuitFunc
+	// Show brings the main window back when it is minimised or hidden, so that the author sees
+	// the question of a held close. Nil means nothing is shown.
+	Show func(ctx context.Context)
 	// OnEvent subscribes to the main window's runtime events (CloseGuardReadyEvent and its
 	// answers to a held close). Nil means the window's readiness is never known: a close is held
 	// and the app quits after closeGrace.
@@ -94,6 +97,7 @@ type App struct {
 	emit    EmitFunc
 	dialog  DirectoryDialogFunc
 	quit    QuitFunc
+	show    func(ctx context.Context)
 	onEvent OnEventFunc
 	// afterFunc schedules OnBeforeClose's fallback quit and returns its stop function;
 	// time.AfterFunc outside tests.
@@ -117,6 +121,8 @@ type App struct {
 	closing bool
 	// closeSeq counts those requests, so a late fallback cannot answer a newer one.
 	closeSeq int
+	// terminating is set by Terminate: a held close quits, as nobody may be there to answer.
+	terminating bool
 	// mayClose is set once the app is to quit: the next close goes through.
 	mayClose bool
 	// guardReady is set when the window reports its close guard (CloseGuardReadyEvent).
@@ -207,6 +213,7 @@ func New(opts Options) (*App, error) {
 		emit:       opts.Emit,
 		dialog:     opts.OpenDirectoryDialog,
 		quit:       opts.Quit,
+		show:       opts.Show,
 		onEvent:    opts.OnEvent,
 		afterFunc:  func(d time.Duration, f func()) func() bool { return time.AfterFunc(d, f).Stop },
 		Document:   document,
@@ -266,10 +273,31 @@ func (a *App) OnStartup(ctx context.Context) {
 		})
 		a.onEvent(ctx, CloseHeldEvent, func(...any) {
 			a.mu.Lock()
-			defer a.mu.Unlock()
 			a.closing = false
 			a.stopFallbackLocked()
+			terminating := a.terminating
+			a.mu.Unlock()
+			if terminating {
+				a.quitIf(ctx, func() bool { return true })
+			} else if a.show != nil {
+				a.show(ctx)
+			}
 		})
+	}
+}
+
+// Terminate quits the app because the system asks for it (SIGTERM at logout, Ctrl+C): the window
+// saves what it can, and text that cannot be saved does not keep the app open (LW-280). Before
+// OnStartup it does nothing: Wails handles the signal too.
+func (a *App) Terminate() {
+	a.mu.Lock()
+	a.terminating = true
+	ctx, quit := a.uiCtx, a.quit
+	a.mu.Unlock()
+	// A close already held goes on; otherwise, also while the question is open, this asks the
+	// window to save again.
+	if ctx != nil && quit != nil {
+		quit(ctx)
 	}
 }
 
@@ -289,7 +317,7 @@ func (a *App) pickDirectory(title string) (string, error) {
 
 // OnBeforeClose is the wails.Run OnBeforeClose hook (LW-204, LW-278). A close request is held:
 // the main window receives BeforeCloseEvent, saves its pending edits and answers. CloseReadyEvent
-// quits the app; CloseHeldEvent keeps it open. Without an answer within closeGrace (no frontend,
+// quits the app; CloseHeldEvent keeps it open, unless the system asked to end it (Terminate). Without an answer within closeGrace (no frontend,
 // a frozen window) the app quits anyway. More close requests meanwhile are held too. Without Emit
 // or Quit nothing is held.
 func (a *App) OnBeforeClose(ctx context.Context) (prevent bool) {

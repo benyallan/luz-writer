@@ -459,6 +459,58 @@ func TestApp_OnShutdownWaitsForSaveInProgress(t *testing.T) {
 	}
 }
 
+// LW-280: the system ends the app (SIGTERM) also when some text cannot be saved, whether the close
+// is new, already held, or waiting for the author's answer. The window still saves first.
+func TestTerminate_DoesNotWaitForTheAuthor(t *testing.T) {
+	ctx := context.Background()
+	for name, before := range map[string]func(w *closeWindow){
+		"app in use":    func(*closeWindow) {},
+		"close held":    func(w *closeWindow) { w.OnBeforeClose(ctx) },
+		"question open": func(w *closeWindow) { w.OnBeforeClose(ctx); w.answer[CloseHeldEvent]() },
+	} {
+		t.Run(name, func(t *testing.T) {
+			w := newCloseWindow(t)
+			before(w)
+			shows := 0
+			w.show = func(context.Context) { shows++ }
+			w.Terminate()
+			if w.asked == 0 || w.quits != 0 {
+				t.Fatalf("asked the window to save %d times and quit %d times before its answer", w.asked, w.quits)
+			}
+			w.answer[CloseHeldEvent]()
+			if w.quits != 1 || shows != 0 {
+				t.Fatalf("quit %d times, showed the window %d times, want 1 and 0", w.quits, shows)
+			}
+		})
+	}
+}
+
+func TestTerminate_BeforeStartupDoesNothing(t *testing.T) {
+	a := newApp(t, nil)
+	a.quit = func(context.Context) { t.Fatal("quit called without a window") }
+	a.Terminate()
+}
+
+// LW-280: the author must see the question, so a held close shows the window; a close that quits
+// does not.
+func TestOnBeforeClose_HeldShowsTheWindow(t *testing.T) {
+	w := newCloseWindow(t)
+	shows := 0
+	w.show = func(context.Context) { shows++ }
+	w.OnBeforeClose(context.Background())
+	if shows != 0 {
+		t.Fatal("window shown before its answer")
+	}
+	w.answer[CloseHeldEvent]()
+	if shows != 1 || w.quits != 0 {
+		t.Fatalf("showed the window %d times and quit %d times, want 1 and 0", shows, w.quits)
+	}
+	w.answer[CloseReadyEvent]()
+	if shows != 1 {
+		t.Fatal("window shown while quitting")
+	}
+}
+
 // LW-214: shutdown stops a fallback quit that is still pending.
 func TestOnShutdown_StopsTheFallback(t *testing.T) {
 	w := newCloseWindow(t)
