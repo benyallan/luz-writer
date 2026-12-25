@@ -5,7 +5,7 @@
 // project:manifest-updated (through the workspace store) while it has no unsaved edits.
 // Unsaved edits veto a project switch (they would be saved into the other project); after a
 // switch the draft is the new project's list (LW-213).
-import { defineStore } from 'pinia'
+import { acceptHMRUpdate, defineStore } from 'pinia'
 import { computed, ref, watch } from 'vue'
 import { ExportBridge, toBridgeError, type BridgeError, type workspace as models } from '../bridge'
 import { newUlid } from '../utils/ulid'
@@ -375,3 +375,5 @@ export const useExportProfilesStore = defineStore('exportProfiles', () => {
 
   return { draft, dirty, saving, error, compositions, compositionModes, problems, invalidCount, canSave, get, savedSlug, create, duplicate, remove, update, save, revert, takenSlugs }
 })
+
+if (import.meta.hot) import.meta.hot.accept(acceptHMRUpdate(useExportProfilesStore, import.meta.hot))

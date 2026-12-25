@@ -13,7 +13,7 @@
 // - Removed nodes (LW-188): when a manifest of the same project no longer holds some nodes (a
 //   delete, here or in another window), `onNodesRemoved` hooks drop their state, then every
 //   node-editor tab showing one of them is closed.
-import { defineStore } from 'pinia'
+import { acceptHMRUpdate, defineStore } from 'pinia'
 import { computed, ref, shallowRef } from 'vue'
 import { ProjectBridge, isBridgeError, toBridgeError, useLuzEvent, type BridgeError } from '../bridge'
 import {
@@ -249,3 +249,5 @@ export const useWorkspaceStore = defineStore('workspace', () => {
     onNodesRemoved,
   }
 })
+
+if (import.meta.hot) import.meta.hot.accept(acceptHMRUpdate(useWorkspaceStore, import.meta.hot))

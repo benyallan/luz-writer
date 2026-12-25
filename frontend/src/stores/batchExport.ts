@@ -25,7 +25,7 @@
 //   cancelled error (details.cancelled), shown as "cancelled".
 // - I-01: export:completed carries the output's project-relative path. Its file name is shown;
 //   the path only goes back to Go, in RevealExport ("Show in folder").
-import { defineStore } from 'pinia'
+import { acceptHMRUpdate, defineStore } from 'pinia'
 import { computed, ref, shallowRef } from 'vue'
 import { ExportBridge, toBridgeError, useLuzEvent, type BridgeError } from '../bridge'
 import { useWorkspaceStore } from './workspace'
@@ -433,3 +433,5 @@ export const useBatchExportStore = defineStore('batchExport', () => {
     runOf, nodeTitle, check, run, cancel, reveal, reset,
   }
 })
+
+if (import.meta.hot) import.meta.hot.accept(acceptHMRUpdate(useBatchExportStore, import.meta.hot))

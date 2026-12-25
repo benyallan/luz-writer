@@ -25,7 +25,7 @@
 //   dropped without saving.
 // - Every content change bumps `rev` and records its `source`, so each editor applies changes
 //   that came from elsewhere (another pane, a reload) and ignores its own.
-import { defineStore } from 'pinia'
+import { acceptHMRUpdate, defineStore } from 'pinia'
 import { reactive, toRaw } from 'vue'
 import { DocumentBridge, toBridgeError, useLuzEvent, windowId, type ast, type BridgeError } from '../bridge'
 import type { NodeItem } from '../types/manifest'
@@ -433,3 +433,5 @@ export const useDocumentsStore = defineStore('documents', () => {
 
   return { entries, acquire, release, update, flush, flushAll, keepMine, loadTheirs, get }
 })
+
+if (import.meta.hot) import.meta.hot.accept(acceptHMRUpdate(useDocumentsStore, import.meta.hot))

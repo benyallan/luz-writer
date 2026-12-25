@@ -4,7 +4,7 @@
 // The form edits the preamble fields of an export profile (engineId, preambleSource,
 // customPreamblePath, preambleValues): that is what export reads. Saving the profile is the
 // profiles manager's job (LW-100, SaveExportProfiles); this module never saves anything.
-import { defineStore } from 'pinia'
+import { acceptHMRUpdate, defineStore } from 'pinia'
 import { computed, getCurrentScope, onScopeDispose, ref, shallowRef } from 'vue'
 import { TypographyBridge, toBridgeError, type BridgeError, type engines, type solver } from '../bridge'
 
@@ -253,3 +253,5 @@ export async function switchEngine(
   }
   return { config: { ...config, engineId, preambleValues: kept }, dropped, result }
 }
+
+if (import.meta.hot) import.meta.hot.accept(acceptHMRUpdate(usePreambleStore, import.meta.hot))
