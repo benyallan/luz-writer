@@ -244,6 +244,10 @@ func (e *Emitter) sectionTeX(n ast.Node, path string, a blockAttrs, cmd string, 
 		} else if needsShortTitle(n.Content) {
 			// Written even when plain is empty: without it a title that is only a note
 			// puts the note in the TOC, the running heads and the bookmarks (LW-154).
+			// memoir takes an empty short title as a missing one, so it gets a \space (LW-260).
+			if plain == "" {
+				plain = `\space`
+			}
 			b.WriteString(optArg(plain))
 		}
 	}
