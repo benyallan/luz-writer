@@ -254,10 +254,10 @@ func TestEmitDocument_AnnotationOnlyHeading(t *testing.T) {
 	d := nodeDoc(para(toc("chapter", true), anchorNode("K")))
 	d.Annotations = []ast.Annotation{ann("N1", "l", "K", "note")}
 	for mode, want := range map[string]string{
-		ModeOmit:     `\chapter[]{}`,
-		ModeFootnote: `\chapter[]{\footnote{note}}`,
-		ModeEndnote:  `\chapter[]{\endnote{note}}`,
-		ModeMargin:   `\chapter[]{\marginnote{note}}`,
+		ModeOmit:     `\chapter[\space]{}`,
+		ModeFootnote: `\chapter[\space]{\footnote{note}}`,
+		ModeEndnote:  `\chapter[\space]{\endnote{note}}`,
+		ModeMargin:   `\chapter[\space]{\marginnote{note}}`,
 	} {
 		body, _, err := EmitDocument(d, EmitOptions{AnnotationModes: map[string]string{"l": mode}})
 		if err != nil {

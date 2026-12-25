@@ -22,7 +22,7 @@ import (
 // (the options the endnotes and marginnote features need, D-10), in catalog
 // weight order. With both packages loaded the core.luz_macros fallbacks for
 // \endnote and \marginnote never run.
-func annotationPreamble(t *testing.T, engine string) string {
+func annotationPreamble(t *testing.T, engine, class string) string {
 	t.Helper()
 	ids := []string{solver.CoreXcolor, solver.CoreGraphicx, solver.CoreBooktabs, solver.CoreTabularx, solver.CoreUlem,
 		solver.CoreLuzMacros, solver.CoreEndnotes, solver.CoreMarginnotes, solver.CoreHyperref}
@@ -31,7 +31,7 @@ func annotationPreamble(t *testing.T, engine string) string {
 		byID[o.ID] = o
 	}
 	var b strings.Builder
-	b.WriteString("\\documentclass{book}\n")
+	b.WriteString("\\documentclass{" + class + "}\n")
 	for _, id := range ids {
 		o, ok := byID[id]
 		if !ok {
@@ -63,7 +63,7 @@ func TestAnnotationGoldens_TeXSmoke(t *testing.T) {
 	if err != nil || len(goldens) == 0 {
 		t.Fatalf("no goldens: %v", err)
 	}
-	preamble := annotationPreamble(t, "lualatex")
+	preamble := annotationPreamble(t, "lualatex", "book")
 	for _, g := range goldens {
 		name := strings.TrimSuffix(filepath.Base(g), ".golden")
 		t.Run(name, func(t *testing.T) {
@@ -105,8 +105,8 @@ func TestAnnotationGoldens_TeXSmoke(t *testing.T) {
 }
 
 // TestNoteOnlyHeadings_TeXSmoke compiles headings whose only content is a note, with a TOC and
-// hyperref, on every engine (LW-154): the note must appear in none of the TOC, the running
-// heads and the bookmarks. Opt-in, like TestAnnotationGoldens_TeXSmoke.
+// hyperref, on every engine, in book and in memoir (LW-154, LW-260): the note must appear in
+// none of the TOC, the running heads and the bookmarks. Opt-in, like TestAnnotationGoldens_TeXSmoke.
 func TestNoteOnlyHeadings_TeXSmoke(t *testing.T) {
 	if os.Getenv("LUZ_TEX_SMOKE") != "1" {
 		t.Skip("set LUZ_TEX_SMOKE=1 to compile with real TeX engines")
@@ -121,6 +121,8 @@ func TestNoteOnlyHeadings_TeXSmoke(t *testing.T) {
 	footnote := doc(ast.Node{Type: ast.NodeFootnote, Attrs: map[string]any{"id": "F1"}, Content: []ast.Node{{Type: ast.NodeText, Text: "LEAK"}}})
 	anchor := doc(ast.Node{Type: ast.NodeAnnotationAnchor, Attrs: map[string]any{"id": "K"}},
 		ast.Annotation{ID: "N1", Layer: "l", AnchorID: "K", AuthorType: ast.AuthorTypeUser, AuthorID: "u1", Kind: ast.KindComment, Body: "LEAK"})
+	blank := footnote
+	blank.Doc.Content = []ast.Node{{Type: ast.NodeParagraph, Attrs: toc, Content: append([]ast.Node{{Type: ast.NodeText, Text: " "}}, footnote.Doc.Content[0].Content...)}}
 	bodies := map[string]string{}
 	emit := func(name string, d ast.NodeDocument, mode string) {
 		body, _, err := texgen.EmitDocument(d, texgen.EmitOptions{AnnotationModes: map[string]string{"l": mode}})
@@ -133,6 +135,7 @@ func TestNoteOnlyHeadings_TeXSmoke(t *testing.T) {
 		bodies[name] = body
 	}
 	emit("footnote", footnote, texgen.ModeOmit)
+	emit("space-and-footnote", blank, texgen.ModeOmit)
 	for _, mode := range []string{texgen.ModeFootnote, texgen.ModeEndnote, texgen.ModeMargin} {
 		emit("anchor-"+mode, anchor, mode)
 	}
@@ -142,41 +145,43 @@ func TestNoteOnlyHeadings_TeXSmoke(t *testing.T) {
 			t.Logf("%s not installed: skipped", engine)
 			continue
 		}
-		preamble := annotationPreamble(t, engine)
-		for name, body := range bodies {
-			t.Run(engine+"/"+name, func(t *testing.T) {
-				t.Parallel()
-				dir := t.TempDir()
-				src := preamble + "\\begin{document}\n\\tableofcontents\n" + body + "Text.\\newpage Text.\\newpage Text.\n\\theendnotes\n\\end{document}\n"
-				if err := os.WriteFile(filepath.Join(dir, "main.tex"), []byte(src), 0o644); err != nil {
-					t.Fatal(err)
-				}
-				ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
-				defer cancel()
-				for pass := 1; pass <= 2; pass++ {
-					cmd := exec.CommandContext(ctx, bin, "-interaction=nonstopmode", "-halt-on-error", "-no-shell-escape", "main.tex")
-					cmd.Dir = dir
-					if out, err := cmd.CombinedOutput(); err != nil {
-						t.Fatalf("%s pass %d: %v\n%s", engine, pass, err, tail(string(out), 40))
+		for _, class := range []string{"book", "memoir"} {
+			preamble := annotationPreamble(t, engine, class)
+			for name, body := range bodies {
+				t.Run(engine+"/"+class+"/"+name, func(t *testing.T) {
+					t.Parallel()
+					dir := t.TempDir()
+					src := preamble + "\\begin{document}\n\\tableofcontents\n" + body + "Text.\\newpage Text.\\newpage Text.\n\\theendnotes\n\\end{document}\n"
+					if err := os.WriteFile(filepath.Join(dir, "main.tex"), []byte(src), 0o644); err != nil {
+						t.Fatal(err)
 					}
-				}
-				log, err := os.ReadFile(filepath.Join(dir, "main.log"))
-				if err != nil {
-					t.Fatal(err)
-				}
-				if strings.Contains(string(log), "Token not allowed in a PDF string") {
-					t.Error("the bookmark holds TeX that a PDF string cannot")
-				}
-				for _, file := range []string{"main.toc", "main.out"} {
-					raw, err := os.ReadFile(filepath.Join(dir, file))
+					ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+					defer cancel()
+					for pass := 1; pass <= 2; pass++ {
+						cmd := exec.CommandContext(ctx, bin, "-interaction=nonstopmode", "-halt-on-error", "-no-shell-escape", "main.tex")
+						cmd.Dir = dir
+						if out, err := cmd.CombinedOutput(); err != nil {
+							t.Fatalf("%s pass %d: %v\n%s", engine, pass, err, tail(string(out), 40))
+						}
+					}
+					log, err := os.ReadFile(filepath.Join(dir, "main.log"))
 					if err != nil {
 						t.Fatal(err)
 					}
-					if strings.Contains(string(raw), "LEAK") || strings.Contains(string(raw), "note") {
-						t.Errorf("the note reached %s:\n%s", file, raw)
+					if strings.Contains(string(log), "Token not allowed in a PDF string") {
+						t.Error("the bookmark holds TeX that a PDF string cannot")
 					}
-				}
-			})
+					for _, file := range []string{"main.toc", "main.out"} {
+						raw, err := os.ReadFile(filepath.Join(dir, file))
+						if err != nil {
+							t.Fatal(err)
+						}
+						if strings.Contains(string(raw), "LEAK") || strings.Contains(string(raw), "note") {
+							t.Errorf("the note reached %s:\n%s", file, raw)
+						}
+					}
+				})
+			}
 		}
 	}
 }
