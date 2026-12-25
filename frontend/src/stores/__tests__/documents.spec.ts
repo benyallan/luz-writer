@@ -878,3 +878,80 @@ describe('useDocumentsStore: more than one window (LW-256)', () => {
     expect(e.dirty).toBe(false)
   })
 })
+
+describe('useDocumentsStore: a save that fails (LW-277)', () => {
+  const SAVE = 'DocumentBridge.SaveNodeDocument'
+  const full = () => {
+    throw { code: 'ERR_INTERNAL', message: 'disk full' }
+  }
+  const closed = () => t.calls.some(([m]) => m === 'ProjectBridge.CloseProject')
+
+  it('refuses to close the project, naming the node and the reason, until the text is saved', async () => {
+    const ws = useWorkspaceStore()
+    ws.manifest = { projectId: 'p1', tree: [{ id: 'n1', title: 'Chapter One', children: [] }] } as unknown as ProjectManifest
+    const s = useDocumentsStore()
+    const e = await ready(s)
+    const save = t.handlers[SAVE]!
+    t.handlers[SAVE] = full
+    s.update('n1', para('mine'), 'p')
+    await ws.closeProject()
+    expect(closed()).toBe(false)
+    expect(ws.manifest?.projectId).toBe('p1')
+    expect(ws.lastError?.message).toContain('“Chapter One” (disk full)')
+    expect(docOf(e.document!)).toEqual(para('mine'))
+
+    t.handlers[SAVE] = save
+    await ws.closeProject()
+    expect(closed()).toBe(true)
+    expect((t.saves().at(-1)![0] as { doc: DocJSON }).doc).toEqual(para('mine'))
+  })
+
+  it('closing the last tab keeps the text; opening the node again shows it and saves it', async () => {
+    const s = useDocumentsStore()
+    await ready(s)
+    const save = t.handlers[SAVE]!
+    t.handlers[SAVE] = full
+    s.update('n1', para('mine'), 'p')
+    await s.release('n1')
+    expect(useWorkspaceStore().lastError?.message).toBe('disk full')
+
+    t.handlers[SAVE] = save
+    vi.useFakeTimers()
+    const e = s.acquire('n1')
+    expect(docOf(e.document!)).toEqual(para('mine'))
+    expect(t.loads()).toBe(1)
+    await vi.advanceTimersByTimeAsync(SAVE_DELAY_MS)
+    expect((t.saves().at(-1)![0] as { doc: DocJSON }).doc).toEqual(para('mine'))
+    expect(e.dirty).toBe(false)
+    await s.release('n1')
+    expect(s.entries.size).toBe(0)
+  })
+
+  it('opening a node again while its reload still runs saves nothing over the other version', async () => {
+    const s = useDocumentsStore()
+    const e = await ready(s)
+    vi.useFakeTimers()
+    t.handlers['DocumentBridge.LoadNodeDocument'] = () => new Promise(() => {})
+    t.emit('document:updated', { nodeId: 'n1', originWindowId: 'w2', revision: 2 }, 'w2')
+    s.update('n1', para('typed during the reload'), 'p')
+    const closing = s.release('n1')
+    await vi.advanceTimersByTimeAsync(RELOAD_WAIT_MS)
+    await closing
+    expect(s.acquire('n1')).toBe(e)
+    await vi.advanceTimersByTimeAsync(SAVE_DELAY_MS * 2)
+    expect(t.saves()).toEqual([])
+    expect(docOf(e.document!)).toEqual(para('typed during the reload'))
+  })
+
+  it('flushAll, which also runs when the app quits, saves the text of a closed tab', async () => {
+    const s = useDocumentsStore()
+    await ready(s)
+    const save = t.handlers[SAVE]!
+    t.handlers[SAVE] = full
+    s.update('n1', para('mine'), 'p')
+    await s.release('n1')
+    t.handlers[SAVE] = save
+    await s.flushAll()
+    expect((t.saves().at(-1)![0] as { doc: DocJSON }).doc).toEqual(para('mine'))
+  })
+})

@@ -24,6 +24,8 @@
 // - Project switch (LW-213): before it, pending edits are saved while the old project is still
 //   open, and unresolved conflicts with local edits veto the switch; after it, every entry is
 //   dropped without saving.
+// - A save that fails loses nothing (LW-277): the text vetoes the switch too, and closing the last
+//   pane keeps the entry. Opening the node again shows the text and tries to save it.
 // - Every content change bumps `rev` and records its `source`, so each editor applies changes
 //   that came from elsewhere (another pane, a reload) and ignores its own.
 import { acceptHMRUpdate, defineStore } from 'pinia'
@@ -212,7 +214,8 @@ export const useDocumentsStore = defineStore('documents', () => {
 
   /** Starts using nodeId's document (loads it on first use). Returns the shared entry. */
   function acquire(nodeId: string): DocumentEntry {
-    internal(nodeId).refs += 1
+    const i = internal(nodeId)
+    i.refs += 1
     let entry = entries.get(nodeId)
     if (!entry) {
       entries.set(nodeId, {
@@ -229,14 +232,17 @@ export const useDocumentsStore = defineStore('documents', () => {
       })
       entry = entries.get(nodeId) as DocumentEntry
       void load(nodeId)
+    } else if (entry.dirty && !i.reloading) {
+      // Kept by release(): try its save again. Nothing is saved while it is in conflict.
+      schedule(nodeId, i)
     }
     return entry
   }
 
   /**
    * Stops using nodeId's document; the last user saves pending edits and drops the entry. An
-   * entry in conflict with unsaved edits is kept (its edits are not saved over the remote
-   * version, nor discarded): acquiring the node again shows the conflict.
+   * entry with edits that could not be saved is kept: acquiring the node again shows them, and
+   * the conflict if that was the reason.
    */
   async function release(nodeId: string): Promise<void> {
     const i = internals.get(nodeId)
@@ -252,7 +258,7 @@ export const useDocumentsStore = defineStore('documents', () => {
     if (entry?.conflict) await i.inflight
     // Also the save of a Keep mine that was waiting for that one: Go may refuse it (LW-272).
     if (!entry?.conflict) await flush(nodeId)
-    if (entry?.conflict && entry.dirty) return
+    if (entry?.dirty) return
     if (i.refs === 0) {
       cancelTimer(nodeId)
       entries.delete(nodeId)
@@ -397,11 +403,14 @@ export const useDocumentsStore = defineStore('documents', () => {
   /** Saves every entry with pending edits, each once its running remote reload has decided;
    *  an entry whose reload is still running after RELOAD_WAIT_MS is left unsaved. */
   async function flushAll(): Promise<void> {
-    await Promise.all([...entries.keys()].map(async (id) => {
-      const i = internals.get(id)
-      if (i && !(await reloadSettled(i))) return
-      await flush(id)
-    }))
+    do {
+      await Promise.all([...entries.keys()].map(async (id) => {
+        const i = internals.get(id)
+        if (i && !(await reloadSettled(i))) return
+        await flush(id)
+      }))
+      // Again while a save runs: a Keep mine clicked meanwhile starts its own (LW-272).
+    } while ([...internals.values()].some((i) => i.inflight))
   }
 
   function get(nodeId: string): DocumentEntry | undefined {
@@ -411,20 +420,23 @@ export const useDocumentsStore = defineStore('documents', () => {
   const workspace = useWorkspaceStore()
 
   // Before a project switch: save what can be saved while the old project is still open; local
-  // edits in conflict cannot be saved nor dropped silently, so they veto the switch.
+  // edits that are left cannot be dropped silently, so they veto the switch.
   workspace.onBeforeProjectSwitch(async () => {
-    // Again while a save runs: a Keep mine clicked meanwhile starts its own (LW-272).
-    do await flushAll()
-    while ([...internals.values()].some((i) => i.inflight))
-    const reloading = [...entries.values()].filter((e) => e.dirty && internals.get(e.nodeId)?.reloading)
+    await flushAll()
+    const unsaved = [...entries.values()].filter((e) => e.dirty)
+    const reloading = unsaved.filter((e) => internals.get(e.nodeId)?.reloading)
     if (reloading.length > 0) {
       const titles = reloading.map((e) => `“${nodeTitle(e.nodeId)}”`).join(', ')
       return `${titles} is still reloading a change from another window: try again in a moment.`
     }
-    const blocked = [...entries.values()].filter((e) => e.conflict && e.dirty)
-    if (blocked.length === 0) return null
-    const titles = blocked.map((e) => `“${nodeTitle(e.nodeId)}”`).join(', ')
-    return `Unresolved conflicting edits in ${titles}: open it and choose Keep mine or Load theirs before switching project.`
+    const blocked = unsaved.filter((e) => e.conflict)
+    if (blocked.length > 0) {
+      const titles = blocked.map((e) => `“${nodeTitle(e.nodeId)}”`).join(', ')
+      return `Unresolved conflicting edits in ${titles}: open it and choose Keep mine or Load theirs before switching project.`
+    }
+    if (unsaved.length === 0) return null
+    const failed = unsaved.map((e) => `“${nodeTitle(e.nodeId)}”${e.error ? ` (${e.error.message})` : ''}`).join(', ')
+    return `Could not save ${failed}. The project stays open so that the text is not lost: try again.`
   }, 'documents')
 
   // Deleted nodes (LW-188): their file is gone, so a save could only fail. Drop their entries

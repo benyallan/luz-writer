@@ -5,6 +5,7 @@ import { nextTick } from 'vue'
 import { EditorView } from '@tiptap/pm/view'
 import { setTransport, type Transport } from '../../../bridge'
 import { SAVE_DELAY_MS, useDocumentsStore, type DocJSON } from '../../../stores/documents'
+import { useWorkspaceStore } from '../../../stores/workspace'
 import { requestAnchor } from '../../../editor/revealAnchor'
 import type { WorkspaceTab } from '../../../layout/types'
 import { resolveTabKind } from '../../layout/tabRegistry'
@@ -201,6 +202,19 @@ describe('NodeEditorTab', () => {
     await flushPromises()
     expect(text(w)).toBe('Third version')
     expect(w.find('[data-testid="luz-node-editor-conflict"]').exists()).toBe(false)
+  })
+
+  it('is inert while a project is being opened or closed (LW-277)', async () => {
+    const w = mountTab('t1')
+    await flushPromises()
+    const inert = () => w.get('[data-testid="luz-node-editor"]').attributes('inert') !== undefined
+    expect(inert()).toBe(false)
+    useWorkspaceStore().busy = true
+    await nextTick()
+    expect(inert()).toBe(true)
+    useWorkspaceStore().busy = false
+    await nextTick()
+    expect(inert()).toBe(false)
   })
 
   it('ignores its own echo', async () => {
