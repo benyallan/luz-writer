@@ -36,8 +36,17 @@ type QuitFunc func(ctx context.Context)
 type OnEventFunc func(ctx context.Context, name string, cb func(data ...any)) func()
 
 // BeforeCloseEvent is the Wails runtime event (not an EventHub topic) that asks the main window
-// to save its pending edits and then quit (LW-204, frontend/src/lifecycle/closeGuard.ts).
+// to save its pending edits and then answer with CloseReadyEvent or CloseHeldEvent (LW-204,
+// LW-278, frontend/src/lifecycle/closeGuard.ts).
 const BeforeCloseEvent = "app:before-close"
+
+// CloseReadyEvent is the window's answer that the app may quit: everything is saved, or the
+// author chose to quit without saving.
+const CloseReadyEvent = "app:close-ready"
+
+// CloseHeldEvent is the window's answer that some text could not be saved: it asks the author,
+// and the app stays open. The next close request asks the window again.
+const CloseHeldEvent = "app:close-held"
 
 // CloseGuardReadyEvent is the Wails runtime event (not an EventHub topic) the main window emits
 // once its close guard listens for BeforeCloseEvent (LW-214). Until it arrives no window can
@@ -47,19 +56,19 @@ const CloseGuardReadyEvent = "app:close-guard-ready"
 // shutdownWriteWait bounds how long OnShutdown waits for node writes in progress (LW-212).
 const shutdownWriteWait = 2 * time.Second
 
-// closeGrace is how long OnBeforeClose waits for the window to quit by itself before quitting
-// anyway. It is longer than the window's own flush timeout.
+// closeGrace is how long OnBeforeClose waits for the window's answer before quitting anyway. It is longer than the window's own flush timeout.
 const closeGrace = 5 * time.Second
 
 // Options configure New.
 type Options struct {
 	// Emit forwards hub events to the main window. Nil means no window (tests, headless).
 	Emit EmitFunc
-	// Quit quits the app; OnBeforeClose uses it when the window does not answer. Nil means
+	// Quit quits the app, once the window answers a held close or closeGrace ends. Nil means
 	// OnBeforeClose never holds a close.
 	Quit QuitFunc
-	// OnEvent subscribes to the main window's runtime events (CloseGuardReadyEvent). Nil means
-	// the window's readiness is never known and OnBeforeClose holds every first close.
+	// OnEvent subscribes to the main window's runtime events (CloseGuardReadyEvent and its
+	// answers to a held close). Nil means the window's readiness is never known: a close is held
+	// and the app quits after closeGrace.
 	OnEvent OnEventFunc
 	// OpenDirectoryDialog backs ProjectBridge's interactive methods (D-40). Nil means no
 	// dialog: those methods fail with ERR_INTERNAL.
@@ -104,8 +113,12 @@ type App struct {
 	started bool
 	// uiCtx is the Wails context of OnStartup; the folder dialog needs it.
 	uiCtx context.Context
-	// closing is set by the first OnBeforeClose: the next close goes through.
+	// closing is set while the window is asked whether the app may quit.
 	closing bool
+	// closeSeq counts those requests, so a late fallback cannot answer a newer one.
+	closeSeq int
+	// mayClose is set once the app is to quit: the next close goes through.
+	mayClose bool
 	// guardReady is set when the window reports its close guard (CloseGuardReadyEvent).
 	guardReady bool
 	// stopFallback stops the fallback quit of OnBeforeClose; nil when none is pending.
@@ -248,6 +261,13 @@ func (a *App) OnStartup(ctx context.Context) {
 			a.guardReady = true
 			a.mu.Unlock()
 		})
+		a.onEvent(ctx, CloseReadyEvent, func(...any) { a.quitNow(ctx) })
+		a.onEvent(ctx, CloseHeldEvent, func(...any) {
+			a.mu.Lock()
+			defer a.mu.Unlock()
+			a.closing = false
+			a.stopFallbackLocked()
+		})
 	}
 }
 
@@ -265,28 +285,47 @@ func (a *App) pickDirectory(title string) (string, error) {
 	return a.dialog(ctx, title)
 }
 
-// OnBeforeClose is the wails.Run OnBeforeClose hook (LW-204). The first close request is held:
-// the main window receives BeforeCloseEvent, saves its pending edits and calls the runtime
-// Quit, whose close this hook then lets through. If the window does not quit within
-// closeGrace (no frontend, a hung save), the app quits anyway. Without Emit or Quit nothing is
-// held.
+// OnBeforeClose is the wails.Run OnBeforeClose hook (LW-204, LW-278). A close request is held:
+// the main window receives BeforeCloseEvent, saves its pending edits and answers. CloseReadyEvent
+// quits the app; CloseHeldEvent keeps it open. Without an answer within closeGrace (no frontend,
+// a frozen window) the app quits anyway. More close requests meanwhile are held too. Without Emit
+// or Quit nothing is held.
 func (a *App) OnBeforeClose(ctx context.Context) (prevent bool) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if a.closing {
-		// The window's own Quit after saving: the fallback quit is no longer needed.
-		a.stopFallbackLocked()
+	if a.mayClose || a.emit == nil || a.quit == nil || (a.onEvent != nil && !a.guardReady) {
+		// Answered, or no window can answer (none, or its close guard is not installed yet).
 		return false
 	}
-	if a.emit == nil || a.quit == nil || (a.onEvent != nil && !a.guardReady) {
-		// No window can answer (none, or its close guard is not installed yet): close now.
-		return false
+	if a.closing {
+		return true
 	}
 	a.closing = true
+	a.closeSeq++
+	seq := a.closeSeq
 	a.emit(ctx, BeforeCloseEvent)
-	quit := a.quit
-	a.stopFallback = a.afterFunc(closeGrace, func() { quit(ctx) })
+	a.stopFallback = a.afterFunc(closeGrace, func() {
+		a.mu.Lock()
+		current := a.closing && a.closeSeq == seq
+		a.mu.Unlock()
+		if current {
+			a.quitNow(ctx)
+		}
+	})
 	return true
+}
+
+// quitNow quits the app; OnBeforeClose lets that close through.
+func (a *App) quitNow(ctx context.Context) {
+	a.mu.Lock()
+	a.mayClose = true
+	a.stopFallbackLocked()
+	quit := a.quit
+	a.mu.Unlock()
+	// Not under the lock: Quit may call OnBeforeClose before it returns.
+	if quit != nil {
+		quit(ctx)
+	}
 }
 
 // stopFallbackLocked stops the pending fallback quit of OnBeforeClose, if any. The caller

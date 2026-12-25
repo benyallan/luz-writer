@@ -292,45 +292,98 @@ func TestApp_NoFolderDialogWithoutOption(t *testing.T) {
 	wantBridgeCode(t, err, bridge.ErrInternal)
 }
 
-// LW-204: the first close is held and the window is asked to save; the close the window then
-// triggers goes through; without an answer the fallback quits after closeGrace.
-func TestOnBeforeClose_HoldsFirstCloseAndAsksTheWindowToSave(t *testing.T) {
-	var mu sync.Mutex
-	var emitted []string
-	emit := func(_ context.Context, name string, _ ...any) {
-		mu.Lock()
-		defer mu.Unlock()
-		emitted = append(emitted, name)
-	}
-	a := newApp(t, emit)
-	quits := 0
-	a.quit = func(context.Context) { quits++ }
-	var scheduled time.Duration
-	var fallback func()
-	a.afterFunc = func(d time.Duration, f func()) func() bool {
-		scheduled, fallback = d, f
-		return func() bool { return true }
-	}
+// closeWindow is an app whose window has a close guard: it records what Go does and answers.
+type closeWindow struct {
+	*App
+	asked, quits int
+	scheduled    time.Duration
+	fallback     func()
+	stops        int
+	answer       map[string]func(...any)
+}
 
+func newCloseWindow(t *testing.T) *closeWindow {
+	t.Helper()
+	w := &closeWindow{answer: map[string]func(...any){}}
+	w.App = newApp(t, func(_ context.Context, name string, _ ...any) {
+		if name == BeforeCloseEvent {
+			w.asked++
+		}
+	})
+	// Like Wails: Quit asks OnBeforeClose and quits only when it lets the close through.
+	w.quit = func(ctx context.Context) {
+		if !w.OnBeforeClose(ctx) {
+			w.quits++
+		}
+	}
+	w.afterFunc = func(d time.Duration, f func()) func() bool {
+		w.scheduled, w.fallback = d, f
+		return func() bool { w.stops++; return true }
+	}
+	w.onEvent = func(_ context.Context, name string, cb func(...any)) func() {
+		w.answer[name] = cb
+		return func() {}
+	}
+	w.OnStartup(context.Background())
+	w.answer[CloseGuardReadyEvent]()
+	return w
+}
+
+// LW-204, LW-278: closes are held while the window saves, also a second click on the close
+// button; the window's answer quits the app.
+func TestOnBeforeClose_HoldsUntilTheWindowAnswers(t *testing.T) {
+	w := newCloseWindow(t)
 	ctx := context.Background()
-	if !a.OnBeforeClose(ctx) {
-		t.Fatal("first close was not held")
+	for range 2 {
+		if !w.OnBeforeClose(ctx) {
+			t.Fatal("close was not held")
+		}
 	}
-	mu.Lock()
-	got := slices.Clone(emitted)
-	mu.Unlock()
-	if !slices.Contains(got, BeforeCloseEvent) {
-		t.Fatalf("emitted %v, want %q", got, BeforeCloseEvent)
+	if w.asked != 1 || w.scheduled != closeGrace {
+		t.Fatalf("asked %d times, fallback after %v", w.asked, w.scheduled)
 	}
-	if scheduled != closeGrace || fallback == nil {
-		t.Fatalf("fallback scheduled after %v", scheduled)
+	w.answer[CloseReadyEvent]()
+	if w.quits != 1 || w.stops != 1 {
+		t.Fatalf("quit %d times, fallback stopped %d times, want 1 and 1", w.quits, w.stops)
 	}
-	if a.OnBeforeClose(ctx) {
-		t.Fatal("second close (the window's Quit) was held")
+}
+
+// LW-278: a held close leaves the app open, whatever the old fallback does; the next close asks
+// again, and the author can still quit without saving.
+func TestOnBeforeClose_HeldKeepsTheAppOpen(t *testing.T) {
+	w := newCloseWindow(t)
+	ctx := context.Background()
+	w.OnBeforeClose(ctx)
+	old := w.fallback
+	w.answer[CloseHeldEvent]()
+	if w.stops != 1 {
+		t.Fatalf("fallback stopped %d times, want 1", w.stops)
 	}
-	fallback()
-	if quits != 1 {
-		t.Fatalf("fallback quit %d times", quits)
+	old()
+	if !w.OnBeforeClose(ctx) || w.asked != 2 {
+		t.Fatalf("the next close was not asked again (asked %d times)", w.asked)
+	}
+	old()
+	if w.quits != 0 {
+		t.Fatal("an old fallback quit the app")
+	}
+	w.answer[CloseHeldEvent]()
+	w.answer[CloseReadyEvent]()
+	if w.quits != 1 {
+		t.Fatalf("quit %d times, want 1", w.quits)
+	}
+}
+
+// A window that does not answer cannot keep the app open, also after an earlier held close.
+func TestOnBeforeClose_QuitsWithoutAnAnswer(t *testing.T) {
+	w := newCloseWindow(t)
+	ctx := context.Background()
+	w.OnBeforeClose(ctx)
+	w.answer[CloseHeldEvent]()
+	w.OnBeforeClose(ctx)
+	w.fallback()
+	if w.quits != 1 {
+		t.Fatalf("fallback quit %d times, want 1", w.quits)
 	}
 }
 
@@ -406,36 +459,13 @@ func TestApp_OnShutdownWaitsForSaveInProgress(t *testing.T) {
 	}
 }
 
-// LW-214: the fallback quit stops once the window's own Quit arrives, and on shutdown.
-func TestOnBeforeClose_StopsFallbackOnNormalQuit(t *testing.T) {
-	a := newApp(t, func(context.Context, string, ...any) {})
-	a.quit = func(context.Context) {}
-	stops := 0
-	a.afterFunc = func(time.Duration, func()) func() bool { return func() bool { stops++; return true } }
-	ctx := context.Background()
-	if !a.OnBeforeClose(ctx) {
-		t.Fatal("first close was not held")
-	}
-	if a.OnBeforeClose(ctx) {
-		t.Fatal("the window's Quit was held")
-	}
-	if stops != 1 {
-		t.Fatalf("fallback stopped %d times after the window quit, want 1", stops)
-	}
-	a.OnShutdown(ctx)
-	if stops != 1 {
-		t.Fatalf("fallback stopped again on shutdown: %d", stops)
-	}
-
-	// Shutdown with the fallback still pending stops it.
-	b := newApp(t, func(context.Context, string, ...any) {})
-	b.quit = func(context.Context) {}
-	bStops := 0
-	b.afterFunc = func(time.Duration, func()) func() bool { return func() bool { bStops++; return true } }
-	b.OnBeforeClose(ctx)
-	b.OnShutdown(ctx)
-	if bStops != 1 {
-		t.Fatalf("shutdown stopped the pending fallback %d times, want 1", bStops)
+// LW-214: shutdown stops a fallback quit that is still pending.
+func TestOnShutdown_StopsTheFallback(t *testing.T) {
+	w := newCloseWindow(t)
+	w.OnBeforeClose(context.Background())
+	w.OnShutdown(context.Background())
+	if w.stops != 1 {
+		t.Fatalf("shutdown stopped the pending fallback %d times, want 1", w.stops)
 	}
 }
 
