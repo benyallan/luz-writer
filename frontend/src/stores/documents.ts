@@ -24,6 +24,7 @@
 // - Project switch (LW-213): before it, pending edits are saved while the old project is still
 //   open, and unresolved conflicts with local edits veto the switch; after it, every entry is
 //   dropped without saving.
+// - The same project opened again (LW-282): entries without unsaved edits are loaded again.
 // - A save that fails loses nothing (LW-277): the text vetoes the switch too, and closing the last
 //   pane keeps the entry. Opening the node again shows the text and tries to save it.
 // - Every content change bumps `rev` and records its `source`, so each editor applies changes
@@ -499,6 +500,23 @@ export const useDocumentsStore = defineStore('documents', () => {
     internals.clear()
     entries.clear()
   }, 'documents')
+
+  // The same project was opened again (LW-282): the revisions known here are void, and the files
+  // may have changed. Load what has no unsaved edits; edits are kept and their save decides.
+  workspace.onProjectReopened(async () => {
+    await Promise.all([...entries.keys()].map(reopened))
+  }, 'documents')
+
+  async function reopened(nodeId: string): Promise<void> {
+    const entry = entries.get(nodeId)
+    const i = internals.get(nodeId)
+    if (!entry || !i) return
+    // A save still running may have reached the project as it was before.
+    while (i.inflight) await i.inflight
+    if (entries.get(nodeId) !== entry) return
+    if (!entry.dirty) await load(nodeId)
+    else if (!entry.conflict && !i.reloading) schedule(nodeId, i)
+  }
 
   function nodeTitle(nodeId: string): string {
     const find = (nodes: NodeItem[]): NodeItem | undefined => {
