@@ -104,6 +104,16 @@ describe('content pasted in its own chapter', () => {
     expect(editor.view.someProp('transformPasted', (f) => f(slice, editor.view, false))).toBe(slice)
   })
 
+  it('a block dragged inside the editor keeps its ids after a paste that failed (LW-262)', () => {
+    const editor = makeEditor(B, RICH, { type: 'paragraph' })
+    // An item that starts with a list cannot be closed: ProseMirror throws after reading the HTML.
+    const broken = '<li data-luz-source="A" data-pm-slice="4 0 []"><ul><li><p>deep</p></li></ul></li>'
+    expect(() => pasteAtEnd(editor, broken)).toThrow('invalid content')
+    editor.view.dom.dispatchEvent(new Event('dragstart', { bubbles: true, cancelable: true }))
+    const slice = editor.state.doc.slice(0, 10)
+    expect(editor.view.someProp('transformPasted', (f) => f(slice, editor.view, false))).toBe(slice)
+  })
+
   it('cut and paste keeps every id, in the same editor and in a new one', () => {
     const editor = makeEditor(A, RICH, para('last'))
     const size = editor.state.doc.firstChild!.nodeSize
