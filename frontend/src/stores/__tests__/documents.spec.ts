@@ -943,6 +943,27 @@ describe('useDocumentsStore: a save that fails (LW-277)', () => {
     expect(docOf(e.document!)).toEqual(para('typed during the reload'))
   })
 
+  it('unsaved names the text that is not saved, and why (LW-278)', async () => {
+    const ws = useWorkspaceStore()
+    ws.manifest = { projectId: 'p1', tree: [{ id: 'n1', title: 'Chapter One', children: [] }] } as unknown as ProjectManifest
+    const s = useDocumentsStore()
+    const e = await ready(s)
+    const reason = () => s.unsaved()[0]?.reason
+    expect(s.unsaved()).toEqual([])
+    const save = t.handlers[SAVE]!
+    s.update('n1', para('mine'), 'p')
+    expect(reason()).toBe('it is not saved yet')
+    t.handlers[SAVE] = full
+    await s.flush('n1')
+    expect(s.unsaved()).toEqual([{ nodeId: 'n1', title: 'Chapter One', reason: 'disk full' }])
+    t.handlers[SAVE] = () => new Promise(() => {})
+    void s.flush('n1')
+    expect(reason()).toBe('it is still being saved')
+    e.conflict = true
+    expect(reason()).toContain('choose Keep mine or Load theirs')
+    t.handlers[SAVE] = save
+  })
+
   it('flushAll, which also runs when the app quits, saves the text of a closed tab', async () => {
     const s = useDocumentsStore()
     await ready(s)

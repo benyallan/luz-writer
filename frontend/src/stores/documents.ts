@@ -31,6 +31,7 @@
 import { acceptHMRUpdate, defineStore } from 'pinia'
 import { reactive, toRaw } from 'vue'
 import { DocumentBridge, toBridgeError, useLuzEvent, windowId, type ast, type BridgeError } from '../bridge'
+import type { UnsavedText } from '../lifecycle/closeGuard'
 import type { NodeItem } from '../types/manifest'
 import { useWorkspaceStore } from './workspace'
 
@@ -413,6 +414,22 @@ export const useDocumentsStore = defineStore('documents', () => {
     } while ([...internals.values()].some((i) => i.inflight))
   }
 
+  /** The nodes with edits that are not saved, and why (LW-278: asked about before quitting). */
+  function unsaved(): UnsavedText[] {
+    return [...entries.values()].filter((e) => e.dirty).map((e) => ({
+      nodeId: e.nodeId,
+      title: nodeTitle(e.nodeId),
+      reason: unsavedReason(e),
+    }))
+  }
+
+  function unsavedReason(e: DocumentEntry): string {
+    if (e.conflict) return 'it was also changed in another window: open it and choose Keep mine or Load theirs'
+    if (internals.get(e.nodeId)?.reloading) return 'it is still reloading a change from another window'
+    if (e.saving) return 'it is still being saved'
+    return e.error?.message ?? 'it is not saved yet'
+  }
+
   function get(nodeId: string): DocumentEntry | undefined {
     return entries.get(nodeId)
   }
@@ -475,7 +492,7 @@ export const useDocumentsStore = defineStore('documents', () => {
     return find(workspace.manifest?.tree ?? [])?.title ?? nodeId
   }
 
-  return { entries, acquire, release, update, flush, flushAll, keepMine, loadTheirs, get }
+  return { entries, acquire, release, update, flush, flushAll, unsaved, keepMine, loadTheirs, get }
 })
 
 if (import.meta.hot) import.meta.hot.accept(acceptHMRUpdate(useDocumentsStore, import.meta.hot))

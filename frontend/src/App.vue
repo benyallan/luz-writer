@@ -2,10 +2,11 @@
 // App root: theme tokens + shell. With no project open the workspace shows the welcome screen;
 // with one open it shows the tab layout. Bridge errors surface as a dismissible toast.
 import './styles/theme.css'
-import { onMounted, onUnmounted } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, shallowRef, watch } from 'vue'
 import { wailsAppLifecycle } from './bridge'
 import AppShell from './components/shell/AppShell.vue'
 import StatusBar from './components/shell/StatusBar.vue'
+import QuitDialog from './components/shell/QuitDialog.vue'
 import LayoutRenderer from './components/layout/LayoutRenderer.vue'
 import WelcomeScreen from './components/welcome/WelcomeScreen.vue'
 import ProjectTree from './components/tree/ProjectTree.vue'
@@ -16,7 +17,7 @@ import { registerTabKind } from './components/layout/tabRegistry'
 import { useWorkspaceStore } from './stores/workspace'
 import { useLayoutStore } from './stores/layout'
 import { useDocumentsStore } from './stores/documents'
-import { installCloseGuard } from './lifecycle/closeGuard'
+import { installCloseGuard, type CloseGuard } from './lifecycle/closeGuard'
 
 registerTabKind('node-editor', NodeEditorTab)
 registerTabKind('export-profiles', ExportProfilesManager)
@@ -30,23 +31,34 @@ function openExportProfiles(): void {
   layout.open({ id: `export-profiles-${Date.now().toString(36)}`, kind: 'export-profiles', targetId: 'project', title: 'Export profiles', pinned: false })
 }
 
-// LW-204: save pending edits before the app closes. Only in the Wails main window (not in tests
+// LW-204, LW-278: save pending edits before the app closes, and ask when some could not be. Only in the Wails main window (not in tests
 // or a companion browser window).
 const documents = useDocumentsStore()
-let uninstallCloseGuard: (() => void) | null = null
+const closeGuard = shallowRef<CloseGuard | null>(null)
+const closing = computed(() => closeGuard.value?.closing.value ?? false)
+const unsavedTexts = computed(() => closeGuard.value?.asking.value ?? [])
+
+// The inert shell loses the focus: give it back when the author stays.
+let focused: Element | null = null
+watch(closing, (now) => {
+  if (now) focused = document.activeElement
+  else if (focused instanceof HTMLElement) void nextTick(() => (focused as HTMLElement).focus())
+}, { flush: 'sync' })
 
 onMounted(() => {
   void workspace.init()
   const lifecycle = wailsAppLifecycle()
-  if (lifecycle) uninstallCloseGuard = installCloseGuard({ ...lifecycle, flush: () => documents.flushAll() })
+  if (lifecycle) {
+    closeGuard.value = installCloseGuard({ ...lifecycle, flush: () => documents.flushAll(), unsaved: () => documents.unsaved() })
+  }
 })
 
-onUnmounted(() => uninstallCloseGuard?.())
+onUnmounted(() => closeGuard.value?.uninstall())
 </script>
 
 <template>
   <div id="luz-root">
-    <AppShell>
+    <AppShell :inert="closing || undefined">
       <template #sidebar>
         <ProjectTree v-if="workspace.isOpen" />
       </template>
@@ -76,6 +88,7 @@ onUnmounted(() => uninstallCloseGuard?.())
     <div
       v-if="workspace.lastError"
       class="luz-toast"
+      :inert="unsavedTexts.length > 0 || undefined"
       role="alert"
       data-testid="luz-toast"
     >
@@ -91,6 +104,13 @@ onUnmounted(() => uninstallCloseGuard?.())
         ×
       </button>
     </div>
+
+    <QuitDialog
+      v-if="closeGuard && unsavedTexts.length > 0"
+      :texts="unsavedTexts"
+      @stay="closeGuard.stay()"
+      @quit="closeGuard.quitAnyway()"
+    />
   </div>
 </template>
 
