@@ -266,7 +266,12 @@ func (a *App) OnStartup(ctx context.Context) {
 		a.onEvent(ctx, CloseGuardReadyEvent, func(...any) {
 			a.mu.Lock()
 			a.guardReady = true
+			terminating := a.terminating
 			a.mu.Unlock()
+			if terminating {
+				// Asked while the window was still opening, when Wails cannot quit yet.
+				a.Terminate()
+			}
 		})
 		a.onEvent(ctx, CloseReadyEvent, func(...any) {
 			a.quitIf(ctx, func() bool { return true })
@@ -287,8 +292,8 @@ func (a *App) OnStartup(ctx context.Context) {
 }
 
 // Terminate quits the app because the system asks for it (SIGTERM at logout, Ctrl+C): the window
-// saves what it can, and text that cannot be saved does not keep the app open (LW-280). Before
-// OnStartup it does nothing: Wails handles the signal too.
+// saves what it can, and text that cannot be saved does not keep the app open (LW-280). While the
+// window is still opening the quit may have no effect: it is repeated once the window is ready.
 func (a *App) Terminate() {
 	a.mu.Lock()
 	a.terminating = true

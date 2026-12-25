@@ -485,10 +485,25 @@ func TestTerminate_DoesNotWaitForTheAuthor(t *testing.T) {
 	}
 }
 
-func TestTerminate_BeforeStartupDoesNothing(t *testing.T) {
-	a := newApp(t, nil)
-	a.quit = func(context.Context) { t.Fatal("quit called without a window") }
+// LW-280: a signal that comes while the window is still opening ends the app once it is ready.
+func TestTerminate_WhileTheWindowOpens(t *testing.T) {
+	a := newApp(t, func(context.Context, string, ...any) {})
+	quits := 0
+	a.quit = func(context.Context) { quits++ }
+	answer := map[string]func(...any){}
+	a.onEvent = func(_ context.Context, name string, cb func(...any)) func() {
+		answer[name] = cb
+		return func() {}
+	}
 	a.Terminate()
+	if quits != 0 {
+		t.Fatal("quit called without a window")
+	}
+	a.OnStartup(context.Background())
+	answer[CloseGuardReadyEvent]()
+	if quits != 1 {
+		t.Fatalf("quit %d times once the window was ready, want 1", quits)
+	}
 }
 
 // LW-280: the author must see the question, so a held close shows the window; a close that quits
