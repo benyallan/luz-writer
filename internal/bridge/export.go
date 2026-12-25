@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
-	"strings"
 	"sync"
 	"time"
 
@@ -181,7 +180,7 @@ func MapExportError(err error) error {
 	if errors.As(err, &ves) {
 		problems := make([]map[string]string, len(ves))
 		for i, ve := range ves {
-			problems[i] = map[string]string{"path": ve.Path, "message": redactPaths(ve.Message)}
+			problems[i] = map[string]string{"path": ve.Path, "message": sanitizeMessage(ve.Message)}
 		}
 		return &BridgeError{Code: ErrValidationFailed, Message: sanitizeMessage(err.Error()),
 			Details: map[string]any{"problems": problems}}
@@ -195,25 +194,11 @@ func MapExportError(err error) error {
 		}
 		details := map[string]any{"pass": te.Pass}
 		if te.LogTail != "" {
-			details["logTail"] = redactPaths(te.LogTail)
+			details["logTail"] = redactLog(te.LogTail)
 		}
 		return &BridgeError{Code: ErrInternal, Message: msg, Details: details}
 	}
 	return mapped
-}
-
-// redactPaths replaces the project root, the home directory and other absolute paths in a
-// multi-line text, keeping its lines (sanitizeMessage would drop some of them).
-func redactPaths(s string) string {
-	lines := strings.Split(strings.ReplaceAll(s, "\r\n", "\n"), "\n")
-	root := currentProjectRoot()
-	home, _ := os.UserHomeDir()
-	for i, l := range lines {
-		l = redactRoot(l, root, projectPlaceholder)
-		l = redactRoot(l, home, homePlaceholder)
-		lines[i] = absPathPattern.ReplaceAllString(l, "${1}"+pathPlaceholder)
-	}
-	return strings.Join(lines, "\n")
 }
 
 func (b *ExportBridge) publish(topic string, payload any) {
