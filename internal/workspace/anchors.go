@@ -1,7 +1,6 @@
 package workspace
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -69,7 +68,8 @@ type AnchorIndex struct {
 //
 // A content node whose file is missing fails the build with an error wrapping ErrNodeFileMissing;
 // a non-ULID node id fails with ErrInvalidNodeID, a corrupt file with ErrNodeFileCorrupt and a
-// file holding another nodeId with ErrNodeIDMismatch, exactly like DocStore.Load.
+// file holding another nodeId with ErrNodeIDMismatch, exactly like DocStore.Load, which also refuses
+// a document nested too deep.
 func BuildAnchorIndex(m workspace.ProjectManifest, docs *DocStore) (*AnchorIndex, error) {
 	if docs == nil {
 		return nil, errors.New("workspace: build anchor index: nil DocStore")
@@ -96,7 +96,7 @@ func BuildAnchorIndex(m workspace.ProjectManifest, docs *DocStore) (*AnchorIndex
 	}
 
 	for i, n := range nodes {
-		doc, err := decodeNodeDocument(n.ID, raw[i])
+		doc, err := decodeNode(n.ID, raw[i])
 		if err != nil {
 			return nil, fmt.Errorf("workspace: build anchor index: %w", err)
 		}
@@ -208,19 +208,6 @@ func readSnapshot(docs *DocStore, nodeIDs []string) ([][]byte, error) {
 		return nil, readErr
 	}
 	return raw, nil
-}
-
-// decodeNodeDocument decodes a node file read for nodeID with the same checks and errors as
-// DocStore.Load (which cannot be reused here, see BuildAnchorIndex).
-func decodeNodeDocument(nodeID string, data []byte) (ast.NodeDocument, error) {
-	var doc ast.NodeDocument
-	if err := json.Unmarshal(data, &doc); err != nil {
-		return ast.NodeDocument{}, fmt.Errorf("workspace: decode node %s: %w", nodeID, errors.Join(ErrNodeFileCorrupt, err))
-	}
-	if doc.NodeID != nodeID {
-		return ast.NodeDocument{}, fmt.Errorf("workspace: node file %s holds nodeId %q: %w", nodeID, doc.NodeID, ErrNodeIDMismatch)
-	}
-	return doc, nil
 }
 
 // collectAnchors walks root in document order and calls emit for each label anchor.

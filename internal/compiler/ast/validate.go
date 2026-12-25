@@ -80,8 +80,41 @@ const maxValidationErrors = 100
 // MaxNestingDepth is the deepest a node may sit below the doc node (the doc node is depth 0).
 // Real documents stay far below it (ten nested lists are depth 20); the cap keeps Validate's
 // memory linear in document size, since each node's error path grows with its depth, and it
-// protects the recursive emitters that run on validated documents (LW-123).
+// protects the recursive emitters (LW-123). Validate applies it when a document is saved, and
+// CheckNesting when one is loaded (LW-253).
 const MaxNestingDepth = 128
+
+// CheckNesting returns the error Validate gives for a document nested deeper than
+// MaxNestingDepth, or nil. It checks nothing else, so it can run on a stored document whose
+// roles or attrs may no longer be valid.
+func CheckNesting(doc NodeDocument) error {
+	path := tooDeepAt(doc.Doc, 0)
+	if path == nil {
+		return nil
+	}
+	var b strings.Builder
+	b.WriteString("doc")
+	for _, i := range slices.Backward(path) {
+		fmt.Fprintf(&b, ".content[%d]", i)
+	}
+	return ValidationErrors{{Path: b.String(), Message: fmt.Sprintf(tooDeepMessage, MaxNestingDepth)}}
+}
+
+// tooDeepAt returns the child indices, deepest first, of the first node below n that is deeper
+// than MaxNestingDepth, or nil. It goes no deeper than that node.
+func tooDeepAt(n Node, depth int) []int {
+	for i, child := range n.Content {
+		if depth == MaxNestingDepth {
+			return []int{i}
+		}
+		if path := tooDeepAt(child, depth+1); path != nil {
+			return append(path, i)
+		}
+	}
+	return nil
+}
+
+const tooDeepMessage = "nesting is deeper than %d levels"
 
 // Closed attr vocabularies.
 var (
@@ -231,7 +264,7 @@ func (v *validator) node(n Node, path string, inFootnote bool) {
 	if v.depth > MaxNestingDepth {
 		if !v.tooDeep {
 			v.tooDeep = true
-			v.fail(path, "nesting is deeper than %d levels", MaxNestingDepth)
+			v.fail(path, tooDeepMessage, MaxNestingDepth)
 		}
 		return
 	}

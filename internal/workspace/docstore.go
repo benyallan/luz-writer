@@ -96,8 +96,10 @@ func NewDocStore(root string, locks *NodeLockRegistry, roles ast.RoleCatalog) *D
 }
 
 // Load reads and decodes nodes/<nodeID>.ast.json under a shared lock on nodeID, released before
-// decoding. It returns an error wrapping ErrNodeFileMissing when the file does not exist, ErrInvalidNodeID when nodeID is
-// not a ULID, ErrNodeFileCorrupt when the file does not decode and ErrNodeIDMismatch when the stored nodeId differs from nodeID. Load does not run
+// decoding. It returns an error wrapping ErrNodeFileMissing when the file does not exist,
+// ErrInvalidNodeID when nodeID is not a ULID, ErrNodeFileCorrupt when the file does not decode,
+// ErrNodeIDMismatch when the stored nodeId differs from nodeID and ast.ErrValidationFailed when
+// the document is nested deeper than ast.MaxNestingDepth (LW-253). Load does not run the rest of
 // the schema validator: a document that was valid when saved may name a plugin role that is not
 // loaded now, and it must still open.
 func (s *DocStore) Load(nodeID string) (ast.NodeDocument, error) {
@@ -147,7 +149,8 @@ func (s *DocStore) LoadWithRevision(nodeID string) (*ast.NodeDocument, uint64, e
 	return &doc, rev, nil
 }
 
-// decodeNode decodes the bytes of nodes/<nodeID>.ast.json and checks the stored nodeId.
+// decodeNode decodes the bytes of nodes/<nodeID>.ast.json and checks the stored nodeId and the
+// nesting depth: Save refuses a deeper document, and the code that reads one is recursive.
 func decodeNode(nodeID string, data []byte) (ast.NodeDocument, error) {
 	var doc ast.NodeDocument
 	if err := json.Unmarshal(data, &doc); err != nil {
@@ -155,6 +158,9 @@ func decodeNode(nodeID string, data []byte) (ast.NodeDocument, error) {
 	}
 	if doc.NodeID != nodeID {
 		return ast.NodeDocument{}, fmt.Errorf("workspace: node file %s holds nodeId %q: %w", nodeID, doc.NodeID, ErrNodeIDMismatch)
+	}
+	if err := ast.CheckNesting(doc); err != nil {
+		return ast.NodeDocument{}, fmt.Errorf("workspace: node %s: %w", nodeID, err)
 	}
 	return doc, nil
 }

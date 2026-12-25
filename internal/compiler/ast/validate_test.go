@@ -848,3 +848,21 @@ func TestValidate_WideDocumentIsNotTooDeep(t *testing.T) {
 		t.Fatalf("wide document: %v", err)
 	}
 }
+
+// LW-253: CheckNesting gives the same error as Validate for a document nested too deep, and says
+// nothing about a document that is invalid for another reason.
+func TestCheckNesting(t *testing.T) {
+	t.Parallel()
+	if err := ast.CheckNesting(quoteChain(ast.MaxNestingDepth - 2)); err != nil {
+		t.Fatalf("depth %d: %v", ast.MaxNestingDepth, err)
+	}
+	deep := quoteChain(200_000)
+	deep.Doc.Content = append([]ast.Node{{Type: ast.NodeParagraph}, quoteChain(3).Doc.Content[0]}, deep.Doc.Content...)
+	got, want := ast.CheckNesting(deep), ast.Validate(deep, nil)
+	if !errors.Is(got, ast.ErrValidationFailed) || got.Error() != want.Error() {
+		t.Fatalf("CheckNesting = %.200v\nValidate = %.200v", got, want)
+	}
+	if err := ast.CheckNesting(ast.NodeDocument{Doc: ast.Node{Type: "nonsense"}}); err != nil {
+		t.Fatalf("shallow invalid document: %v", err)
+	}
+}
