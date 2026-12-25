@@ -537,13 +537,19 @@ func (r *renderer) crossRef(m ast.Mark, inner string) string {
 }
 
 // hrefURL percent-encodes what a URL cannot hold, as texgen.EscapeURL does for the PDF: spaces,
-// \ { } ^ " < > ` | and a "%" that starts no %XX. Non-ASCII text stays as it is, which XHTML allows.
+// \ { } ^ " < > ` | and a "%" that starts no %XX. Non-ASCII text stays as it is, which XHTML allows,
+// but for U+FFFE and U+FFFF, which esc would replace, changing the address (LW-273).
 func hrefURL(u string) string {
 	isHex := func(c byte) bool {
 		return '0' <= c && c <= '9' || 'a' <= c && c <= 'f' || 'A' <= c && c <= 'F'
 	}
 	var b strings.Builder
 	for i := 0; i < len(u); i++ {
+		if s := u[i:]; strings.HasPrefix(s, "\uFFFE") || strings.HasPrefix(s, "\uFFFF") {
+			fmt.Fprintf(&b, "%%%02X%%%02X%%%02X", s[0], s[1], s[2])
+			i += 2
+			continue
+		}
 		c := u[i]
 		if strings.IndexByte(" \\{}^\"<>`|", c) >= 0 || c == '%' && (i+2 >= len(u) || !isHex(u[i+1]) || !isHex(u[i+2])) {
 			fmt.Fprintf(&b, "%%%02X", c)

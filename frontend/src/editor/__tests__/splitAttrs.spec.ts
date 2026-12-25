@@ -1,4 +1,5 @@
 import { Editor, type JSONContent } from '@tiptap/core'
+import { NodeSelection } from '@tiptap/pm/state'
 import { afterEach, describe, expect, it } from 'vitest'
 import { schemaExtensions } from '../schema'
 
@@ -335,5 +336,72 @@ describe('a block type that cannot change (LW-270)', () => {
     const anchors: unknown[] = []
     editor.state.doc.descendants((n) => void (n.attrs.anchorId && anchors.push([n.attrs.anchorId, n.attrs.role, n.attrs.tocTitle])))
     expect(anchors).toEqual([['a1', 'chapter', 'T'], ['a2', 'chapter', 'T']])
+  })
+})
+
+describe('a change of block type keeps the attrs of each block (LW-273)', () => {
+  const ALL = { ...STRUCTURE, ...STYLE }
+  const wrap = (type: string, ...content: JSONContent[]): JSONContent => ({ type, attrs: { anchorId: 'box', role: 'epigraph' }, content })
+  const empty = (anchorId: string): JSONContent => ({ ...block('paragraph', { anchorId }), content: [] })
+
+  /** Presses Ctrl+Alt+`level` through the real key handlers. */
+  function shortcut(editor: Editor, level: number): void {
+    const event = new KeyboardEvent('keydown', { key: String(level), ctrlKey: true, altKey: true })
+    expect(editor.view.someProp('handleKeyDown', (f) => f(editor.view, event))).toBe(true)
+  }
+
+  it('Ctrl+Alt+2 on a block selected inside a container: on and off again', () => {
+    const editor = makeEditor(wrap('semanticContainer', block('paragraph')))
+    const inner = () => editor.getJSON().content![0]!.content![0]!
+    const select = () => editor.view.dispatch(editor.state.tr.setSelection(NodeSelection.create(editor.state.doc, 1)))
+    select()
+    shortcut(editor, 2)
+    expect(inner()).toMatchObject({ type: 'heading', attrs: { ...ALL, level: 2 } })
+    select()
+    shortcut(editor, 3)
+    expect(inner()).toMatchObject({ type: 'heading', attrs: { ...ALL, level: 3 } })
+    select()
+    shortcut(editor, 3)
+    expect(inner()).toMatchObject({ type: 'paragraph', attrs: ALL })
+    expect(editor.getJSON().content![0]!.attrs).toMatchObject({ anchorId: 'box', role: 'epigraph' })
+  })
+
+  it('Ctrl+Alt+2 with only empty blocks, all selected', () => {
+    const editor = makeEditor(wrap('blockquote', empty('a1'), empty('a2')))
+    editor.commands.setTextSelection({ from: 2, to: 4 })
+    shortcut(editor, 2)
+    const quote = editor.getJSON().content![0]!
+    expect(quote.type).toBe('blockquote')
+    expect(quote.content!.map((n) => [n.type, n.attrs])).toEqual(
+      ['a1', 'a2'].map((anchorId) => ['heading', { ...ALL, anchorId, level: 2 }]),
+    )
+  })
+
+  it('deleting all the text still resets the document', () => {
+    const editor = makeEditor(wrap('blockquote', block('paragraph')))
+    editor.commands.setTextSelection({ from: 2, to: 7 })
+    editor.commands.deleteSelection()
+    expect(editor.getJSON().content!.map((n) => n.type)).toEqual(['paragraph'])
+  })
+
+  it.each([
+    ['paragraph', {}, '#', 1],
+    ['paragraph', {}, '######', 6],
+    ['heading', { level: 1 }, '###', 3],
+  ])('"# " typed in a %s %j: %s', (from, attrs, hashes, level) => {
+    const editor = makeEditor(block(from, attrs))
+    editor.view.dispatch(editor.state.tr.insertText(hashes, 1))
+    const at = 1 + hashes.length
+    editor.commands.setTextSelection(at)
+    expect(editor.view.someProp('handleTextInput', (f) => f(editor.view, at, at, ' ', () => editor.state.tr))).toBe(true)
+    const node = editor.getJSON().content![0]!
+    expect([node.type, textOf(node), node.attrs]).toEqual(['heading', 'Title', { ...ALL, level }])
+    expect(editor.state.selection.from).toBe(1)
+  })
+
+  it('"# " in a list item stays as text', () => {
+    const editor = makeEditor({ type: 'bulletList', content: [{ type: 'listItem', content: [{ type: 'paragraph', content: [text('#')] }] }] })
+    editor.commands.setTextSelection(4)
+    expect(editor.view.someProp('handleTextInput', (f) => f(editor.view, 4, 4, ' ', () => editor.state.tr))).toBeFalsy()
   })
 })
