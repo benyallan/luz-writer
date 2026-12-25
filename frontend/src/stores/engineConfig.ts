@@ -55,8 +55,13 @@ export const useEngineConfigStore = defineStore('engineConfig', () => {
   }, { immediate: true })
 
   workspace.onBeforeProjectSwitch(() =>
-    dirty.value ? 'Unsaved typesetting defaults: save or revert them before switching project.' : null)
-  workspace.onProjectChange(revert)
+    dirty.value ? 'Unsaved typesetting defaults: save or revert them before switching project.' : null, 'engineConfig')
+  /** Changes with the project, so save() can tell that its error belongs to an earlier one. */
+  let project = 0
+  workspace.onProjectChange(() => {
+    project += 1
+    revert()
+  }, 'engineConfig')
 
   /** Why the draft cannot be saved, or null. */
   const problem = computed<string | null>(() =>
@@ -80,6 +85,7 @@ export const useEngineConfigStore = defineStore('engineConfig', () => {
     if (!canSave.value) return
     saving.value = true
     const sent = draft.value
+    const savedProject = project
     try {
       // With no engine chosen the form shows the default one: save what the author sees.
       const cfg = toConfig(sent, preamble.defaultEngineId)
@@ -90,7 +96,7 @@ export const useEngineConfigStore = defineStore('engineConfig', () => {
       if (draft.value === sent) dirty.value = false
       error.value = null
     } catch (e) {
-      error.value = toBridgeError(e)
+      if (project === savedProject) error.value = toBridgeError(e)
     } finally {
       saving.value = false
     }

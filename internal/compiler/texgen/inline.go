@@ -389,6 +389,7 @@ func markKeys(i int, n ast.Node) ([numLevels]string, error) {
 			}
 		case ast.MarkExternalLink:
 			url, ok, err := optString(m.Attrs, "url")
+			url = ast.TrimLinkURL(url)
 			if err != nil || !ok || url == "" {
 				return keys, fail(m, "url must be a non-empty string")
 			}

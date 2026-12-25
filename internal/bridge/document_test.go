@@ -3,6 +3,7 @@ package bridge
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -743,4 +744,52 @@ func TestSaveNodeDocument_OneConcurrentSaveWins(t *testing.T) {
 	if won != 1 || len(f.rec.got()) != 1 {
 		t.Errorf("%d saves won with %d events, want 1 and 1", won, len(f.rec.got()))
 	}
+}
+
+// TestSaveNodeDocument_RevisionFromBeforeReopen: a window that stayed open while another one closed
+// and reopened the project holds revisions of the old session. They must never pass the check, even
+// once the node was written as many times as before (LW-256).
+func TestSaveNodeDocument_RevisionFromBeforeReopen(t *testing.T) {
+	t.Parallel()
+	f := newDocFixture(t, true)
+	base, err := f.b.LoadNodeDocument(f.nodeID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stale, err := f.b.SaveNodeDocument(docParagraph(f.nodeID, "old session"), int64(base.Revision), "w2")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, reopen := range []func() error{
+		func() error { return errors.Join(f.ws.Close(), openAgain(f)) },
+		func() error { return openAgain(f) }, // without closing it first
+	} {
+		if err := reopen(); err != nil {
+			t.Fatal(err)
+		}
+		loaded, err := f.b.LoadNodeDocument(f.nodeID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if loaded.Revision <= stale {
+			t.Fatalf("revision after reopening = %d, want more than %d", loaded.Revision, stale)
+		}
+		rev, err := f.b.SaveNodeDocument(docParagraph(f.nodeID, "newer text"), int64(loaded.Revision), "w1")
+		if err != nil {
+			t.Fatal(err)
+		}
+		before := f.readFile(t, f.nodeID)
+		_, err = f.b.SaveNodeDocument(docParagraph(f.nodeID, "stale text"), int64(stale), "w2")
+		docWantCode(t, err, ErrRevisionConflict)
+		if !bytes.Equal(before, f.readFile(t, f.nodeID)) {
+			t.Fatal("a refused save changed the file")
+		}
+		stale = rev
+	}
+}
+
+func openAgain(f *docFixture) error {
+	_, err := f.ws.Open(f.dir)
+	return err
 }

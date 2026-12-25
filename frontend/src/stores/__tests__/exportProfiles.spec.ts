@@ -292,3 +292,71 @@ describe('new profiles start from the project engineConfig (LW-206)', () => {
     expect(p.customPreamblePath).toBeUndefined()
   })
 })
+
+describe('a save that ends late (LW-264)', () => {
+  /** Another window made `m` the open project. */
+  let open: (m: ProjectManifest) => void = () => {}
+  beforeEach(() => {
+    let seq = 0
+    t.on = ((topic: string, cb: (p: unknown) => void) => {
+      if (topic === 'project:manifest-updated') open = (payload) => cb({ topic, seq: ++seq, payload })
+      return () => {}
+    }) as typeof t.on
+  })
+
+  /** Holds SaveExportProfiles; the result settles it. */
+  function hold(): { ok: () => void; fail: (e: unknown) => void } {
+    const h = { ok: (): void => {}, fail: (e: unknown): void => void e }
+    const call = t.call.bind(t)
+    t.call = <T>(method: string, args: unknown[]): Promise<T> => {
+      const p = call<T>(method, args)
+      if (method !== 'ExportBridge.SaveExportProfiles') return p
+      return new Promise<T>((resolve, reject) => {
+        h.ok = () => resolve(undefined as T)
+        h.fail = reject
+      })
+    }
+    return h
+  }
+  const other = (): ProjectManifest => ({ ...manifest([profile({ name: 'Other' })]), projectId: 'q' }) as ProjectManifest
+
+  it('its error is not shown on the project opened meanwhile', async () => {
+    const held = hold()
+    const s = setup()
+    s.create()
+    const saving = s.save()
+    open(other())
+    held.fail({ code: 'ERR_INTERNAL', message: 'x' })
+    expect(await saving).toBe(false)
+    expect(s.error).toBeNull()
+    expect(useWorkspaceStore().lastError).toBeNull()
+    expect(s.saving).toBe(false)
+    expect(s.draft.map((p) => p.name)).toEqual(['Other'])
+  })
+
+  it('its success does not mark edits of the new project as saved', async () => {
+    const held = hold()
+    const s = setup()
+    s.create()
+    const saving = s.save()
+    open(other())
+    s.create()
+    held.ok()
+    await saving
+    expect(s.dirty).toBe(true)
+  })
+
+  it('an edit made while saving stays unsaved and survives the manifest event', async () => {
+    const held = hold()
+    const s = setup()
+    s.create('First')
+    const saving = s.save()
+    s.create('Second')
+    held.ok()
+    expect(await saving).toBe(true)
+    expect(s.dirty).toBe(true)
+    useWorkspaceStore().manifest = manifest(t.saves()[0])
+    await nextTick()
+    expect(s.draft.map((p) => p.name)).toEqual(['Print', 'First', 'Second'])
+  })
+})

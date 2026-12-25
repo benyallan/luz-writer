@@ -408,7 +408,7 @@ export const useBatchExportStore = defineStore('batchExport', () => {
 
   // Go does not stop a running batch when the project closes: wait for it or cancel it first.
   workspace.onBeforeProjectSwitch(() =>
-    running.value ? 'An export is running: wait for it to finish or cancel it before switching project.' : null)
+    running.value ? 'An export is running: wait for it to finish or cancel it before switching project.' : null, 'batchExport')
 
   // Another project: the old one's diagnostics and batch results mean nothing there.
   workspace.onProjectChange(() => {
@@ -425,7 +425,7 @@ export const useBatchExportStore = defineStore('batchExport', () => {
     startError.value = null
     cancelRequested.value = false
     diagnostics.value = {}
-  })
+  }, 'batchExport')
 
   return {
     status, buildId, runs, diagnostics, checking, checkError, startError, revealError, cancelRequested,

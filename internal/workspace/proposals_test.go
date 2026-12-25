@@ -147,12 +147,17 @@ func TestProposalService_AddStoresPendingAnnotationAndPublishes(t *testing.T) {
 	}
 
 	envs := f.envelopes()
-	if len(envs) != 1 || envs[0].Topic != events.TopicPluginProposalAdded || envs[0].OriginWindowID != "" {
+	if len(envs) != 2 || envs[0].Topic != events.TopicDocumentUpdated || envs[1].Topic != events.TopicPluginProposalAdded ||
+		envs[0].OriginWindowID != "" || envs[1].OriginWindowID != "" {
 		t.Fatalf("events = %+v", envs)
 	}
-	payload, ok := envs[0].Payload.(workspace.ProposalAddedPayload)
+	// Windows showing the node learn its new revision (LW-256).
+	if want := (workspace.DocumentUpdatedPayload{NodeID: f.nodeID, Revision: f.store.Revision(f.nodeID)}); envs[0].Payload != want {
+		t.Fatalf("document:updated payload = %#v, want %#v", envs[0].Payload, want)
+	}
+	payload, ok := envs[1].Payload.(workspace.ProposalAddedPayload)
 	if !ok || payload.NodeID != f.nodeID || payload.Proposal.ID != "p1" || payload.Proposal.Status != ast.StatusPending {
-		t.Fatalf("payload = %#v", envs[0].Payload)
+		t.Fatalf("payload = %#v", envs[1].Payload)
 	}
 	raw, err := json.Marshal(payload)
 	if err != nil {
