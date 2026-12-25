@@ -567,3 +567,138 @@ describe('useDocumentsStore: reloads and project switch (LW-213)', () => {
     expect(t.saves()).toEqual([])
   })
 })
+
+describe('useDocumentsStore: more than one window (LW-256)', () => {
+  const LOAD = 'DocumentBridge.LoadNodeDocument'
+  const SAVE = 'DocumentBridge.SaveNodeDocument'
+  const fromOther = (revision: number) =>
+    t.emit('document:updated', { nodeId: 'n1', originWindowId: 'w2', revision }, 'w2')
+  /** Makes `method` wait; the returned list resolves each call in turn. */
+  function hold(method: string): ((v: unknown) => void)[] {
+    const calls: ((v: unknown) => void)[] = []
+    t.handlers[method] = () => new Promise((r) => calls.push(r))
+    return calls
+  }
+
+  it('asks again after a failed Keep mine when the other window saved since', async () => {
+    const s = useDocumentsStore()
+    const e = await ready(s)
+    s.update('n1', para('mine'), 'p')
+    fromOther(7)
+    expect(e.conflict).toBe(true)
+    t.handlers[SAVE] = () => {
+      throw { code: 'ERR_INTERNAL', message: 'disk full' }
+    }
+    await s.keepMine('n1')
+    expect(e.dirty).toBe(true)
+    expect(e.error?.code).toBe('ERR_INTERNAL')
+
+    t.handlers[SAVE] = () => 8
+    s.update('n1', para('mine 2'), 'p')
+    await s.flush('n1')
+    // Checked against the version the author chose to replace, no longer an overwrite.
+    expect(t.saves().map((a) => a[1])).toEqual([-1, 7])
+    expect(e.dirty).toBe(false)
+  })
+
+  it('Keep mine during a save waits for it, then writes the local text over the other one', async () => {
+    const s = useDocumentsStore()
+    const e = await ready(s)
+    const saves = hold(SAVE)
+    s.update('n1', para('mine'), 'p')
+    const saving = s.flush('n1')
+    await settle()
+    fromOther(3)
+    const keeping = Promise.all([s.keepMine('n1'), s.keepMine('n1')]) // a double click
+    await settle()
+    expect(t.saves()).toHaveLength(1)
+    saves[0]!(2)
+    await vi.waitFor(() => expect(saves).toHaveLength(2))
+    expect(e.dirty).toBe(true)
+    saves[1]!(4)
+    await Promise.all([saving, keeping])
+    expect(t.saves().map((a) => a[1])).toEqual([1, -1])
+    expect(e.dirty).toBe(false)
+    expect(e.conflict).toBe(false)
+
+    // The second click left no overwrite behind: later saves are checked again.
+    t.handlers[SAVE] = () => 5
+    s.update('n1', para('mine 2'), 'p')
+    await s.flush('n1')
+    expect(t.saves()[2]![1]).toBe(4)
+  })
+
+  it('Keep mine calls off a Load theirs that is still running', async () => {
+    const s = useDocumentsStore()
+    const e = await ready(s)
+    s.update('n1', para('mine'), 'p')
+    fromOther(3)
+    const loads = hold(LOAD)
+    const loading = s.loadTheirs('n1')
+    await settle()
+    await s.keepMine('n1')
+    loads[0]!(nodeDoc('n1', 'theirs', 3))
+    await loading
+    expect(docOf(e.document!)).toEqual(para('mine'))
+    expect(t.saves().map((a) => a[1])).toEqual([-1])
+    expect(e.dirty).toBe(false)
+  })
+
+  it('loads again when the node was saved elsewhere during the first load', async () => {
+    const loads = hold(LOAD)
+    const s = useDocumentsStore()
+    const e = s.acquire('n1')
+    await settle()
+    fromOther(2)
+    loads[0]!(nodeDoc('n1', 'old', 1))
+    await vi.waitFor(() => expect(loads).toHaveLength(2))
+    expect(e.status).toBe('loading')
+    loads[1]!(nodeDoc('n1', 'new', 2))
+    await vi.waitFor(() => expect(e.status).toBe('ready'))
+    expect(docOf(e.document!)).toEqual(para('new'))
+    await settle()
+    expect(loads).toHaveLength(2)
+  })
+
+  it('a first load that already holds the announced save is not repeated', async () => {
+    const loads = hold(LOAD)
+    const s = useDocumentsStore()
+    const e = s.acquire('n1')
+    await settle()
+    fromOther(2)
+    loads[0]!(nodeDoc('n1', 'new', 2))
+    await vi.waitFor(() => expect(e.status).toBe('ready'))
+    expect(loads).toHaveLength(1)
+  })
+
+  it('repeats a load once per announced save, whatever revision comes back', async () => {
+    const loads = hold(LOAD)
+    const s = useDocumentsStore()
+    const e = s.acquire('n1')
+    await settle()
+    fromOther(9)
+    loads[0]!(nodeDoc('n1', 'old', 1))
+    await vi.waitFor(() => expect(loads).toHaveLength(2))
+    loads[1]!(nodeDoc('n1', 'new', 2))
+    await vi.waitFor(() => expect(e.status).toBe('ready'))
+    expect(loads).toHaveLength(2)
+  })
+
+  it('loads again when the node was saved elsewhere during Load theirs', async () => {
+    const s = useDocumentsStore()
+    const e = await ready(s)
+    s.update('n1', para('mine'), 'p')
+    fromOther(3)
+    const loads = hold(LOAD)
+    const loading = s.loadTheirs('n1')
+    await settle()
+    fromOther(4)
+    loads[0]!(nodeDoc('n1', 'theirs', 3))
+    await vi.waitFor(() => expect(loads).toHaveLength(2))
+    loads[1]!(nodeDoc('n1', 'theirs again', 4))
+    await loading
+    expect(docOf(e.document!)).toEqual(para('theirs again'))
+    expect(e.conflict).toBe(false)
+    expect(e.dirty).toBe(false)
+  })
+})

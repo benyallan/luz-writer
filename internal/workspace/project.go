@@ -72,6 +72,7 @@ type Service struct {
 	root     string
 	manifest *workspace.ProjectManifest
 	docs     *DocStore
+	opened   uint64 // projects made active so far; each gets its own range of revisions
 	locks    *NodeLockRegistry
 	ids      ids.Generator
 
@@ -507,6 +508,9 @@ func (s *Service) activateLocked(p *project) {
 	s.root = p.root
 	s.fsys = p.fsys
 	s.manifest = p.manifest
+	// Above every revision of the projects opened before, this one included (LW-256).
+	p.docs.startRevisionsAt(s.opened * revisionRange)
+	s.opened++
 	s.docs = p.docs
 	s.locks = p.locks
 }

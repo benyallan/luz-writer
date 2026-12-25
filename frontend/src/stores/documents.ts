@@ -74,6 +74,8 @@ interface Internal {
   base: number
   /** Newest revision this window knows of: events up to it bring nothing new. */
   known: number
+  /** Newest revision a document:updated named while a load was running (LW-256). */
+  announced: number
   /** Running save, if any. */
   inflight: Promise<void> | null
   /** Bumped by every load, so a late load result never overwrites a newer one. */
@@ -117,8 +119,11 @@ export const useDocumentsStore = defineStore('documents', () => {
     // A same-window echo reaching here (e.g. relayed) is ignored too.
     if (payload.originWindowId !== undefined && payload.originWindowId === windowId) return
     const entry = entries.get(payload.nodeId)
-    if (!entry || entry.status === 'loading') return
+    if (!entry) return
     const i = internal(payload.nodeId)
+    // The running load may have read the file before this write: it checks when it ends.
+    if (i.loading) i.announced = Math.max(i.announced, payload.revision)
+    if (entry.status === 'loading') return
     if (payload.revision <= i.known) return
     if (entry.dirty || entry.saving) {
       i.known = payload.revision
@@ -132,7 +137,7 @@ export const useDocumentsStore = defineStore('documents', () => {
   function internal(nodeId: string): Internal {
     let i = internals.get(nodeId)
     if (!i) {
-      i = { refs: 0, timer: null, edits: 0, base: 0, known: 0, inflight: null, loadSeq: 0, reloading: false, loading: null }
+      i = { refs: 0, timer: null, edits: 0, base: 0, known: 0, announced: 0, inflight: null, loadSeq: 0, reloading: false, loading: null }
       internals.set(nodeId, i)
     }
     return i
@@ -170,12 +175,14 @@ export const useDocumentsStore = defineStore('documents', () => {
     const i = internal(nodeId)
     const seq = ++i.loadSeq
     const edits = i.edits
+    i.announced = 0
     i.reloading = entry.status === 'ready'
     try {
       const { document, revision } = await DocumentBridge.LoadNodeDocument(nodeId)
       if (i.loadSeq !== seq || entries.get(nodeId) !== entry) return
+      if (i.edits === edits && i.announced > revision) return await load(nodeId) // already outdated
       i.reloading = false
-      i.known = revision
+      i.known = Math.max(revision, i.announced)
       if (i.edits !== edits) {
         // Edits were typed while this reload ran: replacing would lose them.
         entry.conflict = true
@@ -303,6 +310,8 @@ export const useDocumentsStore = defineStore('documents', () => {
         } catch (e) {
           failed = true
           const err = toBridgeError(e)
+          // The author chose to write over the version known now, not over a later one (LW-256).
+          if (i.base === OVERWRITE_REVISION) i.base = i.known
           if (err.code === 'ERR_REVISION_CONFLICT') {
             // Not an error to show: the conflict notice asks the author. With no pane left to
             // show it, say it in the workspace.
@@ -329,8 +338,16 @@ export const useDocumentsStore = defineStore('documents', () => {
   async function keepMine(nodeId: string): Promise<void> {
     const entry = entries.get(nodeId)
     if (!entry?.conflict) return
+    const i = internal(nodeId)
+    // A save still running started before this choice: its result must not clear the entry or
+    // replace the base set below (LW-256).
+    while (i.inflight) await i.inflight
+    if (entries.get(nodeId) !== entry || !entry.conflict) return
+    // A running "Load theirs" is called off.
+    i.loadSeq += 1
+    i.reloading = false
     entry.conflict = false
-    internal(nodeId).base = OVERWRITE_REVISION
+    i.base = OVERWRITE_REVISION
     await flush(nodeId)
   }
 
