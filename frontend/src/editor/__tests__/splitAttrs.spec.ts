@@ -405,3 +405,88 @@ describe('a change of block type keeps the attrs of each block (LW-273)', () => 
     expect(editor.view.someProp('handleTextInput', (f) => f(editor.view, 4, 4, ' ', () => editor.state.tr))).toBeFalsy()
   })
 })
+
+describe('a list selected as a whole becomes headings (LW-274)', () => {
+  const ALL = { ...STRUCTURE, ...STYLE }
+  const ids = ['a1', 'a2', 'a3']
+  const list = (): JSONContent => ({
+    type: 'bulletList',
+    content: ids.map((anchorId) => ({ type: 'listItem', content: [block('paragraph', { anchorId })] })),
+  })
+  const select = (editor: Editor, pos: number) => editor.view.dispatch(editor.state.tr.setSelection(NodeSelection.create(editor.state.doc, pos)))
+
+  it.each([
+    ['a list', () => list()],
+    ['a quote that holds a list', () => ({ type: 'blockquote', content: [list()] })],
+  ])('%s: every item, with its attrs, and nothing after it', (_name, content) => {
+    const editor = makeEditor(content(), block('paragraph', { anchorId: 'after' }))
+    const before = editor.getJSON()
+    select(editor, 0)
+    expect(editor.commands.setHeading({ level: 2 })).toBe(true)
+    const nodes = editor.getJSON().content!
+    expect(nodes.slice(0, 3).map((n) => [n.type, n.attrs])).toEqual(ids.map((anchorId) => ['heading', { ...ALL, anchorId, level: 2 }]))
+    expect(nodes[3]).toEqual(block('paragraph', { anchorId: 'after' }))
+    editor.commands.undo()
+    expect(editor.getJSON()).toEqual(before)
+  })
+
+  it('a quote that stays is still selected', () => {
+    const editor = makeEditor({ type: 'blockquote', content: [block('paragraph'), block('paragraph', { anchorId: 'a2' })] })
+    select(editor, 0)
+    editor.commands.setHeading({ level: 2 })
+    expect(editor.getJSON().content![0]!.content!.map((n) => [n.type, n.attrs!.anchorId])).toEqual([['heading', 'a1'], ['heading', 'a2']])
+    expect(editor.state.selection).toBeInstanceOf(NodeSelection)
+    expect(editor.state.selection.from).toBe(0)
+  })
+})
+
+describe('a document of only empty blocks, all selected (LW-274)', () => {
+  const empty = (anchorId: string): JSONContent => ({ ...block('paragraph', { anchorId }), content: [] })
+  const make = (...content: JSONContent[]) => {
+    const editor = makeEditor(...content)
+    editor.commands.setTextSelection({ from: 0, to: editor.state.doc.content.size })
+    return editor
+  }
+  const shape = (n: JSONContent): unknown => (n.content?.length ? [n.type, ...n.content.map(shape)] : [n.type, n.attrs?.anchorId])
+
+  it('Quote and a colour are applied, and undo and redo bring back what was there', () => {
+    const editor = make(empty('a1'), empty('a2'))
+    const states = [editor.getJSON()]
+    editor.commands.toggleBlockquote()
+    expect(editor.getJSON().content!.map(shape)).toEqual([['blockquote', ['paragraph', 'a1'], ['paragraph', 'a2']]])
+    states.push(editor.getJSON())
+    editor.commands.updateAttributes('paragraph', { textColor: '#445566' })
+    expect(editor.getJSON().content![0]!.content!.map((n) => n.attrs!.textColor)).toEqual(['#445566', '#445566'])
+    editor.commands.undo()
+    expect(states).toContainEqual(editor.getJSON())
+    while (editor.can().undo()) editor.commands.undo()
+    expect(editor.getJSON()).toEqual(states[0])
+    editor.commands.setTextSelection({ from: 0, to: editor.state.doc.content.size })
+    editor.commands.redo()
+    expect(editor.getJSON().content![0]!.type).toBe('blockquote')
+  })
+
+  it('undoing the first text brings back the empty blocks', () => {
+    const editor = make({ type: 'blockquote', content: [empty('a1')] })
+    const before = editor.getJSON()
+    editor.view.dispatch(editor.state.tr.insertText('Text', 2))
+    editor.commands.setTextSelection({ from: 0, to: editor.state.doc.content.size })
+    editor.commands.undo()
+    expect(editor.getJSON()).toEqual(before)
+  })
+
+  it.each([
+    ['deleting them', (e: Editor) => e.commands.deleteSelection()],
+    ['a change of type and a deletion in one chain', (e: Editor) => e.chain().setHeading({ level: 2 }).deleteSelection().run()],
+  ])('%s still resets the document', (_name, run) => {
+    const editor = make({ type: 'blockquote', content: [empty('a1'), empty('a2')] })
+    run(editor)
+    expect(editor.getJSON().content!.map(shape)).toEqual([['paragraph', null]])
+  })
+
+  it('a change of type and a deletion of text in one chain resets it too', () => {
+    const editor = make({ type: 'blockquote', content: [block('paragraph')] })
+    editor.chain().setHeading({ level: 2 }).deleteSelection().run()
+    expect(editor.getJSON().content!.map(shape)).toEqual([['paragraph', null]])
+  })
+})
