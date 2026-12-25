@@ -28,6 +28,21 @@ with SCAD. Newest batch first. Update it at the end of every batch, in a few lin
 
 ## Batches
 
+### Batch 9: 2026-12-25 (19:43 to 20:02), follow-ups of batch 8
+- **PRs:** #222 (1 code; +182 / -19)
+- **Cards closed:** LW-274, and LW-275 without a code change
+- **Decisions:** none new. LW-272 still waits for a decision of the user on D-44
+- **Challenges and reviews:** 0 of 1 approved first time; approved on the second pass.
+  - #222: the fix for a selected list also widened the selection when a footnote was selected, so the next key
+    deleted the paragraph. The author's 6,000 random documents missed it: they checked attributes, text and
+    undo after the command, not the selection it left. The reviewer typed after it, and found it.
+  - LW-275: in 20,000 random runs, a saved document differed from the disk only after a failed reload that
+    showed an error (104 runs). The first version of that test gave false alarms, because it numbered every
+    event 0 and the app drops repeated events.
+  - One finding that was there before was parked as LW-276.
+- **Effort:** about 19 min of wall-clock time; 1 human prompt; 31 API calls; output 52 k / cache write 0.20 M / cache read 5.2 M
+- **Not verified:** the running app
+
 ### Batch 8: 2026-12-25 (19:22 to 19:37), follow-ups of batch 7
 - **PRs:** #219 and #220 (2 code; +147 / -9)
 - **Cards closed:** LW-271, LW-273
