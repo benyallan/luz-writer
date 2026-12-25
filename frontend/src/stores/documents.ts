@@ -249,8 +249,9 @@ export const useDocumentsStore = defineStore('documents', () => {
     if (!(await reloadSettled(i))) return
     if (i.refs > 0) return
     const entry = entries.get(nodeId)
-    if (entry && !entry.conflict) await flush(nodeId)
-    else await i.inflight
+    if (entry?.conflict) await i.inflight
+    // Also the save of a Keep mine that was waiting for that one: Go may refuse it (LW-272).
+    if (!entry?.conflict) await flush(nodeId)
     if (entry?.conflict && entry.dirty) return
     if (i.refs === 0) {
       cancelTimer(nodeId)
@@ -412,7 +413,9 @@ export const useDocumentsStore = defineStore('documents', () => {
   // Before a project switch: save what can be saved while the old project is still open; local
   // edits in conflict cannot be saved nor dropped silently, so they veto the switch.
   workspace.onBeforeProjectSwitch(async () => {
-    await flushAll()
+    // Again while a save runs: a Keep mine clicked meanwhile starts its own (LW-272).
+    do await flushAll()
+    while ([...internals.values()].some((i) => i.inflight))
     const reloading = [...entries.values()].filter((e) => e.dirty && internals.get(e.nodeId)?.reloading)
     if (reloading.length > 0) {
       const titles = reloading.map((e) => `“${nodeTitle(e.nodeId)}”`).join(', ')

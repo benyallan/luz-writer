@@ -661,7 +661,7 @@ func (f *docFixture) load(nodeID string) (*ast.NodeDocument, error) {
 }
 
 // LW-195: two windows edit the same node. The second to save from a stale revision is refused
-// and may then overwrite on purpose.
+// and nothing is written; OverwriteRevision skips that check.
 func TestSaveNodeDocument_RevisionConflict(t *testing.T) {
 	t.Parallel()
 	f := newDocFixture(t, true)

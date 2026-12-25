@@ -735,6 +735,60 @@ describe('useDocumentsStore: more than one window (LW-256)', () => {
     expect(e.dirty).toBe(false)
   })
 
+  it.each(['closing the tab', 'closing the project'] as const)('Keep mine refused while %s keeps the text (LW-272)', async (what) => {
+    const ws = useWorkspaceStore()
+    ws.manifest = { projectId: 'p1', tree: [] } as unknown as ProjectManifest
+    const s = useDocumentsStore()
+    await ready(s)
+    const ends: ((v: unknown) => void)[] = []
+    const refuse: ((e: unknown) => void)[] = []
+    t.handlers[SAVE] = () => new Promise((resolve, reject) => (ends.push(resolve), refuse.push(reject)))
+    s.update('n1', para('mine'), 'p')
+    const saving = s.flush('n1')
+    await settle()
+    let leaving: Promise<unknown>
+    if (what === 'closing the tab') {
+      fromOther(3)
+      void s.keepMine('n1')
+      leaving = s.release('n1')
+    } else {
+      leaving = ws.closeProject()
+      await settle()
+      fromOther(3)
+      void s.keepMine('n1')
+    }
+    ends[0]!(2)
+    await saving
+    await vi.waitFor(() => expect(refuse).toHaveLength(2))
+    refuse[1]!({ code: 'ERR_REVISION_CONFLICT', message: '', details: { currentRevision: 4 } })
+    await leaving
+    expect(t.calls.map(([m]) => m)).not.toContain('ProjectBridge.CloseProject')
+
+    // Opened again, the conflict and the text are still there.
+    const e = s.acquire('n1')
+    expect(docOf(e.document!)).toEqual(para('mine'))
+    expect(e.conflict).toBe(true)
+    expect(e.dirty).toBe(true)
+  })
+
+  it('closing the tab after Keep mine drops the entry once the text is saved (LW-272)', async () => {
+    const s = useDocumentsStore()
+    await ready(s)
+    const saves = hold(SAVE)
+    s.update('n1', para('mine'), 'p')
+    const saving = s.flush('n1')
+    await settle()
+    fromOther(3)
+    const keeping = s.keepMine('n1')
+    const closing = s.release('n1')
+    saves[0]!(2)
+    await vi.waitFor(() => expect(saves).toHaveLength(2))
+    saves[1]!(4)
+    await Promise.all([saving, keeping, closing])
+    expect(t.saves().map((a) => a[1])).toEqual([1, 3])
+    expect(s.entries.size).toBe(0)
+  })
+
   it('Load theirs after a second conflict clears it', async () => {
     const s = useDocumentsStore()
     const e = await ready(s)
