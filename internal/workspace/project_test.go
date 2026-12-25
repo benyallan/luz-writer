@@ -434,6 +434,56 @@ func TestService_ReopenSameDirectory(t *testing.T) {
 	}
 }
 
+// LW-279: a failed re-open leaves the project open and usable, so its text can still be saved.
+func TestService_FailedReopenKeepsTheProjectOpen(t *testing.T) {
+	t.Parallel()
+	s, dir, m := createProject(t)
+	id := m.Tree[0].ID
+	manifest := filepath.Join(dir, manifestFile)
+	good, err := os.ReadFile(manifest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(manifest, []byte("{oops"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Open(dir); !errors.Is(err, ErrInvalidProject) {
+		t.Fatalf("re-Open err = %v, want ErrInvalidProject", err)
+	}
+	if active, err := s.Active(); err != nil || active.ProjectID != m.ProjectID {
+		t.Fatalf("active after a failed re-open = %v, %v", active, err)
+	}
+	if _, err := s.Docs().Update(id, func(*ast.NodeDocument) error { return nil }); err != nil {
+		t.Fatalf("saving a node after a failed re-open: %v", err)
+	}
+	if _, err := s.RenameNode(id, "Renamed"); err != nil {
+		t.Fatalf("saving the manifest after a failed re-open: %v", err)
+	}
+
+	if err := os.WriteFile(manifest, good, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Open(dir); err != nil {
+		t.Fatalf("re-Open of the repaired project: %v", err)
+	}
+}
+
+// LW-279: the active project's writers may be using their temp files, so a re-open leaves them.
+func TestService_ReopenDoesNotSweep(t *testing.T) {
+	t.Parallel()
+	s, dir, m := createProject(t)
+	tmp := filepath.Join(dir, nodesDir, m.Tree[0].ID+nodeFileSuffix+".tmp."+ids.New())
+	if err := os.WriteFile(tmp, []byte("being written"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Open(dir); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Lstat(tmp); err != nil {
+		t.Fatalf("a temp file of the open project was removed: %v", err)
+	}
+}
+
 func TestService_OpenSweepsTempFiles(t *testing.T) {
 	t.Parallel()
 	creator, dir, m := createProject(t)

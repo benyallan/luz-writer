@@ -178,16 +178,11 @@ func (b *ProjectBridge) CreateProject(dirPath, title, defaultLang string) (*work
 //
 // Errors: a directory that is missing or is not a valid project (no or invalid
 // project.luz.json, a content node with no file) is ERR_VALIDATION_FAILED; the previously
-// active project then stays open, unless dirPath is that project itself (see
-// workspace.Service.Open).
+// active project then stays open, also when dirPath is that project itself.
 func (b *ProjectBridge) OpenProject(dirPath string) (*workspace.ProjectManifest, error) {
 	defer b.stopProjectWork()()
 	m, err := b.ws.Open(dirPath)
 	if err != nil {
-		// A failed re-open of the active directory leaves no project open.
-		if _, rootErr := b.ws.Root(); rootErr != nil {
-			SetProjectRoot("")
-		}
 		return nil, MapError(err)
 	}
 	b.activated(m)

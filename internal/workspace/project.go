@@ -283,8 +283,8 @@ func removeEmptyDirs(dirs []string) {
 // node file); the previously active project then stays open.
 //
 // On success the previous project is closed and replaced. Re-opening the directory that is
-// already active closes it first, so the sweep never races the active project's writers; if that
-// re-open fails, no project is open.
+// already active reads it again without the sweep, which would race the active project's writers
+// (LW-279); like any other failed Open, a failed re-open leaves that project open.
 //
 // The bridge must not call Open, Create or Close while document saves of the active project are
 // still running: the sweep and the DocStore swap are not coordinated with in-flight saves.
@@ -292,11 +292,8 @@ func (s *Service) Open(dir string) (*workspace.ProjectManifest, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	if s.fsys != nil && sameDir(s.root, dir) {
-		s.closeLocked()
-	}
-
-	p, err := s.load(dir)
+	active := s.fsys != nil && sameDir(s.root, dir)
+	p, err := s.load(dir, !active)
 	if err != nil {
 		return nil, err
 	}
@@ -304,8 +301,9 @@ func (s *Service) Open(dir string) (*workspace.ProjectManifest, error) {
 	return cloneManifest(p.manifest), nil
 }
 
-// load opens, sweeps and validates the project in dir without making it active.
-func (s *Service) load(dir string) (_ *project, err error) {
+// load opens and validates the project in dir without making it active. sweep removes stale temp
+// files first; it must be false while the project in dir is active.
+func (s *Service) load(dir string, sweep bool) (_ *project, err error) {
 	fsys, err := os.OpenRoot(dir)
 	if err != nil {
 		return nil, invalidProject(dir, err)
@@ -316,13 +314,8 @@ func (s *Service) load(dir string) (_ *project, err error) {
 		}
 	}()
 
-	// The sweep runs before anything can write to the project (coordinator note, LW-116).
-	if removed, sweepErr := fsutil.SweepTempFiles(fsys, ".", nodesDir); sweepErr != nil {
-		s.logger.Warn("workspace: temp file sweep failed",
-			"dir", dir, "removed", removed, "err", sweepErr,
-			"pathTraversal", errors.Is(sweepErr, fsutil.ErrPathTraversal))
-	} else if removed > 0 {
-		s.logger.Info("workspace: removed stale temp files", "dir", dir, "removed", removed)
+	if sweep {
+		s.sweepTempFiles(fsys, dir)
 	}
 
 	data, err := fsys.ReadFile(manifestFile)
@@ -345,6 +338,18 @@ func (s *Service) load(dir string) (_ *project, err error) {
 		return nil, invalidProject(dir, err)
 	}
 	return newProject(dir, fsys, &m, s.roles), nil
+}
+
+// sweepTempFiles removes stale temp files of the project in dir. It must run before anything can
+// write to the project (coordinator note, LW-116).
+func (s *Service) sweepTempFiles(fsys *os.Root, dir string) {
+	if removed, err := fsutil.SweepTempFiles(fsys, ".", nodesDir); err != nil {
+		s.logger.Warn("workspace: temp file sweep failed",
+			"dir", dir, "removed", removed, "err", err,
+			"pathTraversal", errors.Is(err, fsutil.ErrPathTraversal))
+	} else if removed > 0 {
+		s.logger.Info("workspace: removed stale temp files", "dir", dir, "removed", removed)
+	}
 }
 
 // checkNodeFiles checks that every content node of tree, at any depth, has a regular node file.

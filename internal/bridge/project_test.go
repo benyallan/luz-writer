@@ -231,10 +231,14 @@ func TestProjectBridge_OpenProject(t *testing.T) {
 func TestProjectBridge_OpenProject_InvalidDir(t *testing.T) {
 	t.Parallel()
 	f := newProjFixture(t)
-	a, _ := f.create(t, "a")
+	a, dirA := f.create(t, "a")
+	if err := os.Remove(filepath.Join(dirA, "project.luz.json")); err != nil {
+		t.Fatal(err)
+	}
 
 	for name, dir := range map[string]string{
-		"missing": filepath.Join(f.base, "missing"),
+		"the active one, now broken": dirA,
+		"missing":                    filepath.Join(f.base, "missing"),
 		"not a project": func() string {
 			d := filepath.Join(f.base, "plain")
 			_ = os.MkdirAll(d, 0o755)
