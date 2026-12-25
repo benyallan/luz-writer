@@ -1,4 +1,4 @@
-import { Node, mergeAttributes, type Attributes, type CommandProps } from '@tiptap/core'
+import { Node, mergeAttributes, type Attributes, type CommandProps, type JSONContent } from '@tiptap/core'
 import { Table as TiptapTable } from '@tiptap/extension-table'
 import type { Node as PMNode, Schema } from '@tiptap/pm/model'
 import { TextSelection, type EditorState } from '@tiptap/pm/state'
@@ -20,6 +20,28 @@ import { pluginDataAttribute } from './attrs'
 const SPAN_ATTRS: Attributes = {
   colspan: { default: 1, parseHTML: () => 1, rendered: false },
   rowspan: { default: 1, parseHTML: () => 1, rendered: false },
+}
+
+/**
+ * Gives the short rows of stored tables empty cells at the end, where the PDF has them too. The
+ * plugin evens rows only after a first edit, and until then its commands on a short row throw or
+ * hit the wrong cell. Never mutates `node`.
+ */
+export function evenTables(node: JSONContent): JSONContent {
+  if (!node.content) return node
+  const content = node.content.map(evenTables)
+  if (node.type !== 'table') return { ...node, content }
+  const width = Math.max(...content.map((row) => row.content?.length ?? 0))
+  return {
+    ...node,
+    content: content.map((row) => {
+      const cells = row.content ?? []
+      if (row.type !== 'tableRow' || cells.length === width) return row
+      const type = cells[0]?.type ?? 'tableCell'
+      const added = Array.from({ length: width - cells.length }, () => ({ type, content: [{ type: 'paragraph' }] }))
+      return { ...row, content: [...cells, ...added] }
+    }),
+  }
 }
 
 function newTable(schema: Schema, rows: number, cols: number, withHeaderRow: boolean): PMNode {

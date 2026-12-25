@@ -17,7 +17,8 @@ import { ReplaceAroundStep, ReplaceStep } from '@tiptap/pm/transform'
  * A semanticSpan cut in two keeps its anchor in the first half only, for the same reason.
  *
  * Two more commands of TipTap are corrected here: Enter over a selection of several blocks, which
- * threw inside a wrapper, and a change of block type over several blocks, which reset their attrs.
+ * threw inside a wrapper, and a change of block type, which reset the attrs of every block that does not
+ * hold the start of the selection. With a whole cell selected, no block does.
  */
 
 const original = (extensions.Commands.config.addCommands as unknown as () => RawCommands)()
@@ -216,7 +217,7 @@ export const SplitAttrsExtension = Extension.create({
         const type = getNodeType(typeOrName, props.state.schema)
         const blocks = selectedTextblocks(tr)
         if (!original.setNode(typeOrName, attributes)(props)) return false
-        if (!dispatch || blocks.length < 2) return true
+        if (!dispatch) return true
         // The blocks may have left a list, but they are the same ones in the same order.
         const after = selectedTextblocks(tr)
         if (after.length !== blocks.length) return true

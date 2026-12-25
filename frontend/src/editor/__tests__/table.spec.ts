@@ -202,6 +202,45 @@ describe('changing a table', () => {
     const cells = stored(editor).content![0]!.content![0]!.content!
     expect(cells.map((c) => [c.content![0]!.type, c.content![0]!.attrs!.anchorId])).toEqual([['heading', 'x1'], ['heading', 'x2']])
   })
+
+  it('a heading over one whole cell keeps the attrs of its block, not those of the cell', () => {
+    const own = { anchorId: 'x1', role: 'epigraph', includeInToc: true, tocTitle: 'T', pluginData: { 'org.x': { block: 1 } } }
+    const cellAttrs = { pluginData: { 'org.x': { cell: 1 } }, future: 'cell' }
+    const editor = makeEditor(table([{ type: 'tableCell', attrs: cellAttrs, content: [p('a', own)] }, cell('b')]))
+    selectCells(editor, 'a', 'a')
+    editor.commands.setHeading({ level: 2 })
+    const changed = stored(editor).content![0]!.content![0]!.content![0]!
+    expect(changed.attrs).toMatchObject(cellAttrs)
+    expect(changed.content![0]).toMatchObject({ type: 'heading', attrs: { ...own, level: 2 } })
+    expect(changed.content![0]!.attrs).not.toHaveProperty('future')
+    editor.commands.setParagraph()
+    expect(stored(editor).content![0]!.content![0]!.content![0]!.content![0]).toMatchObject({ type: 'paragraph', attrs: own })
+  })
+
+  it('a stored table with uneven rows can be edited from any cell', () => {
+    const uneven = (): JSONContent => table([cell('A1'), cell('B1'), cell('C1')], [cell('A2')])
+    const commands = ['addRowBefore', 'addRowAfter', 'addColumnBefore', 'addColumnAfter', 'deleteRow', 'deleteColumn'] as const
+    for (const name of commands) {
+      for (const at of ['A1', 'C1', 'A2']) {
+        const editor = makeEditor(uneven())
+        cursorIn(editor, at)
+        expect(editor.commands[name](), `${name} at ${at}`).toBe(true)
+        const rows = tables(editor)[0]!
+        const [height, width] = [name.startsWith('addRow') ? 3 : name === 'deleteRow' ? 1 : 2, name.startsWith('addColumn') ? 4 : name === 'deleteColumn' ? 2 : 3]
+        expect(rows.map((r) => r.length), `${name} at ${at}`).toEqual(Array(height).fill(width))
+        editor.commands.undo()
+        expect(tables(editor)).toEqual([[['A1', 'B1', 'C1'], ['A2', '', '']]])
+      }
+    }
+    const stays = uneven()
+    const tab = makeEditor(stays, table([cell('x', 'tableHeader')], [cell('y'), cell('z')]))
+    expect(stays).toEqual(uneven())
+    expect(tables(tab)[1]).toEqual([['#x', '#'], ['y', 'z']])
+    cursorIn(tab, 'A2')
+    press(tab, 'Tab')
+    tab.view.dispatch(tab.state.tr.insertText('B2'))
+    expect(tables(tab)[0]).toEqual([['A1', 'B1', 'C1'], ['A2', 'B2', '']])
+  })
 })
 
 describe('keys in a table', () => {
