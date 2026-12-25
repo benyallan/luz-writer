@@ -441,6 +441,11 @@ func TestBlankUnit(t *testing.T) {
 		}
 		return n
 	}
+	in := func(typ string, content ...ast.Node) ast.Node { return ast.Node{Type: typ, Content: content} }
+	toc := func(typ string, title any) ast.Node {
+		return ast.Node{Type: typ, Attrs: map[string]any{ast.AttrIncludeInToc: true, ast.AttrTocTitle: title}}
+	}
+	br := ast.Node{Type: ast.NodeHardBreak}
 	for _, c := range []struct {
 		name string
 		docs [][]ast.Node
@@ -453,6 +458,23 @@ func TestBlankUnit(t *testing.T) {
 		{"text in the second node", [][]ast.Node{{para("")}, {para("", txtN("a"))}}, false},
 		{"empty chapter title", [][]ast.Node{{para(ast.RoleChapter)}}, false},
 		{"scene break", [][]ast.Node{{{Type: ast.NodeSceneBreak}}}, false},
+		// LW-263
+		{"spaces and line breaks", [][]ast.Node{{para("", txtN(" \t"), br, txtN("\u00a0"))}}, true},
+		{"empty epigraph", [][]ast.Node{{para(ast.RoleEpigraph)}}, true},
+		{"empty list", [][]ast.Node{{in(ast.NodeBulletList, in(ast.NodeListItem, para("")))}}, true},
+		{"empty nested list", [][]ast.Node{{in(ast.NodeOrderedList, in(ast.NodeListItem, para(""), in(ast.NodeBulletList, in(ast.NodeListItem, para("", txtN(" "))))))}}, true},
+		{"empty quote", [][]ast.Node{{in(ast.NodeBlockquote, para("")), in(ast.NodeSemanticContainer, para(""))}}, true},
+		{"list with text", [][]ast.Node{{in(ast.NodeBulletList, in(ast.NodeListItem, para("")), in(ast.NodeListItem, para("", txtN("a"))))}}, false},
+		{"quote with a chapter title", [][]ast.Node{{in(ast.NodeBlockquote, para(ast.RoleChapter))}}, false},
+		{"footnote alone", [][]ast.Node{{para("", in(ast.NodeFootnote))}}, false},
+		{"annotation anchor", [][]ast.Node{{para("", in(ast.NodeAnnotationAnchor))}}, false},
+		{"empty heading", [][]ast.Node{{in(ast.NodeHeading)}}, false},
+		{"image", [][]ast.Node{{in(ast.NodeBookImage)}}, false},
+		{"empty table", [][]ast.Node{{in(ast.NodeTable, in(ast.NodeTableRow, in(ast.NodeTableCell, para(""))))}}, false},
+		{"TOC entry with a title", [][]ast.Node{{toc(ast.NodeParagraph, "Part")}}, false},
+		{"TOC entry of a quote", [][]ast.Node{{toc(ast.NodeBlockquote, "Part")}}, false},
+		{"TOC title of a paragraph left out of the TOC", [][]ast.Node{{{Type: ast.NodeParagraph, Attrs: map[string]any{ast.AttrTocTitle: "Part"}}}}, true},
+		{"TOC entry with no title", [][]ast.Node{{toc(ast.NodeParagraph, nil), toc(ast.NodeParagraph, " ")}}, true},
 	} {
 		var u wsvc.ResolvedUnit
 		docs := map[string]ast.NodeDocument{}
