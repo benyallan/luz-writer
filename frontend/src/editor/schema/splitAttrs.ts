@@ -1,6 +1,6 @@
-import { Extension, extensions, getNodeType, getSplittedAttributes, type CommandProps, type Editor, type RawCommands } from '@tiptap/core'
+import { CommandManager, Extension, extensions, getNodeType, getSplittedAttributes, type CommandProps, type Editor, type RawCommands } from '@tiptap/core'
 import { Fragment, type Attrs, type Mark, type Node as PMNode, type NodeType } from '@tiptap/pm/model'
-import { TextSelection, type Transaction } from '@tiptap/pm/state'
+import { EditorState, TextSelection, type Transaction } from '@tiptap/pm/state'
 import { ReplaceAroundStep, ReplaceStep } from '@tiptap/pm/transform'
 
 /*
@@ -215,6 +215,13 @@ export const SplitAttrsExtension = Extension.create({
       setNode: (typeOrName, attributes = {}) => (props) => {
         const { tr, dispatch } = props
         const type = getNodeType(typeOrName, props.state.schema)
+        // TipTap resets a block before it finds that the block cannot change, as with the first
+        // paragraph of a list item that holds more: try on a copy, and leave such a block alone.
+        if (dispatch) {
+          const copy = EditorState.create({ doc: tr.doc, selection: tr.selection })
+          const trial = new CommandManager({ editor: props.editor, state: copy })
+          if (!original.setNode(typeOrName, attributes)(trial.buildProps(copy.tr))) return false
+        }
         const blocks = selectedTextblocks(tr)
         if (!original.setNode(typeOrName, attributes)(props)) return false
         if (!dispatch) return true

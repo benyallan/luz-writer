@@ -297,3 +297,43 @@ describe('Enter anywhere in a full document (LW-257)', () => {
     }
   })
 })
+
+describe('a block type that cannot change (LW-270)', () => {
+  const para = (t: string): JSONContent => ({ type: 'paragraph', content: [text(t)] })
+  const list = (...content: JSONContent[]): JSONContent => ({ type: 'bulletList', content: [{ type: 'listItem', content }] })
+  const table: JSONContent = { type: 'table', content: [{ type: 'tableRow', content: [{ type: 'tableCell', content: [para('cell')] }] }] }
+
+  it.each([
+    ['a nested list', list(para('deep'))],
+    ['a quote', { type: 'blockquote', content: [para('quote')] }],
+    ['a table', table],
+  ])('Heading in the first paragraph of a list item with %s changes nothing', (_name, inner) => {
+    const editor = makeEditor(list(block('paragraph'), inner))
+    editor.commands.setTextSelection(4)
+    const before = editor.getJSON()
+    let updates = 0
+    editor.on('update', () => (updates += 1))
+    expect(editor.commands.setHeading({ level: 2 })).toBe(false)
+    expect(editor.chain().focus().setHeading({ level: 2 }).run()).toBe(false)
+    expect(editor.getJSON()).toEqual(before)
+    // Nothing to save either.
+    expect(updates).toBe(0)
+  })
+
+  it('Heading in a list item with nothing else takes it out of the list, with its attrs', () => {
+    const editor = makeEditor(list(block('paragraph')))
+    editor.commands.setTextSelection(4)
+    expect(editor.can().setHeading({ level: 2 })).toBe(false)
+    expect(editor.commands.setHeading({ level: 2 })).toBe(true)
+    expect(editor.getJSON().content![0]).toMatchObject({ type: 'heading', attrs: { ...STRUCTURE, ...STYLE, level: 2 } })
+  })
+
+  it('a selection that also holds blocks that can change keeps every attr', () => {
+    const editor = makeEditor(list(block('paragraph'), list(para('deep'))), block('paragraph', { anchorId: 'a2' }))
+    editor.commands.selectAll()
+    editor.commands.setHeading({ level: 2 })
+    const anchors: unknown[] = []
+    editor.state.doc.descendants((n) => void (n.attrs.anchorId && anchors.push([n.attrs.anchorId, n.attrs.role, n.attrs.tocTitle])))
+    expect(anchors).toEqual([['a1', 'chapter', 'T'], ['a2', 'chapter', 'T']])
+  })
+})
