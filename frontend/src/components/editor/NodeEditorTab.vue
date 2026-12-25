@@ -52,7 +52,7 @@ function applyContent(ed: Editor, content: DocJSON): void {
   try {
     ed.commands.setContent(toEditorContent(content), false)
     const max = ed.state.doc.content.size
-    const sel = TextSelection.create(ed.state.doc, Math.min(from, max), Math.min(to, max))
+    const sel = TextSelection.between(ed.state.doc.resolve(Math.min(from, max)), ed.state.doc.resolve(Math.min(to, max)))
     ed.view.dispatch(ed.state.tr.setSelection(sel))
   } finally {
     applying = false
@@ -183,6 +183,37 @@ onBeforeUnmount(() => {
 .luz-node-editor__scroll :deep(.luz-node-editor__content :is(ul, ol)) {
   margin: 0 0 0.8em;
   padding-left: 1.5em;
+}
+
+.luz-node-editor__scroll :deep(.luz-node-editor__content table) {
+  width: 100%;
+  margin: 0 0 0.8em;
+  border-collapse: collapse;
+  table-layout: fixed;
+}
+
+.luz-node-editor__scroll :deep(.luz-node-editor__content :is(td, th)) {
+  position: relative;
+  padding: 4px 8px;
+  border: 1px solid var(--luz-border);
+  text-align: left;
+  vertical-align: top;
+  overflow-wrap: break-word;
+}
+
+.luz-node-editor__scroll :deep(.luz-node-editor__content th) {
+  background: var(--luz-bg-subtle);
+  font-weight: 600;
+}
+
+.luz-node-editor__scroll :deep(.luz-node-editor__content :is(td, th) > p:last-child) {
+  margin-bottom: 0;
+}
+
+/* Cells selected as a block (prosemirror-tables sets the class). */
+.luz-node-editor__scroll :deep(.luz-node-editor__content .selectedCell) {
+  outline: 2px solid var(--luz-focus-ring);
+  outline-offset: -2px;
 }
 
 .luz-node-editor__conflict,

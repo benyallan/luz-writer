@@ -180,13 +180,15 @@ function deleteAcrossBlocks(tr: Transaction): boolean {
   return true
 }
 
-/** The text blocks between two positions, in order. */
-function textblocksBetween(doc: PMNode, from: number, to: number): { node: PMNode; pos: number }[] {
+/** The text blocks of the selection, in order: of every selected cell, when cells are selected. */
+function selectedTextblocks({ doc, selection }: Transaction): { node: PMNode; pos: number }[] {
   const out: { node: PMNode; pos: number }[] = []
-  doc.nodesBetween(from, to, (node, pos) => {
-    if (node.isTextblock) out.push({ node, pos })
-    return !node.isTextblock
-  })
+  for (const { $from, $to } of selection.ranges) {
+    doc.nodesBetween($from.pos, $to.pos, (node, pos) => {
+      if (node.isTextblock) out.push({ node, pos })
+      return !node.isTextblock
+    })
+  }
   return out
 }
 
@@ -212,12 +214,11 @@ export const SplitAttrsExtension = Extension.create({
       setNode: (typeOrName, attributes = {}) => (props) => {
         const { tr, dispatch } = props
         const type = getNodeType(typeOrName, props.state.schema)
-        const { from, to } = tr.selection
-        const blocks = textblocksBetween(tr.doc, from, to)
+        const blocks = selectedTextblocks(tr)
         if (!original.setNode(typeOrName, attributes)(props)) return false
         if (!dispatch || blocks.length < 2) return true
         // The blocks may have left a list, but they are the same ones in the same order.
-        const after = textblocksBetween(tr.doc, tr.selection.from, tr.selection.to)
+        const after = selectedTextblocks(tr)
         if (after.length !== blocks.length) return true
         after.forEach(({ node, pos }, i) => {
           const own = node.type === type ? attributes : {}

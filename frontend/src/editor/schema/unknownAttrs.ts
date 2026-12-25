@@ -16,6 +16,15 @@ import { Extension, getSchema, type AnyExtension, type JSONContent } from '@tipt
  */
 export const UNKNOWN_ATTRS = 'luzUnknownAttrs'
 
+/**
+ * Attrs that exist only inside the editor, by node type: the cell spans prosemirror-tables needs. The
+ * contract does not have them, so a stored one is an unknown attr like any other.
+ */
+const EDITOR_ONLY_ATTRS: Readonly<Record<string, readonly string[]>> = {
+  tableCell: ['colspan', 'rowspan'],
+  tableHeader: ['colspan', 'rowspan'],
+}
+
 const DATA_NAME = 'data-unknown-attrs'
 
 type Attrs = Record<string, unknown>
@@ -65,7 +74,7 @@ export function knownAttrsOf(extensions: AnyExtension[]): KnownAttrs {
   return new Map(
     [...Object.entries(nodes), ...Object.entries(marks)].map(([name, type]) => [
       name,
-      new Set(Object.keys(type.spec.attrs ?? {}).filter((key) => key !== UNKNOWN_ATTRS)),
+      new Set(Object.keys(type.spec.attrs ?? {}).filter((key) => key !== UNKNOWN_ATTRS && !EDITOR_ONLY_ATTRS[name]?.includes(key))),
     ]),
   )
 }
@@ -86,6 +95,7 @@ function packItem<T extends Item>(item: T, known: KnownAttrs): T {
 function unpackItem<T extends Item>(item: T): T {
   if (!item.attrs || !(UNKNOWN_ATTRS in item.attrs)) return item
   const { [UNKNOWN_ATTRS]: unknown, ...known } = item.attrs
+  for (const key of EDITOR_ONLY_ATTRS[item.type ?? ''] ?? []) delete known[key]
   // A declared attr always wins: pasted HTML must not set one through the catch-all.
   const attrs = { ...(unknown as Attrs | undefined), ...known }
   const out = { ...item, attrs }

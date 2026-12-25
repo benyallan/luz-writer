@@ -266,3 +266,41 @@ describe('App', () => {
     expect(resolveTabKind('node-editor')).not.toBeNull()
   })
 })
+
+describe('table toolbar (LW-255)', () => {
+  const click = (w: VueWrapper, id: string) => w.get(`[data-testid="luz-toolbar-${id}"]`).trigger('click')
+  const rows = (w: VueWrapper) => w.findAll('tr').map((r) => r.findAll('th, td').map((c) => c.element.tagName).join(' '))
+
+  it('inserts a table and runs every table command from the buttons', async () => {
+    t.text = ''
+    t.doc = { type: 'doc', content: [{ type: 'paragraph' }] }
+    const w = mountTab('t1')
+    await flushPromises()
+    expect(w.find('[data-testid="luz-table-toolbar"]').exists()).toBe(false)
+    await click(w, 'insertTable')
+    expect(rows(w)).toEqual(['TH TH TH', 'TD TD TD', 'TD TD TD'])
+    // The cursor is in the new table: its commands show, and a table in a table is not offered.
+    expect(w.get('[data-testid="luz-table-toolbar"]').attributes('aria-label')).toBe('Table')
+    expect(w.get('[data-testid="luz-toolbar-insertTable"]').attributes('disabled')).toBeDefined()
+    expect(w.get('[data-testid="luz-toolbar-toggleHeaderRow"]').attributes('aria-pressed')).toBe('true')
+
+    await click(w, 'addRowAfter')
+    expect(rows(w)).toHaveLength(4)
+    await click(w, 'addColumnAfter')
+    expect(rows(w)[1]).toBe('TD TD TD TD')
+    await click(w, 'addColumnBefore')
+    expect(rows(w)[1]).toBe('TD TD TD TD TD')
+    await click(w, 'deleteColumn')
+    expect(rows(w)[1]).toBe('TD TD TD TD')
+    await click(w, 'toggleHeaderRow')
+    expect(rows(w)[0]).toBe('TD TD TD TD')
+    expect(w.get('[data-testid="luz-toolbar-toggleHeaderRow"]').attributes('aria-pressed')).toBe('false')
+    await click(w, 'addRowBefore')
+    expect(rows(w)).toHaveLength(5)
+    await click(w, 'deleteRow')
+    expect(rows(w)).toHaveLength(4)
+    await click(w, 'deleteTable')
+    expect(w.find('table').exists()).toBe(false)
+    expect(w.find('[data-testid="luz-table-toolbar"]').exists()).toBe(false)
+  })
+})
