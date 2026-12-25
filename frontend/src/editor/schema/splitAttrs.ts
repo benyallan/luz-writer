@@ -1,4 +1,4 @@
-import { CommandManager, Extension, extensions, getNodeType, getSplittedAttributes, type CommandProps, type Editor, type RawCommands } from '@tiptap/core'
+import { CommandManager, Extension, extensions, InputRule, isNodeActive, getNodeType, getSplittedAttributes, type CommandProps, type Editor, type RawCommands } from '@tiptap/core'
 import { Fragment, type Attrs, type Mark, type Node as PMNode, type NodeType } from '@tiptap/pm/model'
 import { EditorState, TextSelection, type Transaction } from '@tiptap/pm/state'
 import { ReplaceAroundStep, ReplaceStep } from '@tiptap/pm/transform'
@@ -18,7 +18,8 @@ import { ReplaceAroundStep, ReplaceStep } from '@tiptap/pm/transform'
  *
  * Two more commands of TipTap are corrected here: Enter over a selection of several blocks, which
  * threw inside a wrapper, and a change of block type, which reset the attrs of every block that does not
- * hold the start of the selection. With a whole cell selected, no block does.
+ * hold the start of the selection. With a whole cell selected, no block does. The Ctrl+Alt+1 to 6
+ * shortcuts (toggleNode) and "# " typed at the start of a block change its type too (LW-273).
  */
 
 const original = (extensions.Commands.config.addCommands as unknown as () => RawCommands)()
@@ -225,6 +226,9 @@ export const SplitAttrsExtension = Extension.create({
         const blocks = selectedTextblocks(tr)
         if (!original.setNode(typeOrName, attributes)(props)) return false
         if (!dispatch) return true
+        // Without this, TipTap takes a selected document of empty blocks for one whose text was
+        // just deleted, and resets every block.
+        tr.setMeta('preventClearDocument', true)
         // The blocks may have left a list, but they are the same ones in the same order.
         const after = selectedTextblocks(tr)
         if (after.length !== blocks.length) return true
@@ -234,6 +238,13 @@ export const SplitAttrsExtension = Extension.create({
         })
         return true
       },
+      // TipTap's own passes on the attrs of the selection's parent. With a block selected as a whole
+      // that is its wrapper, whose anchorId and role then replace those of the block. setNode
+      // keeps the attrs of each block by itself.
+      toggleNode: (typeOrName, toggleTypeOrName, attributes = {}) => ({ state, commands }) =>
+        isNodeActive(state, getNodeType(typeOrName, state.schema), attributes)
+          ? commands.setNode(toggleTypeOrName)
+          : commands.setNode(typeOrName, attributes),
       liftEmptyBlock: () => (props) => {
         const steps = props.tr.steps.length
         if (!original.liftEmptyBlock()(props)) return false
@@ -251,5 +262,29 @@ export const SplitAttrsExtension = Extension.create({
         return true
       },
     }
+  },
+})
+
+/**
+ * "# " to "###### " at the start of a block makes it a heading, as in TipTap's own rule, which
+ * resets the other attrs of the block. The priority puts this rule before that one.
+ */
+export const HeadingInputExtension = Extension.create({
+  name: 'luzHeadingInput',
+  priority: 110,
+
+  addInputRules() {
+    return [
+      new InputRule({
+        find: /^(#{1,6})\s$/,
+        handler: ({ state, range, match }) => {
+          const type = getNodeType('heading', state.schema)
+          const $start = state.doc.resolve(range.from)
+          if (!$start.node(-1).canReplaceWith($start.index(-1), $start.indexAfter(-1), type)) return null
+          const attrs = { ...$start.parent.attrs, level: match[1]!.length }
+          state.tr.delete(range.from, range.to).setBlockType(range.from, range.from, type, attrs)
+        },
+      }),
+    ]
   },
 })

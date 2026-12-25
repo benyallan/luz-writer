@@ -192,6 +192,7 @@ func TestRenderSection_ExternalLinks(t *testing.T) {
 		{"https://e.x/a b", "https://e.x/a%20b"},
 		{`https://e.x/\{}^"<>` + "`|", "https://e.x/%5C%7B%7D%5E%22%3C%3E%60%7C"},
 		{"https://exämple.com/ação", "https://exämple.com/ação"},
+		{"https://e.x/\uFFFEa\uFFFF%\uFFFD", "https://e.x/%EF%BF%BEa%EF%BF%BF%25\uFFFD"},
 		{"https://e.x:port/", "https://e.x:port/"},
 		{"mailto:a@e.x?subject=50% off", "mailto:a@e.x?subject=50%25%20off"},
 		{"HTTPS://E.X", "HTTPS://E.X"},
