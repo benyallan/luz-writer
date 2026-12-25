@@ -28,6 +28,19 @@ with SCAD. Newest batch first. Update it at the end of every batch, in a few lin
 
 ## Batches
 
+### Batch 17: 2026-12-25 (22:29 to 23:17), automatic checks on GitHub
+- **PRs:** #239 (1 infrastructure; +154 / -0)
+- **Cards closed:** LW-004
+- **Decisions:** Windows and macOS are checked only on main (user)
+- **Challenges and reviews:** 0 of 1 approved first time: escalated, as `.github/**` is always merged by the user, with two minor findings, both fixed.
+  - The first run on macOS showed that every PDF export should fail there: the system refuses the memory limit (LW-290).
+  - On Windows the app builds, but the Go tests of six packages fail; most causes are in the tests (LW-291).
+  - Packages with known failures run without blocking, and every other package blocks, so a red main means something new.
+  - The review found that an empty list of known failures, the goal of both cards, would have switched the check off.
+  - A broken test on a throwaway branch proved that the checks turn red.
+- **Effort:** about 48 min of wall-clock time, with waits for the runs and the user; 2 human prompts; 41 API calls; output 42 k / cache write 0.54 M / cache read 12.0 M
+- **Not verified:** a PDF export with a real TeX on macOS, a pull request from a fork
+
 ### Batch 16: 2026-12-25 (22:21 to 22:29), unsaved composition changes are kept
 - **PRs:** #237 (1 code; +228 / -66)
 - **Cards closed:** LW-285
