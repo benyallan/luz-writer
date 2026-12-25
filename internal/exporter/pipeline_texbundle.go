@@ -416,7 +416,8 @@ func stageBundle(ctx context.Context, projRoot *os.Root, u *bundleUnit) error {
 			return fmt.Errorf("exporter: create output directory %s: %w", dir, err)
 		}
 	}
-	// <name>.tmp.<ulid>, the atomic-write temp name (fsutil.SweepTempFiles).
+	removeStaleTemps(projRoot, u.rel, !u.zip)
+	// <name>.tmp.<ulid>, the atomic-write temp name (fsutil.SweepTempFiles, removeStaleTemps).
 	tmp := u.rel + ".tmp." + ids.New()
 	if u.zip {
 		f, err := projRoot.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, outputFilePerm)

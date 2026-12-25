@@ -50,7 +50,7 @@ const (
 	buildDirPerm fs.FileMode = 0o755
 )
 
-// ErrWorkspaceClosed is returned by LinkAssets and WriteFile after Cleanup, and by every
+// ErrWorkspaceClosed is returned by LinkAssets and WriteFile after Cleanup or Close, and by every
 // method of a BuildWorkspace that was not made by NewBuildWorkspace.
 var ErrWorkspaceClosed = errors.New("exporter: build workspace is closed")
 
@@ -61,15 +61,15 @@ var ErrWorkspaceClosed = errors.New("exporter: build workspace is closed")
 // same profile never share a directory.
 //
 // A BuildWorkspace is safe for concurrent use. The zero value is not usable: create one with
-// NewBuildWorkspace and always call Cleanup when the run ends, also on error or cancellation.
+// NewBuildWorkspace and always call Cleanup or Close when the run ends, also on error or cancellation.
 type BuildWorkspace struct {
 	Dir       string
 	RunID     string
 	ProfileID string
 
 	mu        sync.Mutex
-	buildRoot *os.Root // <projectRoot>/build; nil after Cleanup
-	root      *os.Root // Dir; nil after Cleanup
+	buildRoot *os.Root // <projectRoot>/build; nil after Cleanup or Close
+	root      *os.Root // Dir; nil after Cleanup or Close
 	name      string   // base name of Dir inside buildRoot
 }
 
@@ -297,6 +297,24 @@ func (b *BuildWorkspace) WriteFile(name string, data []byte) error {
 		return fmt.Errorf("exporter: write build file: %w", err)
 	}
 	return nil
+}
+
+// Close releases the handles of the workspace and keeps its directory and files, for a failed
+// build whose logs the user may need. Like Cleanup it is idempotent, and afterwards every method
+// that writes or reads returns ErrWorkspaceClosed; Cleanup then removes nothing and returns nil.
+func (b *BuildWorkspace) Close() error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	var errs []error
+	if b.root != nil {
+		errs = append(errs, b.root.Close())
+		b.root = nil
+	}
+	if b.buildRoot != nil {
+		errs = append(errs, b.buildRoot.Close())
+		b.buildRoot = nil
+	}
+	return errors.Join(errs...)
 }
 
 // Cleanup removes the workspace directory and everything in it, and releases its handles.

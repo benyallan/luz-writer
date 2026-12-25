@@ -183,6 +183,22 @@ export function defaultOutputPattern(format: string, split: boolean): string {
 
 const KNOWN_TOKENS = new Set(['projectSlug', 'profileSlug', 'nodeSlug', 'date'])
 
+/** Project files and folders an export may not write to (`reservedTarget` in Go). */
+const RESERVED_DIRS = new Set(['nodes', 'assets', 'preambles', 'build'])
+
+/** What is wrong with where `pattern` points, or undefined. Mirrors `checkPatternTarget` in Go. */
+function targetProblem(pattern: string, format: string): string | undefined {
+  if (pattern.startsWith('/') || /^[a-z]:/i.test(pattern)) return 'Use a path inside the project, without a "/" or a drive at the start.'
+  const segments = pattern.split('/').filter((s) => s !== '' && s !== '.')
+  if (segments.some((s) => s.includes(':'))) return 'A name cannot have ":".'
+  if (segments.some((s) => /[. ]$/.test(s))) return 'A name cannot end with a dot or a space.'
+  const first = segments[0]!.toLowerCase()
+  if (segments.length === 1 && first === 'project.luz.json') return 'This is the project file. Choose another name.'
+  const isFolder = format === 'tex-bundle' && !pattern.toLowerCase().endsWith('.zip')
+  if (RESERVED_DIRS.has(first) && (segments.length > 1 || isFolder)) return `The folder "${segments[0]}" belongs to the project. Choose another one.`
+  return undefined
+}
+
 /** Client-side hints for one profile; Go stays the validator. Empty = nothing to report. */
 export function profileProblems(
   p: ExportProfile,
@@ -212,8 +228,13 @@ export function profileProblems(
       out.outputPattern = '{nodeSlug} only works with a split composition.'
     else if (pattern.includes('\\')) out.outputPattern = 'Use "/" between folders, not "\\".'
     else if (/(^|\/)\.?$/.test(pattern)) out.outputPattern = 'Add a file name after the last "/".'
+    else if (/(^|\/)\.(pdf|epub|zip)$/i.test(pattern)) out.outputPattern = 'Add a name before the extension.'
     else if (p.targetFormat !== 'tex-bundle' && !pattern.toLowerCase().endsWith(`.${p.targetFormat}`))
       out.outputPattern = `The file name must end in .${p.targetFormat}.`
+    else {
+      const target = targetProblem(pattern, p.targetFormat)
+      if (target) out.outputPattern = target
+    }
   }
   if (p.preambleSource === 'custom_file' && !(p.customPreamblePath ?? '').trim())
     out.customPreamblePath = 'Choose the preamble file.'

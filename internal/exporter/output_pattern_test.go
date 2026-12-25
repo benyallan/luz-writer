@@ -265,6 +265,81 @@ func TestValidateProfile_Invalid(t *testing.T) {
 	}
 }
 
+// Patterns the export always refuses are refused when the profile is saved (LW-179).
+func TestValidateProfile_OutputTarget(t *testing.T) {
+	const bundle = workspace.FormatTexBundle
+	for _, c := range []struct {
+		pattern, format string
+		want            error // nil: valid
+	}{
+		{"nodes/x.pdf", "", ErrInvalidOutputPattern},
+		{"Assets/{projectSlug}.pdf", "", ErrInvalidOutputPattern},
+		{"./preambles//x.pdf", "", ErrInvalidOutputPattern},
+		{"build/sub/x.pdf", "", ErrInvalidOutputPattern},
+		{"assets", bundle, ErrInvalidOutputPattern},
+		{"Project.luz.JSON", bundle, ErrInvalidOutputPattern},
+		{"exports/.pdf", "", ErrInvalidOutputPattern},
+		{"exports/.ZIP", bundle, ErrInvalidOutputPattern},
+		{"/x.pdf", "", fsutil.ErrPathTraversal},
+		{"C:/x.pdf", "", fsutil.ErrPathTraversal},
+		{"a/../x.pdf", "", fsutil.ErrPathTraversal},
+		{"assets./x.pdf", "", fsutil.ErrPathTraversal},
+		{"assets /x.pdf", "", fsutil.ErrPathTraversal},
+		{"exports/{date}.", bundle, fsutil.ErrPathTraversal},
+		{"exports/bundle ", bundle, fsutil.ErrPathTraversal},
+		{"exports/nul.pdf", "", fsutil.ErrPathTraversal},
+
+		{"nodes.pdf", "", nil},
+		{"exports/nodes/x.pdf", "", nil},
+		{"my-assets/x.pdf", "", nil},
+		{"{projectSlug}/x.pdf", "", nil}, // the value is checked when it is exported
+		{"exports/build", bundle, nil},
+		{"exports/project.luz.json", bundle, nil},
+	} {
+		p := validPDF()
+		p.OutputPattern = c.pattern
+		if c.format != "" {
+			p.TargetFormat = c.format
+		}
+		err := ValidateProfile(p, testComps)
+		if c.want == nil {
+			if err != nil {
+				t.Errorf("%q: %v", c.pattern, err)
+			}
+			continue
+		}
+		if !errors.Is(err, ErrInvalidProfile) || !errors.Is(err, c.want) || !strings.Contains(err.Error(), "outputPattern:") {
+			t.Errorf("%q: err = %v, want ErrInvalidProfile and %v", c.pattern, err, c.want)
+		}
+	}
+}
+
+func TestReservedTarget(t *testing.T) {
+	for _, c := range []struct {
+		path      string
+		file, dir bool // reserved for a file, for a directory
+	}{
+		{".", true, true},
+		{"project.luz.json", true, true},
+		{"PROJECT.luz.json. ", true, true},
+		{"assets", false, true},
+		{"assets.", false, true},
+		{"assets./fig.pdf", true, true},
+		{"assets /fig.pdf", true, true},
+		{"Nodes. ./x", true, true},
+		{"exports/assets", false, false},
+		{"exports/project.luz.json", false, false},
+		{"assets.d/x", false, false},
+	} {
+		if got := reservedTarget(c.path, false) != ""; got != c.file {
+			t.Errorf("%q as a file: reserved = %v, want %v", c.path, got, c.file)
+		}
+		if got := reservedTarget(c.path, true) != ""; got != c.dir {
+			t.Errorf("%q as a directory: reserved = %v, want %v", c.path, got, c.dir)
+		}
+	}
+}
+
 func TestValidateProfile_CollectsAllProblems(t *testing.T) {
 	p := workspace.ExportProfile{TargetFormat: "docx", CompositionID: "nope", OutputPattern: "{x}", PreambleSource: "inline"}
 	err := ValidateProfile(p, nil)

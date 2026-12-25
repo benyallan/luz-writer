@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"log/slog"
 	"os"
 	"path"
 	"path/filepath"
@@ -290,8 +291,7 @@ func (pp *pdfPipeline) Run(ctx context.Context, p workspace.ExportProfile, progr
 			}
 			return
 		}
-		// Kept for its logs. BuildWorkspace has no way yet to release its os.Root handles
-		// without removing the directory, so they stay open until garbage collection.
+		_ = ws.Close() // kept for its logs
 		res.Err = keepBuildDir(res.Err, ws.Dir)
 	}()
 
@@ -424,7 +424,8 @@ func copyOutput(ws *BuildWorkspace, name string, projRoot *os.Root, rootDir, out
 			return fmt.Errorf("exporter: create output directory %s: %w", dir, err)
 		}
 	}
-	// <name>.tmp.<ulid>, the name fsutil.SweepTempFiles removes after a crash.
+	removeStaleTemps(projRoot, rel, false)
+	// <name>.tmp.<ulid>, the name fsutil.SweepTempFiles and removeStaleTemps remove after a crash.
 	tmp := rel + ".tmp." + ids.New()
 	f, err := projRoot.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, outputFilePerm)
 	if err != nil {
@@ -455,6 +456,45 @@ func copyOutput(ws *BuildWorkspace, name string, projRoot *os.Root, rootDir, out
 	}
 	syncDirInRoot(projRoot, filepath.Dir(rel))
 	return nil
+}
+
+// firstTempID is older than every temp name this process gives to an export: ULIDs sort by time.
+var firstTempID = ids.New()
+
+// removeStaleTemps removes the temp files (and, with dirs, directories) <rel>.tmp.<ulid> that an
+// export to rel left behind when the app was killed. The sweep made when a project is opened does
+// not reach the output directories. The names made by this process are kept: another profile of
+// the batch may be writing to the same output. It is best effort: a leftover never stops an
+// export.
+func removeStaleTemps(root *os.Root, rel string, dirs bool) {
+	d, err := root.Open(filepath.Dir(rel))
+	if err != nil {
+		return
+	}
+	entries, err := d.ReadDir(-1)
+	_ = d.Close()
+	if err != nil {
+		return
+	}
+	prefix := filepath.Base(rel) + ".tmp."
+	for _, e := range entries {
+		id, ok := strings.CutPrefix(e.Name(), prefix)
+		if !ok || !ids.IsValid(id) || id >= firstTempID {
+			continue
+		}
+		name := filepath.Join(filepath.Dir(rel), e.Name())
+		switch {
+		case e.Type().IsRegular():
+			err = root.Remove(name)
+		case dirs && e.IsDir():
+			err = root.RemoveAll(name)
+		default:
+			continue
+		}
+		if err != nil {
+			slog.Warn("exporter: leftover export file not removed", "name", e.Name(), "error", err)
+		}
+	}
 }
 
 // syncDirInRoot fsyncs dir inside root so the rename survives a crash. It is best effort, like
@@ -490,7 +530,8 @@ type outputKind struct {
 // a path inside it), or an existing destination that is not an empty real directory, so a
 // bundle never merges into or overwrites one, nor follows a symlink.
 // Names are compared case-insensitively, as on case-insensitive file systems. It is the one
-// output check every export target shares (and the save-time check of LW-179 can share).
+// output check every export target shares; ValidateProfile makes the part that needs no disk
+// when a profile is saved (reservedTarget).
 func checkOutputTarget(projRoot *os.Root, rootDir, out string, want outputKind) error {
 	absRoot, err := filepath.Abs(rootDir)
 	if err != nil {
@@ -504,24 +545,10 @@ func checkOutputTarget(projRoot *os.Root, rootDir, out string, want outputKind) 
 	refuse := func(why string) error {
 		return fmt.Errorf("%w: outputPattern: %s resolves to %q, %s", ErrInvalidProfile, out, slash, why)
 	}
-	if slash == "." || slash == "" {
-		return refuse("the project root")
-	}
-	if strings.EqualFold(slash, projectManifestFile) {
-		return refuse("the project manifest")
+	if why := reservedTarget(slash, want.dir); why != "" {
+		return refuse(why)
 	}
 	segs := strings.Split(slash, "/")
-	for _, dir := range reservedTopDirs {
-		if !strings.EqualFold(segs[0], dir) {
-			continue
-		}
-		if len(segs) > 1 {
-			return refuse(fmt.Sprintf("inside the project directory %s/, which an export must not write into", dir))
-		}
-		if want.dir {
-			return refuse(fmt.Sprintf("the project directory %s/, which an export must not write into", dir))
-		}
-	}
 	if want.ext != "" && !strings.EqualFold(path.Ext(slash), want.ext) {
 		return refuse("which does not end in " + want.ext)
 	}

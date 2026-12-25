@@ -20,7 +20,10 @@ var ErrInvalidProfile = errors.New("exporter: invalid export profile")
 //   - ErrMissingNodeSlugToken: the composition is split_per_node and outputPattern has
 //     no {nodeSlug};
 //   - ErrInvalidOutputPattern: outputPattern has a backslash, ends in a folder, or has an
-//     extension that does not fit targetFormat (.pdf, .epub; a tex-bundle may have any);
+//     extension that does not fit targetFormat (.pdf, .epub; a tex-bundle may have any), or
+//     names a reserved project location (the manifest, nodes/, assets/, preambles/, build/);
+//   - fsutil.ErrPathTraversal: outputPattern leaves the project or is not portable (an absolute
+//     path, "..", a segment ending in a dot or a space, a Windows device name);
 //   - workspace.ErrInvalidPageGeometry: pageGeometry is invalid for a TeX format.
 //
 // Rules: targetFormat is pdf, epub or tex-bundle; compositionId names one of comps;
@@ -32,7 +35,7 @@ var ErrInvalidProfile = errors.New("exporter: invalid export profile")
 // reports an unknown engine at export time.
 //
 // ValidateProfile is pure: it does not touch the disk and does not resolve the output
-// path (ResolveOutputPath enforces path safety).
+// path (ResolveOutputPath and checkOutputTarget check it again with its real values).
 func ValidateProfile(p workspace.ExportProfile, comps []workspace.BuildComposition) error {
 	var errs []error
 	add := func(field string, cause error, format string, args ...any) {
@@ -61,6 +64,8 @@ func ValidateProfile(p workspace.ExportProfile, comps []workspace.BuildCompositi
 		if err := checkPatternShape(p.OutputPattern); err != nil {
 			errs = append(errs, fmt.Errorf("%w: outputPattern: %w", ErrInvalidProfile, err))
 		} else if err := checkPatternExt(p.OutputPattern, p.TargetFormat); err != nil {
+			errs = append(errs, fmt.Errorf("%w: outputPattern: %w", ErrInvalidProfile, err))
+		} else if err := checkPatternTarget(p.OutputPattern, p.TargetFormat); err != nil {
 			errs = append(errs, fmt.Errorf("%w: outputPattern: %w", ErrInvalidProfile, err))
 		}
 	}

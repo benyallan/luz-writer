@@ -182,6 +182,35 @@ func TestBuildWorkspace_CleanupIdempotentAndClosesWorkspace(t *testing.T) {
 	assertGone(t, ws.Dir)
 }
 
+func TestBuildWorkspace_CloseKeepsFiles(t *testing.T) {
+	t.Parallel()
+	project, _ := newProject(t)
+	ws := newWS(t, project, "p")
+	if err := ws.WriteFile("main.log", []byte("x")); err != nil {
+		t.Fatal(err)
+	}
+	root, buildRoot := ws.root, ws.buildRoot
+	for range 2 {
+		if err := ws.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for name, r := range map[string]*os.Root{"run directory": root, "build": buildRoot} {
+		if _, err := r.Stat("."); !errors.Is(err, os.ErrClosed) {
+			t.Errorf("the handle on %s is still open: %v", name, err)
+		}
+	}
+	if err := ws.WriteFile("main.tex", nil); !errors.Is(err, ErrWorkspaceClosed) {
+		t.Errorf("WriteFile after Close: %v", err)
+	}
+	if err := ws.Cleanup(); err != nil {
+		t.Errorf("Cleanup after Close: %v", err)
+	}
+	if got := readFile(t, filepath.Join(ws.Dir, "main.log")); got != "x" {
+		t.Errorf("main.log = %q", got)
+	}
+}
+
 func TestBuildWorkspace_ZeroValueIsClosed(t *testing.T) {
 	t.Parallel()
 	var ws BuildWorkspace

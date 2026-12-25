@@ -134,6 +134,21 @@ describe('profileProblems', () => {
     expect(hint('exports/x.zip', 'tex-bundle')).toBeUndefined()
   })
 
+  it('refuses an outputPattern the export could never write (LW-179)', () => {
+    const hint = (outputPattern: string, targetFormat = 'pdf') => profileProblems(profile({ outputPattern, targetFormat }), [], modes).outputPattern
+    expect(hint('/x.pdf')).toContain('inside the project')
+    expect(hint('C:/x.pdf')).toContain('drive')
+    expect(hint('exports/a:b.pdf')).toContain('":"')
+    expect(hint('assets./x.pdf')).toContain('dot or a space')
+    expect(hint('exports/bundle ', 'tex-bundle')).toContain('dot or a space')
+    expect(hint('exports/.pdf')).toContain('before the extension')
+    for (const p of ['nodes/x.pdf', 'Assets/x.pdf', './preambles/x.pdf', 'build/{date}.pdf']) expect(hint(p), p).toContain('belongs to the project')
+    expect(hint('Assets', 'tex-bundle')).toContain('belongs to the project')
+    expect(hint('Project.luz.json', 'tex-bundle')).toContain('project file')
+    for (const p of ['nodes.pdf', 'exports/nodes/x.pdf', 'my-assets/x.pdf']) expect(hint(p), p).toBeUndefined()
+    expect(hint('exports/nodes', 'tex-bundle')).toBeUndefined()
+  })
+
   it('checks outputPattern tokens against the composition mode', () => {
     expect(profileProblems(profile({ compositionId: SPLIT.id }), [], modes).outputPattern).toContain('{nodeSlug}')
     expect(profileProblems(profile({ outputPattern: 'x-{nodeSlug}.pdf' }), [], modes).outputPattern).toContain('split')

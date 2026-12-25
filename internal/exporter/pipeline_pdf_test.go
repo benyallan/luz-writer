@@ -904,6 +904,90 @@ func TestPDFPipeline_TempNameFormatIsSweepable(t *testing.T) {
 	}
 }
 
+func TestPDFPipeline_FailedBuildClosesTheKeptDir(t *testing.T) {
+	s, dir := plProject(t, nil)
+	pp := plPipeline(t, s, &fakeTex{fail: func(string) (TexRunResult, error) { return TexRunResult{}, errors.New("boom") }}, 1)
+	var kept *BuildWorkspace
+	run := pp.runTex
+	pp.runTex = func(ctx context.Context, r engines.CommandRunner, binary string, ws *BuildWorkspace, mainFile string, opts TexRunOptions) (TexRunResult, error) {
+		kept = ws
+		return run(ctx, r, binary, ws, mainFile, opts)
+	}
+	if res := pp.Run(context.Background(), plProfile(plCompMerged), nil); res.Err == nil {
+		t.Fatal("no error")
+	}
+	if err := kept.WriteFile("x", nil); !errors.Is(err, ErrWorkspaceClosed) {
+		t.Errorf("the kept build directory is still open: %v", err)
+	}
+	if len(buildEntries(t, dir)) != 1 {
+		t.Error("the build directory was not kept")
+	}
+}
+
+// A token can give a reserved name that no check of the pattern alone sees.
+func TestPDFPipeline_TokenValueInReservedDir(t *testing.T) {
+	s, dir := plProject(t, nil)
+	p := plProfile(plCompMerged)
+	p.Slug, p.OutputPattern = "assets", "{profileSlug}/x.pdf"
+	res := plPipeline(t, s, &fakeTex{}, 1).Run(context.Background(), p, nil)
+	if !errors.Is(res.Err, ErrInvalidProfile) {
+		t.Errorf("Err = %v, want ErrInvalidProfile", res.Err)
+	}
+	if _, err := os.Lstat(filepath.Join(dir, "assets", "x.pdf")); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("an export was written in assets/: %v", err)
+	}
+}
+
+// A killed export leaves <output>.tmp.<ulid>; the next export to that output removes it (LW-179).
+func TestExports_RemoveStaleTemps(t *testing.T) {
+	const old = "01JD0000000000000000000099"
+	zip, folder := tbProfile(plCompMerged, "exports/out"), tbProfile(plCompMerged, "exports/out")
+	zip.OutputPattern = "exports/out.zip"
+	pdf := plProfile(plCompMerged)
+	pdf.OutputPattern = "exports/out.pdf"
+	for _, c := range []struct {
+		name, out string
+		dirs      bool
+		run       func(s *wsvc.Service) ProfileResult
+	}{
+		{"pdf", "out.pdf", false, func(s *wsvc.Service) ProfileResult {
+			return plPipeline(t, s, &fakeTex{}, 1).Run(context.Background(), pdf, nil)
+		}},
+		{"epub", "out.epub", false, func(s *wsvc.Service) ProfileResult {
+			return epPipeline(s).Run(context.Background(), epProfile(plCompMerged, "exports/out.epub"), nil)
+		}},
+		{"zip", "out.zip", false, func(s *wsvc.Service) ProfileResult { return tbPipeline(t, s).Run(context.Background(), zip, nil) }},
+		{"folder", "out", true, func(s *wsvc.Service) ProfileResult {
+			return tbPipeline(t, s).Run(context.Background(), folder, nil)
+		}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			s, dir := plProject(t, nil)
+			live := ids.New()         // as another profile of the batch would name it
+			files := map[string]bool{ // name -> must survive
+				c.out + ".tmp." + old:                false,
+				c.out + ".tmp." + live:               true,
+				c.out + ".tmp.bak":                   true,
+				"other-" + c.out + ".tmp." + old:     true,
+				c.out + ".tmp." + old + ".x":         true,
+				c.out + ".tmp." + old[:25] + "A/f.x": !c.dirs,
+			}
+			for name := range files {
+				plWrite(t, dir, "exports/"+name, "partial")
+			}
+			if res := c.run(s); res.Err != nil {
+				t.Fatal(res.Err)
+			}
+			for name, keep := range files {
+				_, err := os.Lstat(filepath.Join(dir, "exports", filepath.FromSlash(name)))
+				if keep != (err == nil) {
+					t.Errorf("%s: kept = %v, want %v", name, err == nil, keep)
+				}
+			}
+		})
+	}
+}
+
 func TestPDFPipeline_CancelAfterLastTexWritesNoExport(t *testing.T) {
 	for _, tc := range []struct {
 		name string

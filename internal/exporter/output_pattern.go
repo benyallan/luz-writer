@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"path"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 
@@ -39,8 +40,8 @@ var (
 
 	// ErrInvalidOutputPattern is returned when an outputPattern cannot name an output
 	// file: it is empty, holds a backslash, ends in a directory, has an extension that does
-	// not fit the target format, a token it uses has no value, or it resolves to the
-	// project root itself.
+	// not fit the target format, a token it uses has no value, or it names the project root
+	// or a reserved project location.
 	ErrInvalidOutputPattern = errors.New("exporter: invalid outputPattern")
 )
 
@@ -144,8 +145,13 @@ func checkPatternShape(pattern string) error {
 // checkPatternExt returns an error wrapping ErrInvalidOutputPattern when the extension of pattern
 // does not fit targetFormat: .pdf for pdf and .epub for epub, in any letter case. A tex-bundle is
 // a .zip archive or a directory of any name (references/04 §PIPELINE tex-bundle), and an unknown
-// format is reported by ValidateProfile, so neither is checked.
+// format is reported by ValidateProfile, so neither is checked. A bare extension (exports/.pdf) is
+// refused for every format: it would give a hidden file with no name.
 func checkPatternExt(pattern, targetFormat string) error {
+	switch base := path.Base(pattern); strings.ToLower(base) {
+	case ".pdf", ".epub", ".zip":
+		return fmt.Errorf("%w: %q has no file name before %s", ErrInvalidOutputPattern, pattern, base)
+	}
 	var want string
 	switch targetFormat {
 	case workspace.FormatPDF:
@@ -159,6 +165,59 @@ func checkPatternExt(pattern, targetFormat string) error {
 		return fmt.Errorf("%w: %q must end in %s for %s", ErrInvalidOutputPattern, pattern, want, targetFormat)
 	}
 	return nil
+}
+
+// checkPatternTarget refuses a pattern that no export can write, whatever its tokens give: one that
+// is not a portable path inside the project (fsutil.CheckRelPath; the error wraps
+// fsutil.ErrPathTraversal), or one that names a reserved project location (reservedTarget; the
+// error wraps ErrInvalidOutputPattern). The pattern must have passed patternTokens. A token in the
+// place of a reserved name is only seen by checkOutputTarget, when the export runs.
+func checkPatternTarget(pattern, targetFormat string) error {
+	rel := tokenRE.ReplaceAllString(pattern, "x")
+	if err := fsutil.CheckRelPath(rel); err != nil {
+		return fmt.Errorf("%q is not a path every system can write inside the project: %w", pattern, err)
+	}
+	dir := targetFormat == workspace.FormatTexBundle && !strings.EqualFold(path.Ext(rel), zipExt)
+	if why := reservedTarget(path.Clean(rel), dir); why != "" {
+		return fmt.Errorf("%w: %q names %s", ErrInvalidOutputPattern, pattern, why)
+	}
+	return nil
+}
+
+// tokenRE matches one {token} of a pattern that passed patternTokens.
+var tokenRE = regexp.MustCompile(`\{[^{}]*\}`)
+
+// reservedTarget returns what reserved project location the clean, slash-separated, relative path
+// names, or "" when an export may write there: the project root, the manifest, and a path inside
+// nodes/, assets/, preambles/ or build/. With dir (the export is a directory) one of those
+// directories itself is reserved too. Names are compared as on a case-insensitive file system,
+// and without the trailing dots and spaces of each segment, which Windows ignores.
+//
+// It is shared by the check made when a profile is saved (checkPatternTarget) and the one made
+// when it is exported (checkOutputTarget).
+func reservedTarget(slash string, dir bool) string {
+	if slash == "." || slash == "" {
+		return "the project root"
+	}
+	segs := strings.Split(slash, "/")
+	for i, s := range segs {
+		segs[i] = strings.TrimRight(s, ". ")
+	}
+	if len(segs) == 1 && strings.EqualFold(segs[0], projectManifestFile) {
+		return "the project manifest"
+	}
+	for _, name := range reservedTopDirs {
+		if !strings.EqualFold(segs[0], name) {
+			continue
+		}
+		if len(segs) > 1 {
+			return fmt.Sprintf("a path inside the project directory %s/, which an export must not write into", name)
+		}
+		if dir {
+			return fmt.Sprintf("the project directory %s/, which an export must not write into", name)
+		}
+	}
+	return ""
 }
 
 // patternTokens returns the set of token names used in pattern. Every "{...}" must be a
