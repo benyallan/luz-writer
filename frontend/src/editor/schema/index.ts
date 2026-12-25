@@ -14,6 +14,7 @@ import { SceneBreak } from './nodes/sceneBreak'
 import { SemanticContainer } from './nodes/semanticContainer'
 import { Table, TableCell, TableHeader, TableRow } from './nodes/table'
 import { SplitAttrsExtension } from './splitAttrs'
+import { CopiedSliceExtension } from './copiedSlice'
 import { PastedIdsExtension } from './pastedIds'
 import { UniqueIdsExtension } from './uniqueIds'
 import { UnknownAttrsExtension, knownAttrsOf, packUnknownAttrs, unpackUnknownAttrs, type KnownAttrs } from './unknownAttrs'
@@ -89,6 +90,7 @@ export function createSchemaExtensions(options: SchemaOptions = {}): Extensions 
     }),
     SplitAttrsExtension,
     UniqueIdsExtension,
+    CopiedSliceExtension,
     PastedIdsExtension.configure({ documentId: options.documentId ?? null }),
     SemanticContainer,
     SceneBreak,

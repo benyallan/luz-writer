@@ -71,6 +71,13 @@ export const PastedIdsExtension = Extension.create<PastedIdsOptions>({
       new Plugin({
         key: new PluginKey('luzPastedIds'),
         props: {
+          handleDOMEvents: {
+            // A paste that failed half way leaves the flag set; it says nothing about a drag.
+            dragstart: () => {
+              foreign = false
+              return false
+            },
+          },
           clipboardSerializer: new MarkingSerializer(this.editor.schema, own),
           transformPastedHTML: (html) => {
             foreign = SOURCE.exec(html)?.[1] !== own
