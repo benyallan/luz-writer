@@ -28,6 +28,20 @@ with SCAD. Newest batch first. Update it at the end of every batch, in a few lin
 
 ## Batches
 
+### Batch 13: 2026-12-25 (21:44 to 21:55), opening the current project again
+- **PRs:** #231 (1 code; +201 / -24)
+- **Cards closed:** LW-279
+- **Decisions:** none new
+- **Challenges and reviews:** 1 of 1 approved first time.
+  - In the real app with a broken project file, text typed after a failed reopen was lost before and is saved now.
+  - Under stress, 161 to 193 saves per run failed during reopens on main, and none after the change.
+  - The real app also showed a false conflict after a successful reopen, which unit tests had not: LW-282.
+  - **Late finding on priorities:** no control in the window closes or opens a project while one is open. Four
+    cards of switch rules (LW-213, LW-217, LW-277, LW-279) had been worked on, tested and reviewed without anyone
+    noticing that the author cannot reach them. Parked as LW-283, to do next. Other findings: LW-284.
+- **Effort:** about 11 min of wall-clock time; 1 human prompt; 21 API calls; output 35 k / cache write 0.53 M / cache read 4.2 M
+- **Not verified:** Windows and macOS, an export running during a reopen
+
 ### Batch 12: 2026-12-25 (21:24 to 21:43), ending the app from outside
 - **PRs:** #229 (1 code, with a contract change; +131 / -3)
 - **Cards closed:** LW-280
