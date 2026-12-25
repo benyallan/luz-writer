@@ -85,7 +85,8 @@ jobs:
         run: git diff --exit-code -- frontend/wailsjs
 
   other-systems:
-    if: true # TRIAL: github.event_name != 'pull_request'
+    name: ${{ matrix.os }}
+    if: github.event_name != 'pull_request'
     strategy:
       fail-fast: false
       matrix:
