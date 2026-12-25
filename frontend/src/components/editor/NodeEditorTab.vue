@@ -34,7 +34,7 @@ function focusMoved(): boolean {
 
 function createEditor(content: DocJSON): Editor {
   return new Editor({
-    extensions: createSchemaExtensions(),
+    extensions: createSchemaExtensions({ documentId: nodeId }),
     content: toEditorContent(content),
     editorProps: { attributes: { class: 'luz-node-editor__content', 'data-testid': 'luz-node-editor-content' } },
     onUpdate: ({ editor: ed }) => {

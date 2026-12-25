@@ -102,6 +102,14 @@ describe('NodeEditorTab', () => {
     expect(t.saves()[0]!.slice(1)).toEqual([1, 'main'])
   })
 
+  it('marks what is copied with its chapter, so that another one drops its anchors (LW-258)', async () => {
+    const w = mountTab('t1')
+    await flushPromises()
+    const { view } = (w.get('.ProseMirror').element as HTMLElement & { editor: { view: EditorView } }).editor
+    const { dom } = view.serializeForClipboard(view.state.doc.slice(0, view.state.doc.content.size))
+    expect(dom.innerHTML).toContain('data-luz-source="n1"')
+  })
+
   it('saves core attrs this version does not know, unchanged (D-47)', async () => {
     const future = { nested: [1, { role: 'x' }, null] }
     t.doc = {
