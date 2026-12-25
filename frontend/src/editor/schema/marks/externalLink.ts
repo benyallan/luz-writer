@@ -11,29 +11,31 @@ export interface ExternalLinkOptions {
   onOpenExternal: ((url: string) => void) | null
 }
 
+/** Mirror of Go's isControl: control characters and the invisible format ones (bidi, zero-width). */
+const CONTROL = /[\p{Cc}\p{Cf}]/u
+
 /**
  * Reports whether url may be opened in the system browser: an http or https
  * URL (any letter case, surrounding whitespace ignored) with no control
- * character and a target after the scheme. mailto links are valid in the
+ * or invisible format character and a target after the scheme. mailto links are valid in the
  * document (D-17) but are not opened from the editor.
  */
 export function isOpenableUrl(url: string): boolean {
   const t = url.trim()
-  // eslint-disable-next-line no-control-regex
-  if (/[\u0000-\u001f\u007f-\u009f]/.test(t)) return false
+  if (CONTROL.test(t)) return false
   return /^https?:\/\/\S/i.test(t)
 }
 
 /**
  * Mirror of Go's linkURLProblem (internal/compiler/ast/validate.go, D-17): whether url may be
  * stored in an externalLink. The scheme, read after trimming whitespace (and U+FEFF), must be
- * http, https or mailto in any letter case, with a target after it; control characters are
- * refused anywhere.
+ * http, https or mailto in any letter case, with a target after it; control and
+ * invisible format characters are refused anywhere.
  */
 export function isAllowedLinkUrl(url: string): boolean {
-  const t = url.replace(/^[\s\uFEFF]+|[\s\uFEFF]+$/g, '')
-  // eslint-disable-next-line no-control-regex
-  if (/[\u0000-\u001f\u007f-\u009f]/.test(t)) return false
+  // Go also trims U+0085, which \s does not match.
+  const t = url.replace(/^[\s\uFEFF\u0085]+|[\s\uFEFF\u0085]+$/g, '')
+  if (CONTROL.test(t)) return false
   const m = /^([A-Za-z][A-Za-z0-9+.-]*):(.*)$/s.exec(t)
   if (!m || m[2] === '') return false
   return ['http', 'https', 'mailto'].includes((m[1] ?? '').toLowerCase())

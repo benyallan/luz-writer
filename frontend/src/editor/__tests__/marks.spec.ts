@@ -5,6 +5,7 @@ import {
   CLOSED_SCHEMA_MARKS,
   createSchemaExtensions,
   fromEditorContent,
+  isAllowedLinkUrl,
   isOpenableUrl,
   schemaExtensions,
   toEditorContent,
@@ -286,6 +287,12 @@ describe('externalLink opening', () => {
     expect(JSON.stringify(json)).toContain('"externalLink"')
   })
 
+  it.each(['\u200b', '\u202e', '\u00ad', '\ufeff'])('pasted HTML with %j inside the href keeps the text without a link (LW-220)', (c) => {
+    const json = JSON.stringify(makeEditor(`<p><a href="https://exa${c}mple.com">ok</a></p>`).getJSON())
+    expect(json).not.toContain('externalLink')
+    expect(json).toContain('ok')
+  })
+
   it('stops the webview from following a link of the document', () => {
     const { doc } = refDoc([link('https://example.com')])
     const editor = makeEditor(doc)
@@ -308,9 +315,27 @@ describe('isOpenableUrl', () => {
     ['javascript:alert(1)', false],
     ['ftp://example.com', false],
     ['https://exa\u0000mple.com', false],
+    ['https://exa\u200bmple.com', false],
+    ['https://exa\u202emple.com', false],
     ['//example.com', false],
     ['', false],
   ])('%j => %s', (url, want) => {
     expect(isOpenableUrl(url)).toBe(want)
+  })
+})
+
+// The same answers as Go's linkURLProblem (internal/compiler/ast/validate.go).
+describe('isAllowedLinkUrl', () => {
+  it.each([
+    ['https://example.com', true],
+    ['\ufeff https://example.com\u0085', true],
+    ['mailto:a@b.c', true],
+    ['https://exa\u0085mple.com', false],
+    ['https://exa\u200bmple.com', false],
+    ['https://example.com/\u00adx', false],
+    ['https://example.com\u200b', false],
+    ['ftp://example.com', false],
+  ])('%j => %s', (url, want) => {
+    expect(isAllowedLinkUrl(url)).toBe(want)
   })
 })
