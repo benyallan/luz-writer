@@ -976,3 +976,106 @@ describe('useDocumentsStore: a save that fails (LW-277)', () => {
     expect((t.saves().at(-1)![0] as { doc: DocJSON }).doc).toEqual(para('mine'))
   })
 })
+
+describe('useDocumentsStore: Go has no project open any more (LW-279)', () => {
+  const SAVE = 'DocumentBridge.SaveNodeDocument'
+  const manifest = (projectId: string) =>
+    ({ projectId, tree: [{ id: 'n1', title: 'Chapter One', children: [] }] }) as unknown as ProjectManifest
+  const closes = () => t.calls.filter(([m]) => m === 'ProjectBridge.CloseProject').length
+
+  async function lost(): Promise<ReturnType<typeof useDocumentsStore>> {
+    const ws = useWorkspaceStore()
+    ws.manifest = manifest('p1')
+    const s = useDocumentsStore()
+    await ready(s)
+    t.handlers[SAVE] = () => {
+      throw { code: 'ERR_PROJECT_NOT_OPEN', message: 'no project is open' }
+    }
+    s.update('n1', para('mine'), 'p')
+    return s
+  }
+
+  it('warns once, naming the chapter, and then lets the author leave', async () => {
+    const s = await lost()
+    const ws = useWorkspaceStore()
+    await ws.closeProject()
+    expect(closes()).toBe(0)
+    expect(ws.lastError?.message).toContain('“Chapter One” could not be saved')
+    expect(ws.lastError?.message).toContain('open the same project again')
+
+    s.update('n1', para('mine, longer'), 'p')
+    await ws.closeProject()
+    expect(closes()).toBe(0)
+
+    await ws.closeProject()
+    expect(closes()).toBe(1)
+    expect(ws.manifest).toBeNull()
+  })
+
+  it('one warning allows one try: a cancelled folder dialog warns again', async () => {
+    await lost()
+    const ws = useWorkspaceStore()
+    let dialogs = 0
+    t.handlers['ProjectBridge.OpenProjectInteractive'] = () => {
+      dialogs += 1
+      return null
+    }
+    await ws.openProject()
+    expect(dialogs).toBe(0)
+    await ws.openProject()
+    expect(dialogs).toBe(1)
+    await ws.openProject()
+    expect(dialogs).toBe(1)
+  })
+
+  it('opening the same project again keeps the text, and Keep mine saves it', async () => {
+    const s = await lost()
+    const ws = useWorkspaceStore()
+    t.handlers['ProjectBridge.OpenProjectInteractive'] = () => manifest('p1')
+    await ws.openProject()
+    await ws.openProject()
+    const e = s.get('n1')!
+    expect(docOf(e.document!)).toEqual(para('mine'))
+
+    // Go gives an opened project new revisions, so the first save is refused.
+    const REV = 1_000_000
+    t.handlers[SAVE] = ([, base]) => {
+      if (base !== REV) throw { code: 'ERR_REVISION_CONFLICT', message: 'x', details: { currentRevision: REV } }
+      return REV + 1
+    }
+    await s.flush('n1')
+    expect(e.conflict).toBe(true)
+    await s.keepMine('n1')
+    expect((t.saves().at(-1)![0] as { doc: DocJSON }).doc).toEqual(para('mine'))
+    expect(e.dirty).toBe(false)
+  })
+
+  it('a second text that failed for another reason still keeps the project open', async () => {
+    const s = await lost()
+    const ws = useWorkspaceStore()
+    s.acquire('n2')
+    await settle()
+    s.update('n2', para('other'), 'p')
+    t.handlers[SAVE] = ([doc]) => {
+      throw (doc as { nodeId: string }).nodeId === 'n2'
+        ? { code: 'ERR_INTERNAL', message: 'disk full' }
+        : { code: 'ERR_PROJECT_NOT_OPEN', message: 'no project is open' }
+    }
+    await ws.closeProject()
+    await ws.closeProject()
+    expect(closes()).toBe(0)
+  })
+
+  it('a text that failed for another reason still keeps the project open', async () => {
+    const s = await lost()
+    const ws = useWorkspaceStore()
+    t.handlers[SAVE] = () => {
+      throw { code: 'ERR_INTERNAL', message: 'disk full' }
+    }
+    s.update('n1', para('mine'), 'p')
+    await ws.closeProject()
+    await ws.closeProject()
+    expect(closes()).toBe(0)
+    expect(ws.lastError?.message).toContain('disk full')
+  })
+})

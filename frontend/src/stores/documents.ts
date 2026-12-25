@@ -452,9 +452,29 @@ export const useDocumentsStore = defineStore('documents', () => {
       return `Unresolved conflicting edits in ${titles}: open it and choose Keep mine or Load theirs before switching project.`
     }
     if (unsaved.length === 0) return null
+    if (unsaved.every((e) => e.error?.code === 'ERR_PROJECT_NOT_OPEN')) return leaveClosedProject(unsaved)
     const failed = unsaved.map((e) => `“${nodeTitle(e.nodeId)}”${e.error ? ` (${e.error.message})` : ''}`).join(', ')
     return `Could not save ${failed}. The project stays open so that the text is not lost: try again.`
   }, 'documents')
+
+  /** The text the author was last warned about in leaveClosedProject; '' when none. */
+  let warnedAbout = ''
+
+  /**
+   * Go has no project open any more, so these edits can never be saved (LW-279). Refusing every
+   * switch would leave only quitting: the first try warns, and the next one goes through, unless
+   * the text changed since. Opening the same project again keeps the entries.
+   */
+  function leaveClosedProject(unsaved: DocumentEntry[]): string | null {
+    const text = unsaved.map((e) => `${e.nodeId}:${internals.get(e.nodeId)?.edits}`).join()
+    if (warnedAbout === text) {
+      warnedAbout = ''
+      return null
+    }
+    warnedAbout = text
+    const titles = unsaved.map((e) => `“${nodeTitle(e.nodeId)}”`).join(', ')
+    return `The project was closed unexpectedly, and ${titles} could not be saved. To keep the text, open the same project again. If you try again and close it or open another project, the text is lost.`
+  }
 
   // Deleted nodes (LW-188): their file is gone, so a save could only fail. Drop their entries
   // without saving; the tabs showing them are closed next (their release then finds nothing).
