@@ -205,6 +205,24 @@ describe('useWorkspaceStore: project lifecycle', () => {
     err.mockRestore()
   })
 
+  it('an owner has one hook of each kind: a later one replaces it (LW-264)', async () => {
+    const s = useWorkspaceStore()
+    s.manifest = manifest('p1')
+    const ran: string[] = []
+    const old = [s.onBeforeProjectSwitch(() => 'old state', 'store'), s.onProjectChange(() => ran.push('old'), 'store')]
+    s.onBeforeProjectSwitch(() => null, 'store')
+    s.onProjectChange(() => ran.push('new'), 'store')
+    const remove = s.onProjectChange(() => ran.push('other'), 'another')
+    t.handlers['ProjectBridge.CloseProject'] = () => undefined
+    await s.closeProject()
+    expect(s.manifest).toBeNull()
+    expect(ran).toEqual(['new', 'other'])
+    old.forEach((off) => off()) // must not remove the hooks that replaced them
+    remove()
+    t.emit('project:manifest-updated', manifest('p2'))
+    expect(ran).toEqual(['new', 'other', 'new'])
+  })
+
   it('a cancelled dialog (null) changes nothing', async () => {
     t.handlers['ProjectBridge.OpenProjectInteractive'] = () => manifest('p1')
     const s = useWorkspaceStore()

@@ -278,8 +278,20 @@ export const useExportProfilesStore = defineStore('exportProfiles', () => {
   }, { immediate: true })
 
   workspace.onBeforeProjectSwitch(() =>
-    dirty.value ? 'Unsaved export profile changes: save or revert them before switching project.' : null)
-  workspace.onProjectChange(revert)
+    dirty.value ? 'Unsaved export profile changes: save or revert them before switching project.' : null, 'exportProfiles')
+  /** Changes with the project, so save() can tell that its error belongs to an earlier one. */
+  let project = 0
+  workspace.onProjectChange(() => {
+    project += 1
+    revert()
+  }, 'exportProfiles')
+
+  /** Counts the edits, so save() can tell that the draft changed while it ran. */
+  let edits = 0
+  function edited(): void {
+    edits += 1
+    dirty.value = true
+  }
 
   const problems = computed(() => new Map(draft.value.map((p) => [p.id, profileProblems(p, draft.value, compositionModes.value)])))
   const invalidCount = computed(() => [...problems.value.values()].filter((p) => Object.keys(p).length > 0).length)
@@ -321,7 +333,7 @@ export const useExportProfilesStore = defineStore('exportProfiles', () => {
     const options = engine?.preambleOptions ?? {}
     if (Object.keys(options).length > 0) p.preambleValues = JSON.parse(JSON.stringify(options)) as Record<string, unknown>
     draft.value.push(p)
-    dirty.value = true
+    edited()
     return p
   }
 
@@ -333,7 +345,7 @@ export const useExportProfilesStore = defineStore('exportProfiles', () => {
     copy.name = `${src.name} (copy)`
     copy.slug = uniqueSlug(src.slug, takenSlugs())
     draft.value.splice(draft.value.indexOf(src) + 1, 0, copy)
-    dirty.value = true
+    edited()
     return copy
   }
 
@@ -341,7 +353,7 @@ export const useExportProfilesStore = defineStore('exportProfiles', () => {
     const i = draft.value.findIndex((p) => p.id === id)
     if (i < 0) return
     draft.value.splice(i, 1)
-    dirty.value = true
+    edited()
   }
 
   /** Replaces profile `id` with `next` (same id). */
@@ -349,21 +361,26 @@ export const useExportProfilesStore = defineStore('exportProfiles', () => {
     const i = draft.value.findIndex((p) => p.id === id)
     if (i < 0) return
     draft.value[i] = next
-    dirty.value = true
+    edited()
   }
 
-  /** Saves the whole draft. Returns true on success; on failure the draft is kept. */
+  /**
+   * Saves the whole draft. Returns true on success; on failure the draft is kept. An edit made while
+   * saving is still unsaved. An error is dropped when the project changed meanwhile.
+   */
   async function save(): Promise<boolean> {
     if (!canSave.value) return false
     saving.value = true
+    const [savedProject, savedEdits] = [project, edits]
     try {
       // Plain JSON DTOs; the generated class type only adds a convertValues helper.
       await ExportBridge.SaveExportProfiles(draft.value.map(cloneProfile) as unknown as models.ExportProfile[])
       // Keep the saved draft on screen; project:manifest-updated brings the same list back.
-      dirty.value = false
+      if (edits === savedEdits) dirty.value = false
       error.value = null
       return true
     } catch (e) {
+      if (project !== savedProject) return false
       const err = toBridgeError(e)
       error.value = err
       workspace.lastError = err
