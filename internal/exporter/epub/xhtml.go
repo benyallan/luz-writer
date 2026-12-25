@@ -497,10 +497,10 @@ func (r *renderer) text(n ast.Node, path string) (string, error) {
 		case ast.MarkExternalLink:
 			u, _ := m.Attrs["url"].(string)
 			u = ast.TrimLinkURL(u)
-			if !safeURL(u) {
+			if ast.LinkURLProblem(u) != "" {
 				continue // rendered unlinked; PF-LNK-007 reports the URL
 			}
-			a := `<a href="` + esc(u) + `"`
+			a := `<a href="` + esc(hrefURL(u)) + `"`
 			if t, _ := m.Attrs["title"].(string); t != "" {
 				a += ` title="` + esc(t) + `"`
 			}
@@ -536,17 +536,22 @@ func (r *renderer) crossRef(m ast.Mark, inner string) string {
 	return `<a href="` + esc(href) + `">` + inner + "</a>"
 }
 
-// safeURL accepts http, https and mailto URLs (PF-LNK-007).
-func safeURL(raw string) bool {
-	u, err := url.Parse(raw)
-	if err != nil {
-		return false
+// hrefURL percent-encodes what a URL cannot hold, as texgen.EscapeURL does for the PDF: spaces,
+// \ { } ^ " < > ` | and a "%" that starts no %XX. Non-ASCII text stays as it is, which XHTML allows.
+func hrefURL(u string) string {
+	isHex := func(c byte) bool {
+		return '0' <= c && c <= '9' || 'a' <= c && c <= 'f' || 'A' <= c && c <= 'F'
 	}
-	switch strings.ToLower(u.Scheme) {
-	case "http", "https", "mailto":
-		return true
+	var b strings.Builder
+	for i := 0; i < len(u); i++ {
+		c := u[i]
+		if strings.IndexByte(" \\{}^\"<>`|", c) >= 0 || c == '%' && (i+2 >= len(u) || !isHex(u[i+1]) || !isHex(u[i+2])) {
+			fmt.Fprintf(&b, "%%%02X", c)
+			continue
+		}
+		b.WriteByte(c)
 	}
-	return false
+	return b.String()
 }
 
 // esc XML-escapes s for text and attribute values alike; invalid XML characters become U+FFFD.
