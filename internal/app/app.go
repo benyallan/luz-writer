@@ -261,7 +261,9 @@ func (a *App) OnStartup(ctx context.Context) {
 			a.guardReady = true
 			a.mu.Unlock()
 		})
-		a.onEvent(ctx, CloseReadyEvent, func(...any) { a.quitNow(ctx) })
+		a.onEvent(ctx, CloseReadyEvent, func(...any) {
+			a.quitIf(ctx, func() bool { return true })
+		})
 		a.onEvent(ctx, CloseHeldEvent, func(...any) {
 			a.mu.Lock()
 			defer a.mu.Unlock()
@@ -305,19 +307,19 @@ func (a *App) OnBeforeClose(ctx context.Context) (prevent bool) {
 	seq := a.closeSeq
 	a.emit(ctx, BeforeCloseEvent)
 	a.stopFallback = a.afterFunc(closeGrace, func() {
-		a.mu.Lock()
-		current := a.closing && a.closeSeq == seq
-		a.mu.Unlock()
-		if current {
-			a.quitNow(ctx)
-		}
+		a.quitIf(ctx, func() bool { return a.closing && a.closeSeq == seq })
 	})
 	return true
 }
 
-// quitNow quits the app; OnBeforeClose lets that close through.
-func (a *App) quitNow(ctx context.Context) {
+// quitIf quits the app, unless ok (called with a.mu held) says no; OnBeforeClose lets that close
+// through.
+func (a *App) quitIf(ctx context.Context, ok func() bool) {
 	a.mu.Lock()
+	if !ok() {
+		a.mu.Unlock()
+		return
+	}
 	a.mayClose = true
 	a.stopFallbackLocked()
 	quit := a.quit

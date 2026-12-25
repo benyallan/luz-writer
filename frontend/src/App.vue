@@ -88,6 +88,7 @@ onUnmounted(() => closeGuard.value?.uninstall())
     <div
       v-if="workspace.lastError"
       class="luz-toast"
+      :inert="unsavedTexts.length > 0 || undefined"
       role="alert"
       data-testid="luz-toast"
     >

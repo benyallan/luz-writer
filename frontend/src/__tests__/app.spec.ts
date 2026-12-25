@@ -4,6 +4,7 @@ import { createPinia, getActivePinia, setActivePinia } from 'pinia'
 import App from '../App.vue'
 import { setTransport } from '../bridge'
 import { useDocumentsStore } from '../stores/documents'
+import { useWorkspaceStore } from '../stores/workspace'
 
 afterEach(() => setTransport(null))
 
@@ -47,6 +48,7 @@ describe('App', () => {
       await flushPromises()
       const before = wrapper.get<HTMLElement>('[data-testid="luz-toggle-sidebar"]').element
       before.focus()
+      useWorkspaceStore().lastError = { code: 'ERR_INTERNAL', message: 'disk full' }
       documents.unsaved = () => [{ nodeId: 'n1', title: 'Chapter One', reason: 'disk full' }]
       const close = async () => {
         listeners.get('app:before-close')!()
@@ -56,6 +58,7 @@ describe('App', () => {
       await close()
       expect(dialog().text()).toContain('Chapter One: disk full')
       expect(inert()).toBe(true)
+      expect(wrapper.get('[data-testid="luz-toast"]').attributes('inert')).toBeDefined()
       expect(document.activeElement).toBe(wrapper.get('[data-testid="luz-quit-stay"]').element)
 
       window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
