@@ -28,6 +28,22 @@ with SCAD. Newest batch first. Update it at the end of every batch, in a few lin
 
 ## Batches
 
+### Batch 6: 2026-12-25 (13:25 to 14:16), tables and safer windows
+- **PRs:** #208 to #212 (5 code, one of them with a new row in ADR-0001; +1218 / -154)
+- **Cards closed:** LW-251, LW-256, LW-263, LW-264; LW-255 and LW-259 with #212, which the owner merges
+- **Decisions:** `@tiptap/extension-table` added to the dependency register. The card named four table
+  packages; three were left out because they only bring attributes the contract does not have.
+- **Challenges and reviews:** 4 of 5 approved first time.
+  - #212: the first review found that changing the block type with a whole cell selected lost the block's
+    anchor and role, after the author's own tests and a try in a real browser had passed. It also found
+    errors on stored tables with uneven rows. The first fix for those put columns in the wrong place, so
+    the rows are now evened when the chapter loads. The second review tried 5,234 selections with 23 edits each.
+  - #211: the reviewer compared the save and export checks on 300,000 random links; they always agreed.
+  - #208: 3 of 1,500 random orders of two windows still ended apart, against 55 before (parked as LW-268).
+  - Other findings were parked as LW-266, LW-267, LW-269 and LW-270. LW-270 loses data and was there before.
+- **Effort:** about 51 min of wall-clock time; 1 human prompt; 70 API calls; output 155 k / cache write 0.68 M / cache read 16.2 M
+- **Not verified:** the running app (the table card asks for it), two real windows, a table in a PDF with the app's preamble
+
 ### Batch 5: 2026-12-25 (06:09 to 07:20), safer load, create and log handling
 - **PRs:** #202 to #206 (5 code; +1015 / -181)
 - **Cards closed:** LW-143, LW-218, LW-253, LW-254, LW-262
