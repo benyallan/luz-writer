@@ -78,6 +78,14 @@ func SafeJoin(root, rel string) (string, error) {
 	return joined, nil
 }
 
+// CheckRelPath applies the lexical checks of SafeJoin to rel, without a root and without touching
+// the disk: nil means that SafeJoin can refuse rel only because of a symlink or an I/O error. Any
+// other result wraps ErrPathTraversal.
+func CheckRelPath(rel string) error {
+	_, err := cleanRelative(rel)
+	return err
+}
+
 // cleanRelative applies the lexical checks to rel and returns it cleaned with the OS
 // separator. "" and "." both become ".".
 func cleanRelative(rel string) (string, error) {

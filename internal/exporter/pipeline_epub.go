@@ -272,7 +272,8 @@ func stageFile(projRoot *os.Root, b *epubUnit, data []byte) error {
 			return fmt.Errorf("create output directory %s: %w", dir, err)
 		}
 	}
-	// <name>.tmp.<ulid>, the name fsutil.SweepTempFiles removes after a crash.
+	removeStaleTemps(projRoot, b.rel, false)
+	// <name>.tmp.<ulid>, the name fsutil.SweepTempFiles and removeStaleTemps remove after a crash.
 	tmp := b.rel + ".tmp." + ids.New()
 	f, err := projRoot.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, outputFilePerm)
 	if err != nil {

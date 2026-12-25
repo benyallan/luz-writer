@@ -311,3 +311,16 @@ func TestSafeJoin_SymlinkLoopsAreTyped(t *testing.T) {
 		}
 	}
 }
+
+func TestCheckRelPath(t *testing.T) {
+	for _, ok := range []string{"", ".", "a/b.pdf", "a//./b"} {
+		if err := fsutil.CheckRelPath(ok); err != nil {
+			t.Errorf("%q: %v", ok, err)
+		}
+	}
+	for _, bad := range []string{"/a", "../a", "a/../b", `a\b`, "C:a", "a./b", "a /b", "nul.txt", "a\x00"} {
+		if err := fsutil.CheckRelPath(bad); !errors.Is(err, fsutil.ErrPathTraversal) {
+			t.Errorf("%q: err = %v, want ErrPathTraversal", bad, err)
+		}
+	}
+}
