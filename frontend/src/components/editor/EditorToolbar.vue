@@ -1,7 +1,8 @@
 <script setup lang="ts">
-// Formatting toolbar of a node editor: block type, inline marks, lists, quote, undo/redo, and the
-// save state on the right. Buttons reflect the selection (aria-pressed) and run TipTap commands.
+// Formatting toolbar of a node editor: block type, inline marks, lists, quote, table, undo/redo, and
+// the save state on the right. A second row has the table commands while the cursor is in a table. Buttons reflect the selection (aria-pressed) and run TipTap commands.
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { isInTable, selectedRect } from '@tiptap/pm/tables'
 import type { Editor } from '@tiptap/vue-3'
 import { ToolbarButton, ToolbarRoot, ToolbarSeparator } from 'reka-ui'
 
@@ -65,6 +66,18 @@ const blocks: Action[] = [
   { id: 'bulletList', label: 'Bullet list', text: '•', active: () => is('bulletList'), run: (e) => e.chain().focus().toggleBulletList().run() },
   { id: 'orderedList', label: 'Numbered list', text: '1.', active: () => is('orderedList'), run: (e) => e.chain().focus().toggleOrderedList().run() },
   { id: 'blockquote', label: 'Quote', text: '❝', active: () => is('blockquote'), run: (e) => e.chain().focus().toggleBlockquote().run() },
+  { id: 'insertTable', label: 'Insert table', text: '▦', run: (e) => e.chain().focus().insertTable({ rows: 3, cols: 3, withHeaderRow: true }).run(), can: (e) => e.can().insertTable() },
+]
+
+const table: Action[] = [
+  { id: 'addRowBefore', label: 'Insert a row above', text: 'Row above', run: (e) => e.chain().focus().addRowBefore().run() },
+  { id: 'addRowAfter', label: 'Insert a row below', text: 'Row below', run: (e) => e.chain().focus().addRowAfter().run() },
+  { id: 'deleteRow', label: 'Delete the selected rows', text: 'Delete row', run: (e) => e.chain().focus().deleteRow().run() },
+  { id: 'addColumnBefore', label: 'Insert a column to the left', text: 'Column left', run: (e) => e.chain().focus().addColumnBefore().run() },
+  { id: 'addColumnAfter', label: 'Insert a column to the right', text: 'Column right', run: (e) => e.chain().focus().addColumnAfter().run() },
+  { id: 'deleteColumn', label: 'Delete the selected columns', text: 'Delete column', run: (e) => e.chain().focus().deleteColumn().run() },
+  { id: 'toggleHeaderRow', label: 'Use the first row as the header', text: 'Header row', active: hasHeaderRow, run: (e) => e.chain().focus().toggleHeaderRow().run() },
+  { id: 'deleteTable', label: 'Delete the table', text: 'Delete table', run: (e) => e.chain().focus().deleteTable().run() },
 ]
 
 const history: Action[] = [
@@ -75,6 +88,20 @@ const history: Action[] = [
 function is(name: string): boolean {
   void tick.value
   return props.editor?.isActive(name) ?? false
+}
+
+const inTable = computed<boolean>(() => {
+  void tick.value
+  return props.editor ? isInTable(props.editor.state) : false
+})
+
+/** Whether every cell of the first row of the current table is a header cell. */
+function hasHeaderRow(): boolean {
+  void tick.value
+  if (!inTable.value) return false
+  let all = true
+  selectedRect(props.editor!.state).table.firstChild!.forEach((cell) => (all = all && cell.type.name === 'tableHeader'))
+  return all
 }
 
 function enabled(a: Action): boolean {
@@ -144,6 +171,27 @@ function run(a: Action): void {
       data-testid="luz-editor-state"
     >{{ state }}</span>
   </ToolbarRoot>
+
+  <ToolbarRoot
+    v-if="inTable"
+    class="luz-editor-toolbar luz-editor-toolbar--table"
+    data-testid="luz-table-toolbar"
+    aria-label="Table"
+  >
+    <ToolbarButton
+      v-for="a in table"
+      :key="a.id"
+      class="luz-editor-toolbar__button"
+      :data-testid="`luz-toolbar-${a.id}`"
+      :aria-label="a.label"
+      :title="a.label"
+      :aria-pressed="a.active ? a.active() : undefined"
+      @mousedown.prevent
+      @click="run(a)"
+    >
+      {{ a.text }}
+    </ToolbarButton>
+  </ToolbarRoot>
 </template>
 
 <style scoped>
@@ -154,6 +202,11 @@ function run(a: Action): void {
   padding: 4px 8px;
   border-bottom: 1px solid var(--luz-border);
   background: var(--luz-bg-subtle);
+}
+
+.luz-editor-toolbar--table {
+  flex-wrap: wrap;
+  font-size: 12px;
 }
 
 .luz-editor-toolbar__block {

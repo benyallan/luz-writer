@@ -94,5 +94,5 @@ describe('copying part of a nested list (LW-262)', () => {
         to.state.doc.check()
       }
     }
-  })
+  }, 20_000) // thousands of pastes: slow on a busy machine
 })

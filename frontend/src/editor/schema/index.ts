@@ -12,7 +12,7 @@ import { Footnote } from './nodes/footnote'
 import { PluginDataExtension } from './nodes/pluginData'
 import { SceneBreak } from './nodes/sceneBreak'
 import { SemanticContainer } from './nodes/semanticContainer'
-import { Table, TableCell, TableHeader, TableRow } from './nodes/table'
+import { evenTables, Table, TableCell, TableHeader, TableRow } from './nodes/table'
 import { SplitAttrsExtension } from './splitAttrs'
 import { CopiedSliceExtension } from './copiedSlice'
 import { PastedIdsExtension } from './pastedIds'
@@ -117,11 +117,11 @@ let known: KnownAttrs | undefined
 
 /**
  * Content for the editor from a stored `doc`: give TipTap this, never the stored JSON, or core
- * attrs this version does not know are lost (D-47).
+ * attrs this version does not know are lost (D-47). Tables get rows of one length.
  */
 export function toEditorContent(doc: JSONContent): JSONContent {
   known ??= knownAttrsOf(schemaExtensions)
-  return packUnknownAttrs(doc, known)
+  return packUnknownAttrs(evenTables(doc), known)
 }
 
 /**
