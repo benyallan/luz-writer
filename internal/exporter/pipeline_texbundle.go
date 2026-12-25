@@ -68,7 +68,7 @@ type texBundlePipeline struct {
 //     main-<nodeSlug>.tex for split_per_node), the preamble file it \inputs
 //     (preamble.generated.tex, or the base name of the custom preamble) and exactly the assets
 //     its own nodes reference, at their project-relative paths below assets/ (each checked
-//     with fsutil.CheckAssetPath). A unit whose nodes all have empty documents would compile
+//     with fsutil.CheckAssetPath). A unit with nothing to print (blankUnit) would compile
 //     to no pages, so it is skipped with a PF-RUN-000 warning;
 //  3. the output path of every unit is resolved (ResolveOutputPath) and checked
 //     (checkOutputTarget) before anything is written. A path ending in .zip (any case) is a
@@ -125,15 +125,6 @@ func (l *recordingLoader) Load(nodeID string) (ast.NodeDocument, error) {
 	return d, nil
 }
 
-// bundleCapture records what preflight assembled: the assembly, the units it was made of and
-// the documents it loaded.
-type bundleCapture struct {
-	mu    sync.Mutex
-	asm   *TexAssembly
-	units []wsvc.ResolvedUnit
-	docs  map[string]ast.NodeDocument
-}
-
 func (bp *texBundlePipeline) Run(ctx context.Context, p workspace.ExportProfile, progress func(stage string, pct int)) (res ProfileResult) {
 	res = ProfileResult{ProfileID: p.ID, Preflight: preflight.Report{ProfileID: p.ID, Diagnostics: []preflight.PreFlightDiagnostic{}}}
 	report := func(stage string, pct int) {
@@ -178,7 +169,7 @@ func (bp *texBundlePipeline) Run(ctx context.Context, p workspace.ExportProfile,
 
 	// 1. Preflight, with the generated TeX.
 	report(StagePreflight, pctPreflight)
-	seen := &bundleCapture{}
+	seen := &capture{}
 	assemble := func(ctx context.Context, p workspace.ExportProfile, units []wsvc.ResolvedUnit) (preflight.GeneratedFile, []preflight.GeneratedFile, error) {
 		rec := &recordingLoader{docs: docs, got: map[string]ast.NodeDocument{}}
 		asm, err := AssembleTex(ctx, p, projRoot, units, rec, d.Solver, BookInfoOf(*m))
@@ -221,7 +212,7 @@ func (bp *texBundlePipeline) Run(ctx context.Context, p workspace.ExportProfile,
 	for i, u := range asm.Units {
 		start := time.Now()
 		if blankUnit(resolved[i], loaded) {
-			res.Preflight.Diagnostics = append(res.Preflight.Diagnostics, blankUnitWarning(p, u))
+			res.Preflight.Diagnostics = append(res.Preflight.Diagnostics, blankUnitWarning(p, u.NodeSlug, u.FileName, "bundle"))
 			continue
 		}
 		v := vars
@@ -303,28 +294,41 @@ func (bp *texBundlePipeline) now() time.Time {
 	return time.Now()
 }
 
-// blankUnit reports whether every node of u has an empty document, so the unit's body is empty
-// and it would compile to "no pages of output" (the pdf pipeline's PF-RUN-000 case).
+// blankUnit reports whether no node of u has anything to print: its documents are empty or hold
+// only empty body paragraphs, as the document of a node just created does (ast.NewEmptyDocument).
+// Every pipeline skips such a unit with a PF-RUN-000 warning: without this check its export
+// would be the title page alone (D-42).
 func blankUnit(u wsvc.ResolvedUnit, docs map[string]ast.NodeDocument) bool {
 	for _, n := range u.Nodes {
-		if len(docs[n.ID].Doc.Content) > 0 {
+		if slices.ContainsFunc(docs[n.ID].Doc.Content, func(c ast.Node) bool { return !blankParagraph(c) }) {
 			return false
 		}
 	}
 	return true
 }
 
-// blankUnitWarning is the PF-RUN-000 warning of a unit skipped by blankUnit.
-func blankUnitWarning(p workspace.ExportProfile, u TexUnit) preflight.PreFlightDiagnostic {
+// blankParagraph reports whether n is a paragraph with no inline content and no role. One with
+// a role is kept: an empty chapter title still starts a chapter.
+func blankParagraph(n ast.Node) bool {
+	if n.Type != ast.NodeParagraph || len(n.Content) > 0 {
+		return false
+	}
+	role, _ := n.Attrs[ast.AttrRole].(string)
+	return role == "" || role == ast.RoleNone
+}
+
+// blankUnitWarning is the PF-RUN-000 warning of a unit with nothing to print; output is what
+// was not written for it ("PDF", "bundle").
+func blankUnitWarning(p workspace.ExportProfile, nodeSlug, file, output string) preflight.PreFlightDiagnostic {
 	what := "the composition"
-	if u.NodeSlug != "" {
-		what = fmt.Sprintf("the unit %q", u.NodeSlug)
+	if nodeSlug != "" {
+		what = fmt.Sprintf("the unit %q", nodeSlug)
 	}
 	return preflight.PreFlightDiagnostic{
 		RuleCode: preflight.RunnerCode,
 		Severity: preflight.SeverityWarning,
-		FilePath: u.FileName,
-		Message:  fmt.Sprintf("%s of profile %q has no printable content, so no bundle was written for it", what, p.Name),
+		FilePath: file,
+		Message:  fmt.Sprintf("%s of profile %q has no printable content, so no %s was written for it", what, p.Name, output),
 	}
 }
 

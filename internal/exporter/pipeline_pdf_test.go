@@ -364,12 +364,12 @@ func TestPDFPipeline_EmptyUnitsAreSkippedWithAWarning(t *testing.T) {
 func TestPDFPipeline_NoPagesUnitIsAWarning(t *testing.T) {
 	s, _ := plProject(t, nil)
 	tex := &fakeTex{fail: func(main string) (TexRunResult, error) {
-		if main != "main-blank.tex" {
+		if main != "main-two.tex" {
 			return TexRunResult{}, nil
 		}
 		return TexRunResult{Log: "warning  (pdf backend): no pages of output.\n"}, &TexError{Kind: ErrTexReadBack, Diagnostic: "the engine produced no PDF", Err: fs.ErrNotExist}
 	}}
-	res := plPipeline(t, s, tex, 2).Run(context.Background(), plSplit(plProfile(plCompSplitBlank)), nil)
+	res := plPipeline(t, s, tex, 2).Run(context.Background(), plSplit(plProfile(plCompSplit)), nil)
 	if res.Err != nil {
 		t.Fatalf("Err = %v", res.Err)
 	}
@@ -377,9 +377,93 @@ func TestPDFPipeline_NoPagesUnitIsAWarning(t *testing.T) {
 		t.Errorf("artifacts = %+v, want only one", res.Artifacts)
 	}
 	if !slices.ContainsFunc(res.Preflight.Diagnostics, func(d preflight.PreFlightDiagnostic) bool {
-		return d.RuleCode == preflight.RunnerCode && d.FilePath == "main-blank.tex" && d.Severity == preflight.SeverityWarning
+		return d.RuleCode == preflight.RunnerCode && d.FilePath == "main-two.tex" && d.Severity == preflight.SeverityWarning
 	}) {
-		t.Errorf("no PF-RUN-000 warning for the blank unit: %+v", res.Preflight.Diagnostics)
+		t.Errorf("no PF-RUN-000 warning for the unit with no pages: %+v", res.Preflight.Diagnostics)
+	}
+}
+
+// newNodeDoc is the document of the blank fixture node as the app creates it: one empty
+// paragraph.
+func newNodeDoc(t *testing.T) map[string]string {
+	t.Helper()
+	b, err := json.Marshal(ast.NewEmptyDocument(plNodeBlank))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return map[string]string{"nodes/" + plNodeBlank + ".ast.json": string(b)}
+}
+
+func TestPDFPipeline_BlankUnitNeverRunsTeX(t *testing.T) {
+	for _, c := range []struct {
+		name  string
+		files map[string]string
+		p     workspace.ExportProfile
+		slugs []string
+	}{
+		{"no block, split", nil, plSplit(plProfile(plCompSplitBlank)), []string{"one"}},
+		{"new node, split", newNodeDoc(t), plSplit(plProfile(plCompSplitBlank)), []string{"one"}},
+		{"new node, merged", newNodeDoc(t), plProfile(plCompBlank), nil},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			s, dir := plProject(t, c.files)
+			tex := &fakeTex{}
+			var prog progressRec
+			res := plPipeline(t, s, tex, 1).Run(context.Background(), c.p, prog.fn)
+			if res.Err != nil {
+				t.Fatalf("Err = %v", res.Err)
+			}
+			var slugs []string
+			for _, a := range res.Artifacts {
+				slugs = append(slugs, a.NodeSlug)
+			}
+			if !slices.Equal(slugs, c.slugs) || len(tex.calls) != len(c.slugs) {
+				t.Errorf("artifacts %v after %d TeX runs, want %v", slugs, len(tex.calls), c.slugs)
+			}
+			if !hasDiag(res.Preflight, preflight.RunnerCode, preflight.SeverityWarning) {
+				t.Errorf("no PF-RUN-000 warning: %+v", res.Preflight.Diagnostics)
+			}
+			if ents := buildEntries(t, dir); len(ents) != 0 {
+				t.Errorf("build entries = %v", ents)
+			}
+			if len(c.slugs) == 0 && slices.Contains(prog.distinct(), StagePreamble) {
+				t.Errorf("stages = %v: a build started with nothing to build", prog.distinct())
+			}
+		})
+	}
+}
+
+func TestBlankUnit(t *testing.T) {
+	para := func(role string, content ...ast.Node) ast.Node {
+		n := ast.Node{Type: ast.NodeParagraph, Content: content}
+		if role != "" {
+			n.Attrs = map[string]any{ast.AttrRole: role}
+		}
+		return n
+	}
+	for _, c := range []struct {
+		name string
+		docs [][]ast.Node
+		want bool
+	}{
+		{"no node", nil, true},
+		{"no block", [][]ast.Node{nil}, true},
+		{"empty paragraphs", [][]ast.Node{{para(""), para(ast.RoleNone)}, nil}, true},
+		{"text", [][]ast.Node{{para(""), para("", txtN("a"))}}, false},
+		{"text in the second node", [][]ast.Node{{para("")}, {para("", txtN("a"))}}, false},
+		{"empty chapter title", [][]ast.Node{{para(ast.RoleChapter)}}, false},
+		{"scene break", [][]ast.Node{{{Type: ast.NodeSceneBreak}}}, false},
+	} {
+		var u wsvc.ResolvedUnit
+		docs := map[string]ast.NodeDocument{}
+		for i, content := range c.docs {
+			id := strconv.Itoa(i)
+			u.Nodes = append(u.Nodes, workspace.NodeItem{ID: id})
+			docs[id] = docN(id, nil, content...)
+		}
+		if got := blankUnit(u, docs); got != c.want {
+			t.Errorf("%s: blankUnit = %v, want %v", c.name, got, c.want)
+		}
 	}
 }
 

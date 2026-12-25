@@ -14,6 +14,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/benyallan/luz-writer/internal/compiler/ast"
 	"github.com/benyallan/luz-writer/internal/compiler/engines"
 	"github.com/benyallan/luz-writer/internal/compiler/solver"
 	"github.com/benyallan/luz-writer/internal/domain/workspace"
@@ -112,11 +113,12 @@ type pdfPipeline struct {
 //  1. preflight (preflight.Runner with the generated TeX of AssembleTex); a Blocked report
 //     ends the run with ErrPreflightBlocked before any build directory or engine; an
 //     assembler or runner error fails this profile only;
-//  2. the output path of every unit is resolved (ResolveOutputPath) before any engine runs;
+//  2. a unit with nothing to print (blankUnit) is skipped with a PF-RUN-000 warning;
+//     the output path of every other unit is resolved (ResolveOutputPath) before any engine runs;
 //  3. a BuildWorkspace build/<profile.id>-<runId>/ receives the preamble, one body per unit
 //     with content (main.tex, or main-<nodeSlug>.tex for split_per_node) and the assets;
-//  4. RunTex runs once per unit; a unit whose document has no pages (lualatex writes no PDF
-//     for an empty body) is skipped with a PF-RUN-000 warning instead of failing;
+//  4. RunTex runs once per unit; a unit whose document has no pages after all
+//     (lualatex writes no PDF) is skipped with a PF-RUN-000 warning instead of failing;
 //  5. each PDF is read through BuildWorkspace.OpenTexOutput (ADR-0002 §9): its pages are
 //     counted with pdfpages.CountPagesReader and it is copied, from that same handle, to its
 //     output path with an atomic rename inside the project root.
@@ -149,16 +151,19 @@ type pdfUnit struct {
 	file     string
 	nodeSlug string
 	output   string // absolute output path
+	content  []byte // the body file
 	pdf      string // PDF base name in the build directory; "" when the unit has no pages
 	duration time.Duration
 	pages    int
 }
 
-// capture records the assembly preflight made, so that the build runs exactly the TeX that
-// preflight checked.
+// capture records what preflight assembled: the assembly, so that the build runs exactly the TeX
+// that preflight checked, the units it was made of and the documents it loaded.
 type capture struct {
-	mu  sync.Mutex
-	asm *TexAssembly
+	mu    sync.Mutex
+	asm   *TexAssembly
+	units []wsvc.ResolvedUnit
+	docs  map[string]ast.NodeDocument
 }
 
 func (pp *pdfPipeline) Run(ctx context.Context, p workspace.ExportProfile, progress func(stage string, pct int)) (res ProfileResult) {
@@ -207,12 +212,13 @@ func (pp *pdfPipeline) Run(ctx context.Context, p workspace.ExportProfile, progr
 	report(StagePreflight, pctPreflight)
 	seen := &capture{}
 	assemble := func(ctx context.Context, p workspace.ExportProfile, units []wsvc.ResolvedUnit) (preflight.GeneratedFile, []preflight.GeneratedFile, error) {
-		asm, err := AssembleTex(ctx, p, projRoot, units, docs, d.Solver, BookInfoOf(*m))
+		rec := &recordingLoader{docs: docs, got: map[string]ast.NodeDocument{}}
+		asm, err := AssembleTex(ctx, p, projRoot, units, rec, d.Solver, BookInfoOf(*m))
 		if err != nil {
 			return preflight.GeneratedFile{}, nil, err
 		}
 		seen.mu.Lock()
-		seen.asm = &asm
+		seen.asm, seen.units, seen.docs = &asm, units, rec.got
 		seen.mu.Unlock()
 		bodies := make([]preflight.GeneratedFile, len(asm.Units))
 		for i, u := range asm.Units {
@@ -229,18 +235,25 @@ func (pp *pdfPipeline) Run(ctx context.Context, p workspace.ExportProfile, progr
 		return fail(fmt.Errorf("%w: %s", ErrPreflightBlocked, firstError(rep)))
 	}
 	seen.mu.Lock()
-	asm := seen.asm
+	asm, resolved, loaded := seen.asm, seen.units, seen.docs
 	seen.mu.Unlock()
 	if asm == nil || len(asm.Units) == 0 {
 		// Every unit is empty (PF-RUN-000 warnings): there is nothing to compile.
 		report(StageCopy, pctDone)
 		return res
 	}
+	if len(resolved) != len(asm.Units) {
+		return fail(fmt.Errorf("%w: %d units assembled from %d resolved units", ErrInvalidAssembly, len(asm.Units), len(resolved)))
+	}
 
 	// 2. Output paths, before anything is built.
 	vars := PatternVars{ProjectSlug: ProjectSlug(m.Title), ProfileSlug: p.Slug, Date: pp.now()}
-	units := make([]*pdfUnit, len(asm.Units))
+	var units []*pdfUnit
 	for i, u := range asm.Units {
+		if blankUnit(resolved[i], loaded) {
+			res.Preflight.Diagnostics = append(res.Preflight.Diagnostics, blankUnitWarning(p, u.NodeSlug, u.FileName, "PDF"))
+			continue
+		}
 		v := vars
 		v.NodeSlug = u.NodeSlug
 		out, err := ResolveOutputPath(rootDir, p.OutputPattern, v)
@@ -250,7 +263,11 @@ func (pp *pdfPipeline) Run(ctx context.Context, p workspace.ExportProfile, progr
 		if err := checkOutputTarget(projRoot, rootDir, out, outputKind{ext: pdfExt}); err != nil {
 			return fail(err)
 		}
-		units[i] = &pdfUnit{file: u.FileName, nodeSlug: u.NodeSlug, output: out}
+		units = append(units, &pdfUnit{file: u.FileName, nodeSlug: u.NodeSlug, output: out, content: u.Content})
+	}
+	if len(units) == 0 {
+		report(StageCopy, pctDone)
+		return res
 	}
 	if err := checkDistinctOutputs(units); err != nil {
 		return fail(err)
@@ -283,8 +300,8 @@ func (pp *pdfPipeline) Run(ctx context.Context, p workspace.ExportProfile, progr
 		return fail(err)
 	}
 	report(StageBody, pctBody)
-	for _, u := range asm.Units {
-		if err := ws.WriteFile(u.FileName, u.Content); err != nil {
+	for _, u := range units {
+		if err := ws.WriteFile(u.file, u.content); err != nil {
 			return fail(err)
 		}
 	}
@@ -304,7 +321,7 @@ func (pp *pdfPipeline) Run(ctx context.Context, p workspace.ExportProfile, progr
 		u.duration = time.Since(start)
 		if err != nil {
 			if noPages(tr, err) {
-				res.Preflight.Diagnostics = append(res.Preflight.Diagnostics, noPagesWarning(p, u))
+				res.Preflight.Diagnostics = append(res.Preflight.Diagnostics, blankUnitWarning(p, u.nodeSlug, u.file, "PDF"))
 				continue
 			}
 			return fail(fmt.Errorf("unit %s: %w", u.file, err))
@@ -596,20 +613,6 @@ func profileFontSet(p workspace.ExportProfile) LuaFontSet {
 func noPages(tr TexRunResult, err error) bool {
 	return errors.Is(err, ErrTexReadBack) && errors.Is(err, fs.ErrNotExist) &&
 		strings.Contains(strings.ToLower(tr.Log), "no pages of output")
-}
-
-// noPagesWarning is the PF-RUN-000 warning of a unit whose document produced no pages.
-func noPagesWarning(p workspace.ExportProfile, u *pdfUnit) preflight.PreFlightDiagnostic {
-	what := "the composition"
-	if u.nodeSlug != "" {
-		what = fmt.Sprintf("the unit %q", u.nodeSlug)
-	}
-	return preflight.PreFlightDiagnostic{
-		RuleCode: preflight.RunnerCode,
-		Severity: preflight.SeverityWarning,
-		FilePath: u.file,
-		Message:  fmt.Sprintf("%s of profile %q has no printable content, so no PDF was written for it", what, p.Name),
-	}
 }
 
 // firstError returns the message of the first error diagnostic of rep.
