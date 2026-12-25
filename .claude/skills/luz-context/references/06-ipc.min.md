@@ -24,7 +24,7 @@ ProjectBridge:
  LoadWorkspaceSession()(*WorkspaceSessionState,error)|SaveWorkspaceSession(WorkspaceSessionState)error
 DocumentBridge:
  LoadNodeDocument(nodeID)(*LoadedNodeDocument{document:ast.NodeDocument,revision:uint64},error)
- SaveNodeDocument(doc ast.NodeDocument,baseRevision int64,originWindowID string)(uint64 newRevision,error) // D-44:baseRevision=revision the edit started from;stale=>ERR_REVISION_CONFLICT details{currentRevision},file untouched;-1=no check(user chose to overwrite,or the stored file is corrupt)
+ SaveNodeDocument(doc ast.NodeDocument,baseRevision int64,originWindowID string)(uint64 newRevision,error) // D-44:baseRevision=revision the edit started from;stale=>ERR_REVISION_CONFLICT details{currentRevision},file untouched;-1=no check(the stored file is corrupt;NOT for "keep mine",which sends the revision known at the click,LW-272)
  ListAllAnchors()([]AnchorSummary{nodeId,nodeTitle,anchorId,previewText,role},error)
  ResolveCrossRef(targetNodeID,targetAnchorID)(*CrossRefTarget{exists,nodeId,nodeTitle,anchorId,snippet},error)
  SearchWorkspace(search.WorkspaceSearchQuery)([]search.SearchMatch,error)

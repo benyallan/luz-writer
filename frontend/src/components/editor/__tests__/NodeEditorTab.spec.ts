@@ -20,6 +20,8 @@ class FakeTransport implements Transport {
   text = 'Hello world'
   /** When set, loaded instead of a paragraph holding `text`. */
   doc: DocJSON | null = null
+  /** When set, every save is refused with it. */
+  saveError: unknown = null
   private subs = new Map<string, Set<(p: unknown) => void>>()
   private seq = 0
   private loads = 0
@@ -29,6 +31,7 @@ class FakeTransport implements Transport {
       const document = { schemaVersion: '1.0.0', nodeId: args[0], doc: this.doc ?? para(this.text), annotations: [], pluginData: {} }
       return Promise.resolve({ document, revision: this.loads += 1 } as T)
     }
+    if (method === 'DocumentBridge.SaveNodeDocument' && this.saveError) return Promise.reject(this.saveError)
     if (method === 'ProjectBridge.GetActiveProject') return Promise.reject({ code: 'ERR_PROJECT_NOT_OPEN', message: 'x' })
     return Promise.resolve(undefined as T)
   }
@@ -182,9 +185,17 @@ describe('NodeEditorTab', () => {
     t.text = 'Third version'
     t.emit('document:updated', { nodeId: 'n1', originWindowId: 'w2', revision: 3 }, 'w2')
     await nextTick()
-    expect(w.find('[data-testid="luz-node-editor-conflict"]').exists()).toBe(true)
+    const notice = () => w.get('[data-testid="luz-node-editor-conflict"] span').text()
+    expect(notice()).toBe('This text was changed in another window.')
     expect(text(w)).toContain('local')
     vi.useRealTimers()
+
+    // Saved elsewhere once more before Keep mine lands: the notice says so (LW-272).
+    t.saveError = { code: 'ERR_REVISION_CONFLICT', message: '', details: { currentRevision: 4 } }
+    await w.get('[data-testid="luz-conflict-keep-mine"]').trigger('click')
+    await flushPromises()
+    expect(notice()).toBe('This text was changed again in another window.')
+    expect(text(w)).toContain('local')
 
     await w.get('[data-testid="luz-conflict-load-theirs"]').trigger('click')
     await flushPromises()

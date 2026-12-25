@@ -191,8 +191,9 @@ const OverwriteRevision int64 = -1
 // baseRevision is the revision doc was edited from (D-44): the one LoadNodeDocument or the
 // window's previous save returned. When another window saved the node since then, nothing is
 // written and the error is ERR_REVISION_CONFLICT with Details {"currentRevision"}.
-// OverwriteRevision (-1) skips the check: the user chose to overwrite the other version, or the
-// stored file is corrupt.
+// OverwriteRevision (-1) skips the check, for a stored file that is corrupt. A user who keeps
+// their version over another one names the revision they were told about, so a later write is
+// never lost (LW-272).
 //
 // The write is a DocStore replace of a private copy of doc (LW-193): it takes the node's
 // exclusive lock, so it serializes with every other writer of the node (concurrent saves,
