@@ -10,6 +10,9 @@
 //   create/open/close, `onBeforeProjectSwitch` hooks run while the old project is still open in
 //   Go (they save pending edits, or veto the switch by returning a reason). After the active
 //   project changes by any path (actions or events), `onProjectChange` hooks drop that state.
+// - Same project opened again (LW-282): nothing is dropped, but Go read the files again and counts
+//   revisions anew, so `onProjectReopened` hooks load their state again, while `busy`
+//   still holds the editors.
 // - Removed nodes (LW-188): when a manifest of the same project no longer holds some nodes (a
 //   delete, here or in another window), `onNodesRemoved` hooks drop their state, then every
 //   node-editor tab showing one of them is closed.
@@ -49,6 +52,7 @@ export const useWorkspaceStore = defineStore('workspace', () => {
   // By owner, or by the hook itself when none is given.
   const switchGuards = new Map<unknown, SwitchGuard>()
   const changeHooks = new Map<unknown, () => void>()
+  const reopenedHooks = new Map<unknown, () => Promise<void>>()
   const removedHooks = new Set<(ids: ReadonlySet<string>) => void>()
 
   function onNodesRemoved(hook: (ids: ReadonlySet<string>) => void): () => void {
@@ -75,6 +79,10 @@ export const useWorkspaceStore = defineStore('workspace', () => {
 
   function onProjectChange(hook: () => void, owner?: string): () => void {
     return register(changeHooks, hook, owner)
+  }
+
+  function onProjectReopened(hook: () => Promise<void>, owner?: string): () => void {
+    return register(reopenedHooks, hook, owner)
   }
 
   /** Runs the guards; false (with lastError set) when one refuses the switch. */
@@ -193,8 +201,13 @@ export const useWorkspaceStore = defineStore('workspace', () => {
   function openProject(): Promise<void> {
     return exclusive(async () => {
       if (!(await mayLeaveProject())) return
+      // Before the call: its manifest event can arrive before its result.
+      const previousId = manifest.value?.projectId
       const m = await ProjectBridge.OpenProjectInteractive()
-      if (m) switched(m)
+      if (!m) return
+      switched(m)
+      // Still busy, so the editors take no input until their text is the one in the files.
+      if (m.projectId === previousId) await Promise.all([...reopenedHooks.values()].map((hook) => hook()))
     })
   }
 
@@ -264,6 +277,7 @@ export const useWorkspaceStore = defineStore('workspace', () => {
     dismissError,
     onBeforeProjectSwitch,
     onProjectChange,
+    onProjectReopened,
     onNodesRemoved,
   }
 })

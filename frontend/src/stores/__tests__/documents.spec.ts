@@ -1079,3 +1079,128 @@ describe('useDocumentsStore: Go has no project open any more (LW-279)', () => {
     expect(ws.lastError?.message).toContain('disk full')
   })
 })
+
+describe('useDocumentsStore: the same project is opened again (LW-282)', () => {
+  const SAVE = 'DocumentBridge.SaveNodeDocument'
+  const LOAD = 'DocumentBridge.LoadNodeDocument'
+  const OPEN = 'ProjectBridge.OpenProjectInteractive'
+  const manifest = (projectId: string) =>
+    ({ projectId, tree: [{ id: 'n1', title: 'Chapter One', children: [] }] }) as unknown as ProjectManifest
+
+  /** Go: one file per node, and a new range of revisions each time a project is opened. */
+  function fakeGo() {
+    const go = { text: 'saved', revision: 0, opened: 0 }
+    t.handlers[LOAD] = ([id]) => nodeDoc(String(id), go.text, go.revision)
+    t.handlers[SAVE] = ([doc, base]) => {
+      if (base !== go.revision) throw { code: 'ERR_REVISION_CONFLICT', message: 'x', details: { currentRevision: go.revision } }
+      go.text = (doc as { doc: { content: { content: { text: string }[] }[] } }).doc.content[0]!.content[0]!.text
+      return ++go.revision
+    }
+    t.handlers[OPEN] = () => {
+      go.revision = ++go.opened * 1000
+      t.emit('project:manifest-updated', manifest('p1')) // Go publishes before it answers
+      return manifest('p1')
+    }
+    useWorkspaceStore().manifest = manifest('p1')
+    return go
+  }
+
+  it('saves the next edit without a conflict', async () => {
+    const go = fakeGo()
+    const s = useDocumentsStore()
+    const e = await ready(s)
+    await useWorkspaceStore().openProject()
+    await settle()
+    s.update('n1', para('after'), 'p')
+    await s.flush('n1')
+    expect(e.conflict).toBe(false)
+    expect(e.dirty).toBe(false)
+    expect(go.text).toBe('after')
+  })
+
+  it('shows the text of a file that changed on disk before', async () => {
+    const go = fakeGo()
+    const s = useDocumentsStore()
+    const e = await ready(s)
+    go.text = 'changed on disk'
+    await useWorkspaceStore().openProject()
+    await vi.waitFor(() => expect(docOf(e.document!)).toEqual(para('changed on disk')))
+    expect(e.source).toBe('')
+  })
+
+  it('stays busy, which holds the editors, until the chapters are loaded', async () => {
+    fakeGo()
+    const s = useDocumentsStore()
+    await ready(s)
+    let end = (): void => {}
+    t.handlers[LOAD] = () => new Promise((resolve) => { end = () => resolve(nodeDoc('n1', 'saved', 1000)) })
+    const ws = useWorkspaceStore()
+    const opening = ws.openProject()
+    await vi.waitFor(() => expect(t.loads()).toBe(2))
+    expect(ws.busy).toBe(true)
+    end()
+    await opening
+    expect(ws.busy).toBe(false)
+  })
+
+  it('loads again nothing when the dialog is cancelled or the open fails', async () => {
+    fakeGo()
+    const s = useDocumentsStore()
+    await ready(s)
+    t.handlers[OPEN] = () => null
+    await useWorkspaceStore().openProject()
+    t.handlers[OPEN] = () => {
+      throw { code: 'ERR_INTERNAL', message: 'bad folder' }
+    }
+    await useWorkspaceStore().openProject()
+    await settle()
+    expect(t.loads()).toBe(1)
+  })
+
+  it('keeps text typed while the project opens, and asks about it', async () => {
+    vi.useFakeTimers()
+    const go = fakeGo()
+    const s = useDocumentsStore()
+    const e = s.acquire('n1')
+    await settle()
+    const open = t.handlers[OPEN]!
+    t.handlers[OPEN] = (args) => {
+      s.update('n1', para('typed'), 'p')
+      return open(args)
+    }
+    await useWorkspaceStore().openProject()
+    await vi.advanceTimersByTimeAsync(SAVE_DELAY_MS)
+    expect(docOf(e.document!)).toEqual(para('typed'))
+    expect(e.conflict).toBe(true)
+    await s.keepMine('n1')
+    expect(go.text).toBe('typed')
+  })
+
+  it('a save that ends after the open does not leave an old revision behind', async () => {
+    const go = fakeGo()
+    const s = useDocumentsStore()
+    const e = await ready(s)
+    let end: (revision: number) => void = () => {}
+    const save = t.handlers[SAVE]!
+    const open = t.handlers[OPEN]!
+    t.handlers[OPEN] = (args) => {
+      t.handlers[SAVE] = () => new Promise<number>((resolve) => { end = resolve })
+      s.update('n1', para('late'), 'p')
+      void s.flush('n1')
+      go.text = 'late'
+      return open(args)
+    }
+    const opening = useWorkspaceStore().openProject()
+    await settle()
+    await settle()
+    t.handlers[SAVE] = save
+    end(1)
+    await opening
+    await vi.waitFor(() => expect(t.loads()).toBe(2))
+    await settle()
+    s.update('n1', para('next'), 'p')
+    await s.flush('n1')
+    expect(e.conflict).toBe(false)
+    expect(go.text).toBe('next')
+  })
+})
