@@ -28,6 +28,19 @@ with SCAD. Newest batch first. Update it at the end of every batch, in a few lin
 
 ## Batches
 
+### Batch 18: 2026-12-26 (00:28 to 01:22, UTC), PDF export works on macOS
+- **PRs:** #241 (1 code with an ADR change; +111 / -44)
+- **Cards closed:** LW-290
+- **Decisions:** TeX runs without a memory limit on macOS, which refuses it (user; ADR-0002 §5, D-36)
+- **Challenges and reviews:** 1 of 1 approved first time, and escalated because it changes an ADR and the CI.
+  - Before the change all three TeX engines failed on macOS; after it the whole export makes its PDFs there.
+  - The proof needed rented Macs: a throwaway branch installed a real TeX on one with an Apple and one with an Intel processor.
+  - The review found a wrong claim of the author: a macOS job reported as passed had been cancelled without running.
+    The full CI was then run on the branch before the merge.
+  - The trial showed a new problem: on macOS 15 the font cache is never stored, so exports are slower (LW-292).
+- **Effort:** about 54 min of wall-clock time, with waits for the runs and the user; 2 human prompts; 48 API calls; output 48 k / cache write 0.27 M / cache read 9.7 M
+- **Not verified:** the export from the app window on a Mac, a document that uses up the memory there
+
 ### Batch 17: 2026-12-25 (22:29 to 23:17), automatic checks on GitHub
 - **PRs:** #239 (1 infrastructure; +154 / -0)
 - **Cards closed:** LW-004
