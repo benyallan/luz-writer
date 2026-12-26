@@ -62,7 +62,7 @@ type Limits struct {
 }
 
 // MemoryLimitSupported reports whether Limits.AddressSpace is applied on this
-// platform. macOS refuses RLIMIT_AS with EINVAL (seen on macOS 26, arm64), so
+// platform. macOS refuses RLIMIT_AS with EINVAL (seen on 26 arm64 and 15 Intel), so
 // programs run there without a memory limit; the other limits still apply
 // (ADR-0002 §5).
 func MemoryLimitSupported() bool { return TrampolineSupported() && runtime.GOOS != "darwin" }

@@ -829,6 +829,13 @@ func TestEngineProbe_ChildSeesOnlyTexEnv(t *testing.T) {
 		t.Errorf("PWD = %q, want the probe HOME %q", pwd, home)
 	}
 	delete(got, "PWD")
+	// The /bin/sh of macOS is bash, which sets these two itself; SHLVL is 1 only when none came in.
+	if got["SHLVL"] == "1" {
+		delete(got, "SHLVL")
+	}
+	if got["_"] == "/usr/bin/env" {
+		delete(got, "_")
+	}
 	if !strings.Contains(filepath.Base(home), "luz-engine-probe-") {
 		t.Errorf("HOME = %q, want the probe temp dir", home)
 	}
