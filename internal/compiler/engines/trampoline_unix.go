@@ -31,7 +31,8 @@ import (
 //
 // main() calls RunTrampolineIfRequested before anything else (before
 // wails.Run). In the trampoline, on one locked OS thread and in this order,
-// it applies RLIMIT_AS and RLIMIT_FSIZE, sets no_new_privs, applies the
+// it applies RLIMIT_AS (not on macOS, see MemoryLimitSupported) and
+// RLIMIT_FSIZE, sets no_new_privs, applies the
 // sandbox (Landlock on Linux, LW-161), reports the level it reached and
 // calls syscall.Exec. It refuses to exec when the level is below the one
 // the parent's trust gate assumed. Without a
@@ -120,8 +121,10 @@ func trampolineMain(stderr io.Writer) int {
 		_, _ = fmt.Fprintf(statusFile, "%s: %v", stage, err)
 		return code
 	}
-	if err := applyLimit(syscall.RLIMIT_AS, spec.limits.AddressSpace); err != nil {
-		return fail(trampolineSetupFailed, "set RLIMIT_AS", err)
+	if MemoryLimitSupported() {
+		if err := applyLimit(syscall.RLIMIT_AS, spec.limits.AddressSpace); err != nil {
+			return fail(trampolineSetupFailed, "set RLIMIT_AS", err)
+		}
 	}
 	if err := applyLimit(syscall.RLIMIT_FSIZE, spec.limits.FileSize); err != nil {
 		return fail(trampolineSetupFailed, "set RLIMIT_FSIZE", err)

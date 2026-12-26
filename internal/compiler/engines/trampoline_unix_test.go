@@ -190,7 +190,8 @@ func TestRunWith_TrampolineKeepsArgv0AndEnv(t *testing.T) {
 func TestRunWith_FileSizeLimitIsReported(t *testing.T) {
 	withoutSandbox(t)
 	dir := t.TempDir()
-	limits := Limits{FileSize: 1 << 20}
+	// With the memory limit of a TeX run, which macOS does not take (LW-290).
+	limits := Limits{AddressSpace: 4 << 30, FileSize: 1 << 20}
 	_, _, err := ExecRunner{}.RunWith(context.Background(),
 		RunOptions{Dir: dir, Limits: &limits},
 		"/bin/sh", "-c", "exec /usr/bin/head -c 3000000 /dev/zero > big")
@@ -317,7 +318,7 @@ func TestRunWith_ReportsTheReachedLevel(t *testing.T) {
 	withoutSandbox(t)
 	var got []string
 	_, _, err := ExecRunner{}.RunWith(context.Background(), RunOptions{Dir: t.TempDir(), Limits: &Limits{},
-		SandboxLevel: SandboxLevelNone, OnSandboxLevel: func(l string) { got = append(got, l) }}, "/bin/true")
+		SandboxLevel: SandboxLevelNone, OnSandboxLevel: func(l string) { got = append(got, l) }}, "/bin/sh", "-c", ":")
 	if err != nil || !reflect.DeepEqual(got, []string{SandboxLevelNone}) {
 		t.Fatalf("err %v, reported %q; want one report of level none", err, got)
 	}

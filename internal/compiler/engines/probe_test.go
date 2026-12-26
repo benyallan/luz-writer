@@ -819,10 +819,23 @@ func TestEngineProbe_ChildSeesOnlyTexEnv(t *testing.T) {
 	got := envMap(t, strings.Split(strings.TrimSpace(string(data)), "\n"))
 	// /bin/sh itself exports PWD (its working directory, the probe HOME).
 	home := got["HOME"]
-	if pwd, ok := got["PWD"]; ok && pwd != home {
+	// On macOS the temp dir is behind a link (/var is /private/var) and PWD is the real path;
+	// the probe HOME is gone by now, so resolve its parent.
+	realParent, err := filepath.EvalSymlinks(filepath.Dir(home))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pwd, ok := got["PWD"]; ok && pwd != home && pwd != filepath.Join(realParent, filepath.Base(home)) {
 		t.Errorf("PWD = %q, want the probe HOME %q", pwd, home)
 	}
 	delete(got, "PWD")
+	// The /bin/sh of macOS is bash, which sets these two itself; SHLVL is 1 only when none came in.
+	if got["SHLVL"] == "1" {
+		delete(got, "SHLVL")
+	}
+	if got["_"] == "/usr/bin/env" {
+		delete(got, "_")
+	}
 	if !strings.Contains(filepath.Base(home), "luz-engine-probe-") {
 		t.Errorf("HOME = %q, want the probe temp dir", home)
 	}

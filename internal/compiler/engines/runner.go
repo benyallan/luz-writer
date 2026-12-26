@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 )
@@ -52,12 +53,19 @@ type RunOptions struct {
 // Limits are the per-process resource limits the trampoline applies with
 // setrlimit before exec (ADR-0002 §5). Zero means not limited.
 type Limits struct {
-	// AddressSpace is RLIMIT_AS, in bytes.
+	// AddressSpace is RLIMIT_AS, in bytes. It is ignored where
+	// MemoryLimitSupported is false.
 	AddressSpace uint64
 	// FileSize is RLIMIT_FSIZE, in bytes: the largest file the program (and
 	// its children) may write. Going past it raises SIGXFSZ.
 	FileSize uint64
 }
+
+// MemoryLimitSupported reports whether Limits.AddressSpace is applied on this
+// platform. macOS refuses RLIMIT_AS with EINVAL (seen on 26 arm64 and 15 Intel), so
+// programs run there without a memory limit; the other limits still apply
+// (ADR-0002 §5).
+func MemoryLimitSupported() bool { return TrampolineSupported() && runtime.GOOS != "darwin" }
 
 // EnvRunner is a CommandRunner that can also run a program with an explicit
 // environment and, optionally, under the sandbox trampoline. It is separate

@@ -161,8 +161,8 @@ func TestRunTexSmoke_Timeout(t *testing.T) {
 }
 
 func TestRunTexSmoke_OutOfMemory(t *testing.T) {
-	if !engines.TrampolineSupported() {
-		t.Skip("no RLIMIT_AS on this platform")
+	if !engines.MemoryLimitSupported() {
+		t.Skip("no memory limit on this platform")
 	}
 	bin := texSmoke(t, "lualatex")
 	doc := `\documentclass{article}

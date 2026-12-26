@@ -456,6 +456,8 @@ decided. The ADR stays **Proposed** until the architect merges it.
    profile. The disk budget counts only the bytes TeX writes, not the placed assets. The
    per-file cap scales with the asset size. Every limit is configurable per profile and
    every limit hit produces a clear diagnostic (for example on `SIGXFSZ`).
+   **Amended by the user on 2026-12-25 (LW-290):** macOS runs without the memory limit,
+   because the system refuses it. The time, file size and disk limits stay.
 5. **Probe.** The probe stays a follow-up (R-11). It adds the E13 cases and a Landlock
    self-check.
 6. **MiKTeX** is unsupported for now. It installs packages on demand, which means network
@@ -572,7 +574,7 @@ All limits are configurable per profile (ruling 4). Each has a default and a dia
 | stdout and stderr | 1 MiB each | existing `cappedBuffer` | log truncated (informational) | runner.go |
 | Size of one file | `max(1 GiB, 2 × placed asset bytes)` | `RLIMIT_FSIZE` on Unix (§7 trampoline). It also applies to the PDF and to xdvipdfmx. | exit by `SIGXFSZ` (signal 25, shell exit 153), or a truncated output: "a file exceeded the per-file limit" | E9, E16 |
 | TeX-written bytes | 1 GiB, counted over the **baseline** | A Go watchdog records the build dir size after `LinkAssets`, the cache placement and the `.tex` writes (the baseline). Every 500 ms it cancels `ctx` when `size − baseline` is over the budget. Portable, so it also covers Windows and many small files. | "the run wrote more than N bytes" | E9: 273 MB in 5 s |
-| Memory | 4 GiB address space | `RLIMIT_AS` on Linux (trampoline). `JOB_OBJECT_LIMIT_PROCESS_MEMORY` on the existing Windows job. Best effort on macOS, where `RLIMIT_AS` is not reliably enforced (unverified). | LuaTeX `not enough memory`, or `ENOMEM`/abort: "the engine ran out of its memory limit" | E9 |
+| Memory | 4 GiB address space | `RLIMIT_AS` on Linux (trampoline). `JOB_OBJECT_LIMIT_PROCESS_MEMORY` on the existing Windows job. None on macOS: the system refuses `RLIMIT_AS` with `EINVAL` (seen on macOS 26 arm64 and macOS 15 Intel), so the run goes on without it and reports no memory limit (LW-290). | LuaTeX `not enough memory`, or `ENOMEM`/abort: "the engine ran out of its memory limit" | E9 |
 | Pages | no separate limit | A runaway page loop is bounded by time and bytes. The page count (ADR-0001 #4) is read after the run. | — | — |
 | Processes | no `RLIMIT_NPROC` | It is per user, not per tree, so it would affect the user's other programs. | — | — |
 
@@ -748,7 +750,7 @@ R-5 and R-11 belong to follow-up cards and are listed after this section.
    - **In the trampoline, in this order:**
      1. `runtime.LockOSThread()`, called **inside the dispatch function** (not in `init`,
         which would lock the thread for every run of the app) and never unlocked;
-     2. apply the §5 rlimits (`RLIMIT_AS`, `RLIMIT_FSIZE`);
+     2. apply the §5 rlimits (`RLIMIT_AS`, except on macOS, and `RLIMIT_FSIZE`);
      3. `prctl(PR_SET_NO_NEW_PRIVS, 1)`;
      4. the Landlock hook, which LW-050 leaves empty (R-5);
      5. `syscall.Exec` the engine with the §2 environment.
@@ -810,8 +812,10 @@ to them.
   - malicious font files parsed by luaotfload, XeTeX or xdvipdfmx (contained only by the
     sandbox);
   - xdvipdfmx calling Ghostscript (`rungs`, `-dSAFER`) for EPS;
-  - macOS and Windows behaviour;
-  - `RLIMIT_AS` on macOS.
+  - macOS and Windows behaviour.
+- **Memory on macOS:** no limit (§5). A defective or hostile document can use the memory of
+  the machine until the pass time ends (120 s by default), in each of up to 3 passes, and a
+  batch export runs several at once.
 
 ## Alternatives considered
 
