@@ -117,7 +117,8 @@ var openReadBackNoFollow func(root *os.Root, name string) (*os.File, error)
 type TexRunOptions struct {
 	// PassTimeout bounds each engine pass. Default DefaultTexPassTimeout.
 	PassTimeout time.Duration
-	// AddressSpaceBytes is the engine's RLIMIT_AS. Default DefaultTexAddressSpace.
+	// AddressSpaceBytes is the engine's RLIMIT_AS. Default DefaultTexAddressSpace. It has no
+	// effect where engines.MemoryLimitSupported is false.
 	AddressSpaceBytes uint64
 	// FileSizeBytes caps each file the engine or its driver writes (RLIMIT_FSIZE), including
 	// the PDF. Default max(1 GiB, 2 × the bytes under assets/ in the build directory). An
@@ -147,8 +148,8 @@ type TexRunOptions struct {
 }
 
 // TexLimits are the limits a run applied (ADR-0002 R-9). A limit the platform could not enforce
-// is zero: AddressSpaceBytes and FileSizeBytes are zero where engines.TrampolineSupported is
-// false (Windows).
+// is zero: AddressSpaceBytes where engines.MemoryLimitSupported is false (macOS and Windows), and
+// FileSizeBytes where engines.TrampolineSupported is false (Windows).
 type TexLimits struct {
 	PassTimeout       time.Duration
 	MaxPasses         int
@@ -285,8 +286,10 @@ func RunTex(ctx context.Context, r engines.CommandRunner, binary string, ws *Bui
 	lim := resolveTexLimits(opts, assetBytes)
 	res.Limits = lim
 	if !engines.TrampolineSupported() {
-		res.Limits.AddressSpaceBytes = 0
 		res.Limits.FileSizeBytes = 0
+	}
+	if !memoryLimitSupported() {
+		res.Limits.AddressSpaceBytes = 0
 	}
 
 	p := texPass{
@@ -624,9 +627,14 @@ func (p *texPass) runPass(ctx context.Context, pass int) (string, error) {
 			fmt.Sprintf("a file exceeded the per-file limit of %d bytes", p.lim.FileSizeBytes), log, runErr)
 	case errors.Is(runErr, engines.ErrTrampoline):
 		return log, p.fail(pass, nil, "the TeX sandbox could not be set up", log, runErr)
-	case outOfMemory(log, runErr, p.limitsEnforced()):
-		return log, p.fail(pass, ErrTexOutOfMemory,
-			fmt.Sprintf("the engine ran out of its memory limit (%d bytes)", p.lim.AddressSpaceBytes), log, runErr)
+	case outOfMemory(log, runErr, memoryLimitSupported()):
+		diag := "the engine ran out of memory"
+		if memoryLimitSupported() {
+			diag = fmt.Sprintf("the engine ran out of its memory limit (%d bytes)", p.lim.AddressSpaceBytes)
+		}
+		return log, p.fail(pass, ErrTexOutOfMemory, diag, log, runErr)
+	case errors.Is(runErr, engines.ErrCrashed):
+		return log, p.fail(pass, nil, "the engine crashed", log, runErr)
 	}
 	var ee *exec.ExitError
 	if errors.As(runErr, &ee) {
@@ -635,7 +643,10 @@ func (p *texPass) runPass(ctx context.Context, pass int) (string, error) {
 	return log, p.fail(pass, nil, "the engine could not be run", log, runErr)
 }
 
-// limitsEnforced reports whether RLIMIT_AS and RLIMIT_FSIZE are applied on this platform.
+// memoryLimitSupported reports whether RLIMIT_AS is applied on this platform. Tests replace it.
+var memoryLimitSupported = engines.MemoryLimitSupported
+
+// limitsEnforced reports whether RLIMIT_FSIZE is applied on this platform.
 func (p *texPass) limitsEnforced() bool { return engines.TrampolineSupported() }
 
 // overBudget reports whether the build directory grew by more than the write budget.
@@ -644,7 +655,8 @@ func (p *texPass) overBudget() bool {
 	return size-p.baseline > p.lim.WriteBudgetBytes
 }
 
-// outOfMemory reports whether a failure looks like the engine hitting its memory limit.
+// outOfMemory reports whether a failure looks like the engine running out of memory. A crash
+// counts only when the engine has a memory limit.
 func outOfMemory(log string, err error, limited bool) bool {
 	if limited && errors.Is(err, engines.ErrCrashed) {
 		return true

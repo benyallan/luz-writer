@@ -140,7 +140,10 @@ func TestRunTex_ExactCommandLineAndDir(t *testing.T) {
 	wantLimits := TexLimits{PassTimeout: DefaultTexPassTimeout, MaxPasses: 3, AddressSpaceBytes: DefaultTexAddressSpace,
 		FileSizeBytes: minTexFileSize, WriteBudgetBytes: DefaultTexWriteBudget}
 	if !engines.TrampolineSupported() {
-		wantLimits.AddressSpaceBytes, wantLimits.FileSizeBytes = 0, 0
+		wantLimits.FileSizeBytes = 0
+	}
+	if !engines.MemoryLimitSupported() {
+		wantLimits.AddressSpaceBytes = 0
 	}
 	if res.Limits != wantLimits {
 		t.Fatalf("reported limits %+v, want %+v", res.Limits, wantLimits)
@@ -673,26 +676,50 @@ func TestResolveTexLimits_FileCapScalesWithAssets(t *testing.T) {
 	}
 }
 
+// withMemoryLimit makes RunTex believe that the platform applies the memory limit, or not.
+func withMemoryLimit(t *testing.T, supported bool) {
+	t.Helper()
+	old := memoryLimitSupported
+	memoryLimitSupported = func() bool { return supported }
+	t.Cleanup(func() { memoryLimitSupported = old })
+}
+
 func TestRunTex_OutOfMemory(t *testing.T) {
-	for name, pass := range map[string]func(context.Context, int, string) error{
-		"lua log": func(_ context.Context, _ int, dir string) error {
-			if err := os.WriteFile(filepath.Join(dir, "main.log"), []byte("! error: (lua): not enough memory\n"), 0o644); err != nil {
-				return err
-			}
-			return errors.New("exit status 1")
-		},
-		"crash": func(context.Context, int, string) error {
-			return fmt.Errorf("%w (aborted): signal: aborted", engines.ErrCrashed)
-		},
+	luaLog := func(_ context.Context, _ int, dir string) error {
+		if err := os.WriteFile(filepath.Join(dir, "main.log"), []byte("! error: (lua): not enough memory\n"), 0o644); err != nil {
+			return err
+		}
+		return errors.New("exit status 1")
+	}
+	crash := func(context.Context, int, string) error {
+		return fmt.Errorf("%w (aborted): signal: aborted", engines.ErrCrashed)
+	}
+	for _, tc := range []struct {
+		name    string
+		limited bool
+		pass    func(context.Context, int, string) error
+		oom     bool
+		diag    string
+	}{
+		{"lua log", true, luaLog, true, "ran out of its memory limit (4294967296 bytes)"},
+		{"crash", true, crash, true, "ran out of its memory limit (4294967296 bytes)"},
+		// macOS (LW-290) and Windows: no limit to name, and a crash is just a crash.
+		{"lua log, no limit", false, luaLog, true, "the engine ran out of memory"},
+		{"crash, no limit", false, crash, false, "the engine crashed"},
 	} {
-		t.Run(name, func(t *testing.T) {
-			if name == "crash" && !engines.TrampolineSupported() {
-				t.Skip("no memory limit on this platform")
-			}
+		t.Run(tc.name, func(t *testing.T) {
+			withMemoryLimit(t, tc.limited)
 			ws := texWS(t)
-			_, err := RunTex(context.Background(), &fakeTexRunner{pass: pass}, fakeBinary, ws, "main.tex", TexRunOptions{})
-			if !errors.Is(err, ErrTexOutOfMemory) || !strings.Contains(err.Error(), "memory limit") {
-				t.Fatalf("err = %v, want ErrTexOutOfMemory", err)
+			res, err := RunTex(context.Background(), &fakeTexRunner{pass: tc.pass}, fakeBinary, ws, "main.tex", TexRunOptions{})
+			if !errors.Is(err, ErrTexFailed) || errors.Is(err, ErrTexOutOfMemory) != tc.oom || !strings.Contains(err.Error(), tc.diag) {
+				t.Fatalf("err = %v, want ErrTexOutOfMemory %v and %q", err, tc.oom, tc.diag)
+			}
+			want := uint64(0)
+			if tc.limited {
+				want = DefaultTexAddressSpace
+			}
+			if res.Limits.AddressSpaceBytes != want {
+				t.Fatalf("reported memory limit %d, want %d", res.Limits.AddressSpaceBytes, want)
 			}
 		})
 	}

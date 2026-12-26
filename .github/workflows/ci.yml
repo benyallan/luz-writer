@@ -97,8 +97,7 @@ jobs:
         include:
           - os: windows-latest # LW-291
             known: internal/(bridge|compiler/engines|exporter|platform/fsutil|preflight|workspace)$
-          - os: macos-latest # LW-290
-            known: internal/(compiler/engines|exporter)$
+          - os: macos-latest
     runs-on: ${{ matrix.os }}
     timeout-minutes: 40
     defaults:
