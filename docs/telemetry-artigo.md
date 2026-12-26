@@ -34,7 +34,7 @@ with SCAD. Newest batch first. Update it at the end of every batch, in a few lin
 - **Decisions:** TeX runs without a memory limit on macOS, which refuses it (user; ADR-0002 §5, D-36)
 - **Challenges and reviews:** 1 of 1 approved first time, and escalated because it changes an ADR and the CI.
   - Before the change all three TeX engines failed on macOS; after it the whole export makes its PDFs there.
-  - The proof needed rented Macs: a throwaway branch installed a real TeX on one with an Apple and one with an Intel processor.
+  - The proof ran on two Macs of GitHub, Apple and Intel, where a throwaway branch installed a real TeX.
   - The review found a wrong claim of the author: a macOS job reported as passed had been cancelled without running.
     The full CI was then run on the branch before the merge.
   - The trial showed a new problem: on macOS 15 the font cache is never stored, so exports are slower (LW-292).
