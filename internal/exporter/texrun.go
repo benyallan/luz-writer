@@ -80,7 +80,7 @@ var (
 	// ErrTexFileTooLarge: the engine or its driver hit the per-file cap (SIGXFSZ, or a file
 	// truncated at the cap).
 	ErrTexFileTooLarge = errors.New("exporter: tex output exceeded the per-file limit")
-	// ErrTexOutOfMemory: the engine ran out of its memory limit.
+	// ErrTexOutOfMemory: the engine ran out of memory, or of its memory limit where it has one.
 	ErrTexOutOfMemory = errors.New("exporter: tex engine ran out of memory")
 	// ErrTexWriteBudget: the watchdog killed the run because it wrote more than the budget.
 	ErrTexWriteBudget = errors.New("exporter: tex run exceeded the write budget")

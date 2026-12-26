@@ -814,7 +814,8 @@ to them.
   - xdvipdfmx calling Ghostscript (`rungs`, `-dSAFER`) for EPS;
   - macOS and Windows behaviour.
 - **Memory on macOS:** no limit (§5). A defective or hostile document can use the memory of
-  the machine until the pass time ends (120 s by default).
+  the machine until the pass time ends (120 s by default), in each of up to 3 passes, and a
+  batch export runs several at once.
 
 ## Alternatives considered
 
