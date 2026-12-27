@@ -28,6 +28,17 @@ with SCAD. Newest batch first. Update it at the end of every batch, in a few lin
 
 ## Batches
 
+### Batch 28: 2026-12-27 (18:49 to 18:56), the empty-title warning is true in every format
+- **PRs:** #265 (1 code; +5 / -4)
+- **Cards closed:** LW-298
+- **Decisions:** none new
+- **Challenges and reviews:** 1 of 1 approved first time, no findings.
+  - The first new wording still implied an entry in the table of contents, which a PDF does not have for the deeper levels. It was changed
+    before the PR.
+  - The reviewer tried 72 empty headings in PDF and EPUB.
+- **Effort:** about 7 min of wall-clock time; 1 human prompt; 14 API calls; output 7 k / cache write 0.24 M / cache read 3.9 M
+- **Not verified:** the message in the app window
+
 ### Batch 27: 2026-12-27 (17:57 to 18:48), wrong or empty chapter titles are found before the export
 - **PRs:** #262 (1 code; +215 / -43); #261 and #263 (contract)
 - **Cards closed:** LW-146
