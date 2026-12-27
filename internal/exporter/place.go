@@ -13,7 +13,7 @@ import (
 // ErrOutputInUse is wrapped by the error of an export whose finished file could not replace the
 // existing one because, as far as Windows tells, another program has it open. The error text is
 // meant for the user.
-var ErrOutputInUse = errors.New("the file is open in another program or is write-protected; close it there and export again")
+var ErrOutputInUse = errors.New("it is open in another program or write-protected; close it there and export again")
 
 // placeOutput renames the staged file tmp over rel, both relative to the project root, and tries
 // again for a moment while another program holds the file (fsutil.RenameInRoot).

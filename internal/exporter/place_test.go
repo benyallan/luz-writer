@@ -17,7 +17,7 @@ func TestOutputError(t *testing.T) {
 		t.Errorf("no failure: %v", err)
 	}
 	err := outputError(rel, cause, inUse)
-	want := `cannot write "exports/book.pdf": the file is open in another program or is write-protected; close it there and export again`
+	want := `cannot write "exports/book.pdf": it is open in another program or write-protected; close it there and export again`
 	if !errors.Is(err, ErrOutputInUse) || err.Error() != want {
 		t.Errorf("in use: %v, want %s", err, want)
 	}

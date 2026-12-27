@@ -579,7 +579,7 @@ func TestNewExportBridge_RegistersErrorsOnce(t *testing.T) {
 	asBridgeError(t, MapExportError(exporter.ErrUnsupportedImage), ErrValidationFailed)
 	asBridgeError(t, MapExportError(exporter.ErrNothingToExport), ErrValidationFailed)
 	inUse := asBridgeError(t, MapExportError(fmt.Errorf("cannot write %q: %w", "exports/book.pdf", exporter.ErrOutputInUse)), ErrPermissionDenied)
-	if want := `cannot write "exports/book.pdf": the file is open in another program or is write-protected; close it there and export again`; inUse.Message != want {
+	if want := `cannot write "exports/book.pdf": it is open in another program or write-protected; close it there and export again`; inUse.Message != want {
 		t.Errorf("message = %q, want %q", inUse.Message, want)
 	}
 }

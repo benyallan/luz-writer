@@ -596,8 +596,12 @@ func publishLuaEntry(src, entry string) (err error) {
 	}
 	// Same parent: renaming the read-only directory needs write access to the root only.
 	// Only a missing entry is worth a retry: Windows refuses to rename over a directory.
-	if err := os.Rename(stage, entry); err == nil || luaEntryReady(entry) {
+	err = os.Rename(stage, entry)
+	if err == nil || luaEntryReady(entry) {
 		return nil
+	}
+	if _, lerr := os.Lstat(entry); !errors.Is(lerr, fs.ErrNotExist) {
+		return err
 	}
 	if err := fsutil.Rename(stage, entry); err != nil && !luaEntryReady(entry) {
 		return err
