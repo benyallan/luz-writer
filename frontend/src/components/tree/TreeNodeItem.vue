@@ -28,8 +28,13 @@ const dropInside = ref(false)
 let dragDepth = 0
 
 function onRowDragEnter(): void {
+  if (ctx.dragId.value === null) return // a tab or a file: dropping it here does nothing (LW-301)
   dragDepth += 1
   dropInside.value = true
+}
+
+function onRowDragOver(): void {
+  if (ctx.dragId.value !== null) dropInside.value = true
 }
 
 function onRowDragLeave(): void {
@@ -152,7 +157,7 @@ function dropAsChild(): void {
       @dragstart="onDragStart"
       @dragend="clearDropHighlight(); ctx.dragEnd()"
       @dragenter.prevent="onRowDragEnter"
-      @dragover.prevent="dropInside = true"
+      @dragover.prevent="onRowDragOver"
       @dragleave="onRowDragLeave"
       @drop.prevent="dropAsChild"
     >
