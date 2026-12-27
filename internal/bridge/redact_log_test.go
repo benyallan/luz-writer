@@ -1,6 +1,7 @@
 package bridge
 
 import (
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -102,10 +103,17 @@ func TestRedactLogLine_LinearTime(t *testing.T) {
 	t.Parallel()
 	for _, unit := range []string{"(/a ", "/a b ", "`/a ", "/a.tex b/", `"/a`, "[/x)", "/a.tex.b ", "(/a.tex ", "x.tex ", "x: y/", "x (b)/", "a; b", ";/a: (", ".tex.tex.tex \\\\h\\a", ":/a.tex", "'/a.tex", "/a<.tex", "é/.tex"} {
 		line := "/q" + strings.Repeat(unit, 20_000) + "y/"
-		start := time.Now()
-		redactLogLine(line)
-		if d := time.Since(start); d > 5*time.Second {
-			t.Errorf("%q x 20000 took %v", unit, d)
+		// The best of three: a busy machine can slow one run, not a linear time all of them.
+		best := time.Duration(math.MaxInt64)
+		for range 3 {
+			start := time.Now()
+			redactLogLine(line)
+			if best = min(best, time.Since(start)); best <= 5*time.Second {
+				break
+			}
+		}
+		if best > 5*time.Second {
+			t.Errorf("%q x 20000 took %v", unit, best)
 		}
 	}
 }

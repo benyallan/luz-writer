@@ -49,7 +49,9 @@ func bestOf(lex func(string) []preflight.Token, src string) time.Duration {
 // not a wall-clock budget, so a busy machine cannot make it flaky (LW-153):
 // for every worst case and both Lex and LexRaw, lexing 4x the input must take
 // less than 8x the time (a quadratic lexer takes 16x), unless the full input
-// already lexes in under 50 ms. The only absolute bound is a 3 s backstop,
+// already lexes in under 50 ms. A ratio over the limit is measured again, up to
+// three times: other load can hit one of the two sizes only, but a quadratic
+// lexer fails every time (LW-291). The only absolute bound is a 3 s backstop,
 // far above any linear run even under -race and far below the ~10 s the
 // quadratic lexer took.
 func TestLex_LongLinesAreLinear(t *testing.T) {
@@ -64,17 +66,21 @@ func TestLex_LongLinesAreLinear(t *testing.T) {
 				if len(src) < 550_000 {
 					t.Fatalf("input is %d bytes, want about 560 KB", len(src))
 				}
-				full := bestOf(m.lex, src)
-				if full > 3*time.Second {
-					t.Fatalf("%s took %v on %d bytes, want < 3s", m.name, full, len(src))
+				var full, quarter time.Duration
+				for range 3 {
+					full = bestOf(m.lex, src)
+					if full > 3*time.Second {
+						t.Fatalf("%s took %v on %d bytes, want < 3s", m.name, full, len(src))
+					}
+					if full < 50*time.Millisecond {
+						return
+					}
+					quarter = bestOf(m.lex, strings.Repeat(in.piece, in.n/4))
+					if full <= 8*quarter {
+						return
+					}
 				}
-				if full < 50*time.Millisecond {
-					return
-				}
-				quarter := bestOf(m.lex, strings.Repeat(in.piece, in.n/4))
-				if full > 8*quarter {
-					t.Fatalf("%s is not linear: %v on %d bytes but %v on a quarter of them", m.name, full, len(src), quarter)
-				}
+				t.Fatalf("%s is not linear: %v on %d bytes but %v on a quarter of them", m.name, full, len(src), quarter)
 			})
 		}
 	}

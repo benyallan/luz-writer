@@ -258,6 +258,11 @@ func TestAtomicWriteFile_ConcurrentWritersSamePath(t *testing.T) {
 					return
 				default:
 				}
+				if runtime.GOOS == "windows" {
+					// An open reader blocks the rename there; readers that never pause
+					// would starve the writers.
+					time.Sleep(time.Millisecond)
+				}
 				b, err := os.ReadFile(path)
 				if err != nil {
 					continue // not created yet

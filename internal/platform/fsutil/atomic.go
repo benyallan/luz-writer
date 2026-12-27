@@ -99,7 +99,7 @@ func retryRename(rename func(oldpath, newpath string) error, transient func(erro
 				return err
 			}
 			time.Sleep(pause)
-			pause = min(2*pause, 50*time.Millisecond)
+			pause = min(2*pause, 10*time.Millisecond)
 		}
 	}
 }
