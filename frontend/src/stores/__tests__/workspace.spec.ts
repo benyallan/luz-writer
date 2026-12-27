@@ -287,6 +287,75 @@ describe('useWorkspaceStore: project lifecycle', () => {
   })
 })
 
+describe('useWorkspaceStore: events of a project left before (LW-286)', () => {
+  const EVENT = 'project:manifest-updated'
+  const ACTIVE = 'ProjectBridge.GetActiveProject'
+
+  async function closed(): Promise<ReturnType<typeof useWorkspaceStore>> {
+    t.handlers['ProjectBridge.OpenProjectInteractive'] = () => manifest('p1')
+    t.handlers['ProjectBridge.CloseProject'] = () => undefined
+    t.handlers[ACTIVE] = reject(notOpen)
+    const s = useWorkspaceStore()
+    await s.openProject()
+    t.emit(EVENT, manifest('p1', 'Renamed'))
+    expect(s.manifest?.title).toBe('Renamed')
+    await s.closeProject()
+    return s
+  }
+
+  it('a late event does not bring a closed project back', async () => {
+    const s = await closed()
+    t.emit(EVENT, manifest('p1', 'Late'))
+    expect(s.manifest).toBeNull()
+    await flushPromises()
+    expect(s.manifest).toBeNull()
+    expect(s.lastError).toBeNull()
+  })
+
+  it('a late event does not replace the project opened since', async () => {
+    const s = await closed()
+    t.handlers['ProjectBridge.OpenProjectInteractive'] = () => manifest('p2')
+    t.handlers[ACTIVE] = () => manifest('p2')
+    await s.openProject()
+    t.emit(EVENT, manifest('p1', 'Late'))
+    await flushPromises()
+    expect(s.manifest?.projectId).toBe('p2')
+    t.emit(EVENT, manifest('p2', 'Renamed too'))
+    expect(s.manifest?.title).toBe('Renamed too')
+  })
+
+  it('a project left and opened again follows its events as before', async () => {
+    const s = await closed()
+    await s.openProject()
+    t.emit(EVENT, manifest('p1', 'Again'))
+    expect(s.manifest?.title).toBe('Again')
+  })
+
+  it('shows a closed project that Go has open again, as Go has it now', async () => {
+    const s = await closed()
+    t.handlers[ACTIVE] = () => manifest('p1', 'Newest')
+    t.emit(EVENT, manifest('p1', 'Late'))
+    await flushPromises()
+    expect(s.manifest?.title).toBe('Newest')
+  })
+
+  it('asks again when a manifest was set while Go was answering', async () => {
+    const s = await closed()
+    const answers: ((m: ProjectManifest) => void)[] = []
+    t.handlers[ACTIVE] = () => new Promise<ProjectManifest>((r) => answers.push(r))
+    t.emit(EVENT, manifest('p1', 'Late'))
+    await s.openProject()
+    t.emit(EVENT, manifest('p1', 'Newest'))
+    answers[0]!(manifest('p1', 'Old answer'))
+    await flushPromises()
+    expect(s.manifest?.title).toBe('Newest')
+    expect(answers).toHaveLength(2)
+    answers[1]!(manifest('p1', 'Newest'))
+    await flushPromises()
+    expect(s.manifest?.title).toBe('Newest')
+  })
+})
+
 describe('useWorkspaceStore: removed nodes (LW-188)', () => {
   function withTree(tree: ProjectManifest['tree']): ProjectManifest {
     return { ...manifest('p1'), tree }
@@ -454,6 +523,21 @@ describe('App', () => {
     expect(toast.text()).toContain('ERR_INTERNAL')
     await w.get('[data-testid="luz-toast-dismiss"]').trigger('click')
     expect(w.find('[data-testid="luz-toast"]').exists()).toBe(false)
+    w.unmount()
+  })
+
+  it('Close project puts the focus on the name field of the welcome screen (LW-286)', async () => {
+    t.handlers['ProjectBridge.GetActiveProject'] = () => manifest('p1')
+    t.handlers['ProjectBridge.CloseProject'] = () => undefined
+    const pinia = createPinia()
+    setActivePinia(pinia)
+    const w = mount(App, { global: { plugins: [pinia] }, attachTo: document.body })
+    await flushPromises()
+    const button = w.get<HTMLButtonElement>('[data-testid="luz-close-project"]')
+    button.element.focus()
+    await button.trigger('click')
+    await flushPromises()
+    expect(document.activeElement).toBe(w.get('[data-testid="luz-welcome-name"]').element)
     w.unmount()
   })
 })

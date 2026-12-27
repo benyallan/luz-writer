@@ -10,6 +10,8 @@
 //   create/open/close, `onBeforeProjectSwitch` hooks run while the old project is still open in
 //   Go (they save pending edits, or veto the switch by returning a reason). After the active
 //   project changes by any path (actions or events), `onProjectChange` hooks drop that state.
+// - Late events (LW-286): the event of a tree change can arrive after this window left that project.
+//   Go is therefore asked what is open now, instead of applying the manifest of that event.
 // - Same project opened again (LW-282): nothing is dropped, but Go read the files again and counts
 //   revisions anew, so `onProjectReopened` hooks load their state again, while `busy`
 //   still holds the editors.
@@ -100,9 +102,32 @@ export const useWorkspaceStore = defineStore('workspace', () => {
   /** Bumped by every setManifest, so init() can tell that a newer manifest arrived (LW-201). */
   let manifestVersion = 0
 
+  /** The projects this window showed before the one it shows now (LW-286). */
+  const leftProjects = new Set<string>()
+
   useLuzEvent<unknown>('project:manifest-updated', (payload) => {
-    if (isProjectManifest(payload)) setManifest(payload)
+    if (!isProjectManifest(payload)) return
+    if (leftProjects.has(payload.projectId)) void applyActive()
+    else setManifest(payload)
   })
+
+  /**
+   * An event of a project this window left: a change made before that, or the project was opened
+   * again elsewhere. Only Go knows, so apply the manifest it has open, not the event's (LW-286).
+   */
+  async function applyActive(): Promise<void> {
+    for (;;) {
+      const version = manifestVersion
+      let active: ProjectManifest
+      try {
+        active = await ProjectBridge.GetActiveProject()
+      } catch {
+        return // none is open
+      }
+      if (manifestVersion === version) return setManifest(active)
+      // A manifest was set meanwhile, and the answer may be older: ask again.
+    }
+  }
 
   /** Applies a manifest; a different project starts with an empty layout. */
   function setManifest(next: ProjectManifest | null): void {
@@ -110,7 +135,9 @@ export const useWorkspaceStore = defineStore('workspace', () => {
     const previousId = previous?.projectId ?? null
     manifestVersion += 1
     manifest.value = next
+    if (next) leftProjects.delete(next.projectId)
     if ((next?.projectId ?? null) !== previousId) {
+      if (previousId !== null) leftProjects.add(previousId)
       // A failing hook must not stop the others, nor the layout reset (LW-217).
       for (const hook of [...changeHooks.values()]) {
         try {

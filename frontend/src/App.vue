@@ -2,7 +2,7 @@
 // App root: theme tokens + shell. With no project open the workspace shows the welcome screen;
 // with one open it shows the tab layout. Bridge errors surface as a dismissible toast.
 import './styles/theme.css'
-import { computed, nextTick, onMounted, onUnmounted, shallowRef, watch } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, shallowRef, useTemplateRef, watch } from 'vue'
 import { wailsAppLifecycle } from './bridge'
 import AppShell from './components/shell/AppShell.vue'
 import StatusBar from './components/shell/StatusBar.vue'
@@ -30,6 +30,15 @@ const layout = useLayoutStore()
 /** Opens (or focuses) the project's export profiles tab. */
 function openExportProfiles(): void {
   layout.open({ id: `export-profiles-${Date.now().toString(36)}`, kind: 'export-profiles', targetId: 'project', title: 'Export profiles', pinned: false })
+}
+
+const welcome = useTemplateRef<InstanceType<typeof WelcomeScreen>>('welcome')
+
+/** Closes the project; its button is gone then, so the welcome screen takes the focus (LW-286). */
+async function closeProject(): Promise<void> {
+  await workspace.closeProject()
+  await nextTick()
+  if (document.activeElement === null || document.activeElement === document.body) welcome.value?.focus()
 }
 
 // LW-204, LW-278: save pending edits before the app closes, and ask when some could not be, or
@@ -66,7 +75,10 @@ onUnmounted(() => closeGuard.value?.uninstall())
       </template>
       <template #workspace>
         <LayoutRenderer v-if="workspace.isOpen" />
-        <WelcomeScreen v-else />
+        <WelcomeScreen
+          v-else
+          ref="welcome"
+        />
       </template>
       <template #status>
         <StatusBar>
@@ -101,7 +113,7 @@ onUnmounted(() => closeGuard.value?.uninstall())
                 class="luz-status-button"
                 data-testid="luz-close-project"
                 :disabled="workspace.busy"
-                @click="workspace.closeProject()"
+                @click="closeProject"
               >
                 Close project
               </button>
