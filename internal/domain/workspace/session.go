@@ -37,6 +37,12 @@ const (
 	TabKindPluginPanel    = "plugin-panel"
 )
 
+// Theme choices of a session. An absent theme follows the system (LW-186).
+const (
+	ThemeLight = "light"
+	ThemeDark  = "dark"
+)
+
 // splitSizesTotal is the sum the two sizes of a split must reach, within
 // splitSizesTolerance.
 const (
@@ -76,6 +82,7 @@ type WorkspaceSessionState struct {
 	Layout           LayoutNode             `json:"layout"`
 	CompanionWindows []CompanionWindowState `json:"companionWindows"`
 	ActiveNodeID     string                 `json:"activeNodeId,omitempty"`
+	Theme            string                 `json:"theme,omitempty"` // ThemeLight, ThemeDark or "" (follow the system)
 }
 
 // MarshalJSON serialises the state, writing a nil CompanionWindows slice as [].
@@ -88,8 +95,8 @@ func (s WorkspaceSessionState) MarshalJSON() ([]byte, error) {
 
 // Validate checks the whole session (LW-192): schemaVersion is SessionSchemaVersion; the main
 // layout and every companion window layout pass LayoutNode's rules; every companion window has
-// a non-empty windowId and a positive width and height; and every window, layout node and tab id
-// is unique across the session (one namespace, as the frontend mints them).
+// a non-empty windowId and a positive width and height; theme is a known choice; and every window,
+// layout node and tab id is unique across the session (one namespace, as the frontend mints them).
 //
 // It returns nil or a non-empty ValidationErrors with paths from the session root (for example
 // "layout.first.sizes" or "companionWindows[0].geometry.width"). Layout problems wrap
@@ -99,6 +106,12 @@ func (s WorkspaceSessionState) Validate() error {
 	if s.SchemaVersion != SessionSchemaVersion {
 		errs = append(errs, ValidationError{Path: "schemaVersion",
 			Message: fmt.Sprintf("must be %q, got %q", SessionSchemaVersion, s.SchemaVersion), cause: ErrInvalidSession})
+	}
+	switch s.Theme {
+	case "", ThemeLight, ThemeDark:
+	default:
+		errs = append(errs, ValidationError{Path: "theme",
+			Message: fmt.Sprintf("must be %q, %q or absent, got %q", ThemeLight, ThemeDark, s.Theme), cause: ErrInvalidSession})
 	}
 	seen := map[string]string{}
 	claim := func(id, path string) {

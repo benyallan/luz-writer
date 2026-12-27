@@ -281,6 +281,7 @@ func TestWorkspaceSessionState_ValidateRejectsEachInvariant(t *testing.T) {
 	}{
 		{"empty schemaVersion", func(s *WorkspaceSessionState) { s.SchemaVersion = "" }, "schemaVersion", ErrInvalidSession},
 		{"future schemaVersion", func(s *WorkspaceSessionState) { s.SchemaVersion = "2.0.0" }, "schemaVersion", ErrInvalidSession},
+		{"unknown theme", func(s *WorkspaceSessionState) { s.Theme = "blue" }, "theme", ErrInvalidSession},
 		{"negative size", func(s *WorkspaceSessionState) { s.Layout.Sizes = sizes(150, -50) }, "layout.sizes", ErrInvalidLayout},
 		{"infinite size", func(s *WorkspaceSessionState) { s.Layout.Sizes = sizes(math.Inf(1), 50) }, "layout.sizes", ErrInvalidLayout},
 		{"NaN size", func(s *WorkspaceSessionState) { s.Layout.Sizes = sizes(math.NaN(), 50) }, "layout.sizes", ErrInvalidLayout},

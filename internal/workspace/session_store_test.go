@@ -585,3 +585,27 @@ func TestLoadSession_PermissionDeniedResets(t *testing.T) {
 	}
 	assertDefault(t, st)
 }
+
+// LW-186: the theme is kept across a restart, and "follow the system" writes no field.
+func TestSession_KeepsTheTheme(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	for _, theme := range []string{workspace.ThemeDark, workspace.ThemeLight, ""} {
+		st := nestedSession()
+		st.Theme = theme
+		if err := SaveSession(dir, st); err != nil {
+			t.Fatalf("SaveSession(%q): %v", theme, err)
+		}
+		got, err := LoadSession(dir)
+		if err != nil || got.Theme != theme {
+			t.Fatalf("LoadSession after %q = %+v, %v", theme, got, err)
+		}
+		data, err := os.ReadFile(filepath.Join(dir, sessionFile))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if has := bytes.Contains(data, []byte(`"theme"`)); has != (theme != "") {
+			t.Fatalf("theme %q: field written = %v", theme, has)
+		}
+	}
+}
