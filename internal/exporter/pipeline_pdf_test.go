@@ -450,6 +450,14 @@ func TestBlankUnit(t *testing.T) {
 		return ast.Node{Type: typ, Attrs: map[string]any{ast.AttrIncludeInToc: true, ast.AttrTocTitle: title}}
 	}
 	br := ast.Node{Type: ast.NodeHardBreak}
+	marked := func(text string, marks ...ast.Mark) ast.Node {
+		n := txtN(text)
+		n.Marks = marks
+		return n
+	}
+	ref := func(mode string) ast.Mark {
+		return ast.Mark{Type: ast.MarkCrossRef, Attrs: map[string]any{"displayMode": mode}}
+	}
 	for _, c := range []struct {
 		name string
 		docs [][]ast.Node
@@ -464,6 +472,13 @@ func TestBlankUnit(t *testing.T) {
 		{"scene break", [][]ast.Node{{{Type: ast.NodeSceneBreak}}}, false},
 		// LW-263
 		{"spaces and line breaks", [][]ast.Node{{para("", txtN(" \t"), br, txtN("\u00a0"))}}, true},
+		// LW-269: a line or a generated reference prints over spaces too.
+		{"underlined spaces", [][]ast.Node{{para("", marked("  ", ast.Mark{Type: ast.MarkUnderline}))}}, false},
+		{"struck spaces", [][]ast.Node{{para("", marked("  ", ast.Mark{Type: ast.MarkBold}, ast.Mark{Type: ast.MarkStrike}))}}, false},
+		{"bold spaces", [][]ast.Node{{para("", marked("  ", ast.Mark{Type: ast.MarkBold}))}}, true},
+		{"page number over a space", [][]ast.Node{{para("", marked(" ", ref("page-number")))}}, false},
+		{"reference that shows its own spaces", [][]ast.Node{{para("", marked(" ", ref("selection")))}}, true},
+		{"empty block with a plugin role", [][]ast.Node{{para("org.example.box")}}, false},
 		{"empty epigraph", [][]ast.Node{{para(ast.RoleEpigraph)}}, true},
 		{"empty list", [][]ast.Node{{in(ast.NodeBulletList, in(ast.NodeListItem, para("")))}}, true},
 		{"empty nested list", [][]ast.Node{{in(ast.NodeOrderedList, in(ast.NodeListItem, para(""), in(ast.NodeBulletList, in(ast.NodeListItem, para("", txtN(" "))))))}}, true},
