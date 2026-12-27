@@ -7,12 +7,15 @@ import (
 	"log/slog"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"sync"
+	"time"
 
 	"github.com/benyallan/luz-writer/internal/domain/workspace"
 	"github.com/benyallan/luz-writer/internal/events"
 	"github.com/benyallan/luz-writer/internal/platform/ids"
 	"github.com/benyallan/luz-writer/internal/preflight"
+	wsvc "github.com/benyallan/luz-writer/internal/workspace"
 )
 
 // Batch errors. Each one concerns a single profile and is reported in its ProfileResult.Err.
@@ -29,6 +32,10 @@ var (
 	// started profile ends with exactly one terminal event (export:completed or export:failed).
 	ErrNothingToExport = errors.New("exporter: nothing to export: the composition has no content")
 )
+
+// ErrOutputConflict: another profile of the batch writes to the same output, so one export would
+// overwrite the other. None of the profiles in conflict runs. The error text is meant for the user.
+var ErrOutputConflict = errors.New("two profiles cannot share an output; change the output pattern of one of them")
 
 // PipelineRegistry holds one Pipeline per targetFormat. It is safe for concurrent use.
 type PipelineRegistry struct {
@@ -137,13 +144,15 @@ func (b *BatchExporter) OnBuildCompleted(fn func(BuildCompletedEvent)) {
 // It returns the batch id (the buildId of every event of this batch) and one ProfileResult
 // per profile, in input order whatever the completion order. A profile id given more than
 // once runs once, at its first position (LW-187): two runs of one profile would race on the
-// same output files. Profiles are independent: one
-// failure never stops the others. When ctx is cancelled, profiles not yet started are not
+// same output files. For the same reason, profiles that write to the same output are refused with
+// ErrOutputConflict (LW-303). Profiles are independent otherwise: one failure never stops the
+// others. When ctx is cancelled, profiles not yet started are not
 // run: their Err wraps ctx.Err(). Every failure is also published on export:failed.
 func (b *BatchExporter) RunBatch(ctx context.Context, profileIDs []string) (batchID string, results []ProfileResult) {
 	batchID = b.newID()
 	profiles, errs, projectID := b.selectProfiles(profileIDs)
 	root := b.root()
+	b.refuseSharedOutputs(root, profiles, errs)
 	results = make([]ProfileResult, len(profiles))
 	if len(profiles) == 0 {
 		return batchID, results
@@ -274,6 +283,77 @@ func (b *BatchExporter) selectProfiles(profileIDs []string) (profiles []workspac
 	return profiles, errs, m.ProjectID
 }
 
+// refuseSharedOutputs sets errs[i] for every profile that would write to the same output as
+// another one of the batch, or inside it. A profile whose outputs cannot be told is left to its
+// pipeline, which reports why.
+func (b *BatchExporter) refuseSharedOutputs(root string, profiles []workspace.ExportProfile, errs []error) {
+	if root == "" || len(profiles) < 2 || b.deps.Manifest == nil {
+		return
+	}
+	m, err := b.deps.Manifest.Active()
+	if err != nil || m == nil {
+		return
+	}
+	now := time.Now()
+	outs := make([][]string, len(profiles))
+	for i, p := range profiles {
+		if errs[i] == nil {
+			outs[i] = profileOutputs(*m, root, p, now)
+		}
+	}
+	conflicts := make([]error, len(profiles))
+	for i := range profiles {
+		for j := range profiles {
+			if i == j || conflicts[i] != nil {
+				continue
+			}
+			if out := sharedOutput(outs[i], outs[j]); out != "" {
+				conflicts[i] = fmt.Errorf("%q and %q would both write to %q: %w",
+					profiles[i].Name, profiles[j].Name, projectRelative(root, out), ErrOutputConflict)
+			}
+		}
+	}
+	for i, err := range conflicts {
+		if err != nil {
+			errs[i] = err
+		}
+	}
+}
+
+// profileOutputs returns the output paths of p, one per unit of its composition, or nil when they
+// cannot be resolved.
+func profileOutputs(m workspace.ProjectManifest, root string, p workspace.ExportProfile, now time.Time) []string {
+	units, err := wsvc.ResolveComposition(m, p.CompositionID)
+	if err != nil {
+		return nil
+	}
+	var outs []string
+	for _, u := range units {
+		if len(u.Nodes) == 0 {
+			continue // nothing is written for it
+		}
+		out, err := ResolveOutputPath(root, p.OutputPattern, PatternVars{
+			ProjectSlug: ProjectSlug(m.Title), ProfileSlug: p.Slug, NodeSlug: u.RootSlug, Date: now,
+		})
+		if err != nil {
+			return nil
+		}
+		outs = append(outs, out)
+	}
+	return outs
+}
+
+// sharedOutput returns the first path of a that is also in b, or that is inside or around one of
+// b (a tex-bundle can be a directory); "" when there is none.
+func sharedOutput(a, b []string) string {
+	for _, x := range a {
+		if slices.ContainsFunc(b, func(y string) bool { return overlappingOutputs(x, y) }) {
+			return x
+		}
+	}
+	return ""
+}
+
 // runOne runs one profile on the calling worker. It never panics: a panicking pipeline fails
 // this profile only.
 func (b *BatchExporter) runOne(ctx context.Context, batchID, projectID, root string, p workspace.ExportProfile, pre error) (res ProfileResult) {
@@ -377,6 +457,8 @@ func fallbackExportError(err error) *ExportError {
 		return &ExportError{Code: "ERR_VALIDATION_FAILED", Message: "export profile not found"}
 	case errors.Is(err, ErrUnsupportedFormat):
 		return &ExportError{Code: "ERR_VALIDATION_FAILED", Message: "no pipeline for the profile's target format"}
+	case errors.Is(err, ErrOutputConflict):
+		return &ExportError{Code: "ERR_VALIDATION_FAILED", Message: ErrOutputConflict.Error()}
 	case errors.Is(err, ErrNothingToExport):
 		return &ExportError{Code: "ERR_VALIDATION_FAILED", Message: "nothing to export: the composition has no content"}
 	case errors.Is(err, ErrBatchProject):

@@ -582,6 +582,10 @@ func TestNewExportBridge_RegistersErrorsOnce(t *testing.T) {
 	asBridgeError(t, MapExportError(exporter.ErrProfileNotFound), ErrValidationFailed)
 	asBridgeError(t, MapExportError(exporter.ErrUnsupportedImage), ErrValidationFailed)
 	asBridgeError(t, MapExportError(exporter.ErrNothingToExport), ErrValidationFailed)
+	conflict := asBridgeError(t, MapExportError(fmt.Errorf("%q and %q would both write to %q: %w", "Print", "Screen", "exports/book.pdf", exporter.ErrOutputConflict)), ErrValidationFailed)
+	if want := `"Print" and "Screen" would both write to "exports/book.pdf": two profiles cannot share an output; change the output pattern of one of them`; conflict.Message != want {
+		t.Errorf("message = %q, want %q", conflict.Message, want)
+	}
 	inUse := asBridgeError(t, MapExportError(fmt.Errorf("cannot write %q: %w", "exports/book.pdf", exporter.ErrOutputInUse)), ErrPermissionDenied)
 	if want := `cannot write "exports/book.pdf": it is open in another program or write-protected; close it there and export again`; inUse.Message != want {
 		t.Errorf("message = %q, want %q", inUse.Message, want)

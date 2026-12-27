@@ -114,6 +114,7 @@ func registerExportErrors() {
 			{exporter.ErrUnsupportedFormat, ErrValidationFailed},
 			{exporter.ErrUnsupportedImage, ErrValidationFailed},
 			{exporter.ErrNothingToExport, ErrValidationFailed},
+			{exporter.ErrOutputConflict, ErrValidationFailed},
 			{exporter.ErrInvalidProfile, ErrValidationFailed},
 			{exporter.ErrUnknownToken, ErrValidationFailed},
 			{exporter.ErrMissingNodeSlugToken, ErrValidationFailed},
