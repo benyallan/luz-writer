@@ -28,6 +28,19 @@ with SCAD. Newest batch first. Update it at the end of every batch, in a few lin
 
 ## Batches
 
+### Batch 26: 2026-12-27 (17:46 to 17:55), lists too deep for LaTeX are found before the export
+- **PRs:** #259 (1 code; +386 / -5); #258 (contract, D-50)
+- **Cards closed:** LW-151
+- **Decisions:** D-50, by the user: one preflight code, PF-STR-008, for text structures LaTeX refuses; LW-146 will use it too
+- **Challenges and reviews:** 1 of 1 approved first time.
+  - The limits were measured before the proposal (21 cases, 3 classes), so the decision had facts to stand on: verses and quotes count,
+    epigraphs do not, and a table goes on with the count of the list around it.
+  - A smoke test compares the rule with real LaTeX instead of repeating the rule's own numbers.
+  - The reviewer compared the rule with the emitter on 300,000 random documents and found two rare cases with nearly empty verse
+    paragraphs (noted on LW-146).
+- **Effort:** about 9 min of wall-clock time, with the user's decision; 3 human prompts; 32 API calls; output 41 k / cache write 0.21 M / cache read 6.6 M
+- **Not verified:** the finding in the app window
+
 ### Batch 25: 2026-12-27 (17:35 to 17:45), TeX errors with accents are whole
 - **PRs:** #256 (1 code; +50 / -60)
 - **Cards closed:** LW-297
