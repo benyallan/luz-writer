@@ -28,6 +28,17 @@ with SCAD. Newest batch first. Update it at the end of every batch, in a few lin
 
 ## Batches
 
+### Batch 33: 2026-12-27 (20:32 to 20:49), a failed TeX bundle export leaves the folder as it was
+- **PRs:** #276, #277 (2 code; +306 / -10)
+- **Cards closed:** LW-182, LW-301; new: LW-302 (the same for PDF and EPUB, with four findings of this review), LW-303 (two profiles
+  that write to the same output)
+- **Decisions:** of the user, for LW-303: refuse the export and name the profiles in conflict
+- **Challenges and reviews:** 2 of 2 approved first time, with 5 findings, none blocking.
+  - The reviewer ran 1500 random exports, 1057 of them with a failure at a random unit; all ended in the right state.
+  - Its most serious finding came from reading: on a FAT disk the undo could remove the previous zip, as a rename may change the file id.
+- **Effort:** about 17 min of wall-clock time; 3 human prompts; 29 API calls; output 39 k / cache write 0.44 M / cache read 5.1 M
+- **Not verified:** a FAT disk; a real drag in the app window
+
 ### Batch 32: 2026-12-27 (20:21 to 20:32), drag highlights end with the drag and cover the right place
 - **PRs:** #274 (1 code; +128 / -33)
 - **Cards closed:** LW-219, LW-231; new: LW-301 (an older small flaw in the project tree)
