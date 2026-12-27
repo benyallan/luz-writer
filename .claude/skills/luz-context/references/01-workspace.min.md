@@ -44,4 +44,4 @@ Pop-out=>Go starts on-demand HTTP+WS on 127.0.0.1:<dynamic port>;auth header/par
 Companion loads same Vue app ?companion=true&windowId=<id>
 All AST/prop/selection mutations routed via Go central state;propagated WS+Wails events;target<16ms;no disk write conflicts
 Persist open companion windows+tabs+relative geometry in .luz-workspace.json
-WorkspaceSessionState(D-06 derived Go mirror){schemaVersion,layout:LayoutNode(json discriminated by type),companionWindows:[{windowId,layout,geometry{x,y,width,height,monitorHint?}}],activeNodeId?}
+WorkspaceSessionState(D-06 derived Go mirror){schemaVersion,layout:LayoutNode(json discriminated by type),companionWindows:[{windowId,layout,geometry{x,y,width,height,monitorHint?}}],activeNodeId?,theme?:"light"|"dark"(absent=>follow the system)}
