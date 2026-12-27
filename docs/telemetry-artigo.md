@@ -28,6 +28,19 @@ with SCAD. Newest batch first. Update it at the end of every batch, in a few lin
 
 ## Batches
 
+### Batch 22: 2026-12-27 (16:30 to 16:52), files read by a custom preamble reach the export
+- **PRs:** #249 (1 code; +809 / -31)
+- **Cards closed:** LW-158
+- **Decisions:** none new; the change to references/04 goes to the owner in its own PR
+- **Challenges and reviews:** 0 of 1 approved first time.
+  - The card asked only to copy the files. Copying alone would have let unchecked TeX run, as the safety rules read only the preamble itself.
+  - A real run showed that a project file named `luaotfload-main.lua` runs inside LuaLaTeX, so only known file types are copied.
+  - The rejection was for a real hole: a file copied as an image or a bibliography could be read as TeX by `\InputIfFileExists` and others,
+    and its Lua ran. The reviewer proved it with a real TeX run. The fix also closed the same hole that main had through images of the text.
+  - What is left (the `import` package) is card LW-295.
+- **Effort:** about 22 min of wall-clock time; 1 human prompt; 47 API calls; output 74 k / cache write 0.40 M / cache read 9.2 M
+- **Not verified:** the export from the app window; a real project with a preamble split into files
+
 ### Batch 21: 2026-12-27 (13:19 to 13:49), the LuaLaTeX font cache is stored on macOS 15
 - **PRs:** #247 (1 code; +189 / -20)
 - **Cards closed:** LW-292
