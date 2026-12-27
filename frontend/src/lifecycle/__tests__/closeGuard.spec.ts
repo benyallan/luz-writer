@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   BEFORE_CLOSE_EVENT,
+  CLOSE_GUARD_QUERY_EVENT,
   CLOSE_GUARD_READY_EVENT,
   CLOSE_HELD_EVENT,
   CLOSE_READY_EVENT,
@@ -28,7 +29,7 @@ function harness(flush: () => Promise<void>) {
   })
   /** The answers to Go. */
   const answers = () => order.filter((n) => n === CLOSE_READY_EVENT || n === CLOSE_HELD_EVENT)
-  return { fire: () => handlers.get(BEFORE_CLOSE_EVENT)?.(), off, guard, order, answers, state }
+  return { fire: () => handlers.get(BEFORE_CLOSE_EVENT)?.(), query: () => handlers.get(CLOSE_GUARD_QUERY_EVENT)?.(), off, guard, order, answers, state }
 }
 
 const settle = () => vi.advanceTimersByTimeAsync(0)
@@ -120,12 +121,19 @@ describe('installCloseGuard', () => {
 
   it('tells Go it is ready once it listens for the close event (LW-214)', () => {
     const h = harness(() => Promise.resolve())
-    expect(h.order).toEqual([`on:${BEFORE_CLOSE_EVENT}`, CLOSE_GUARD_READY_EVENT])
+    expect(h.order).toEqual([`on:${BEFORE_CLOSE_EVENT}`, `on:${CLOSE_GUARD_QUERY_EVENT}`, CLOSE_GUARD_READY_EVENT])
+  })
+
+  it('tells Go again when it asks, as Go may have started to listen late (LW-225)', () => {
+    const h = harness(() => Promise.resolve())
+    h.query()
+    expect(h.order.filter((n) => n === CLOSE_GUARD_READY_EVENT)).toHaveLength(2)
+    expect(h.guard.closing.value).toBe(false)
   })
 
   it('uninstall unsubscribes', () => {
     const h = harness(() => Promise.resolve())
     h.guard.uninstall()
-    expect(h.off).toHaveBeenCalledTimes(1)
+    expect(h.off).toHaveBeenCalledTimes(2)
   })
 })

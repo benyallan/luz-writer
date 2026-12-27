@@ -6,11 +6,14 @@
 //   A later close request saves and asks again.
 // If this window never answers, Go quits on its own after its grace period (internal/app closeGrace).
 // Once subscribed, the guard emits CLOSE_GUARD_READY_EVENT: until Go has it, no window can
-// answer, so Go lets a close through at once instead of waiting its grace period (LW-214).
+// answer, so Go lets a close through at once instead of waiting its grace period (LW-214). Go may
+// start to listen after that, so it then asks with CLOSE_GUARD_QUERY_EVENT, and the guard emits
+// it again (LW-225).
 import { shallowRef, type ShallowRef } from 'vue'
 
 export const BEFORE_CLOSE_EVENT = 'app:before-close'
 export const CLOSE_GUARD_READY_EVENT = 'app:close-guard-ready'
+export const CLOSE_GUARD_QUERY_EVENT = 'app:close-guard-query'
 export const CLOSE_READY_EVENT = 'app:close-ready'
 export const CLOSE_HELD_EVENT = 'app:close-held'
 export const FLUSH_TIMEOUT_MS = 3000
@@ -71,8 +74,12 @@ export function installCloseGuard(deps: CloseGuardDeps): CloseGuard {
     deps.emit(asking.value.length > 0 ? CLOSE_HELD_EVENT : CLOSE_READY_EVENT)
   }
 
-  const off = deps.on(BEFORE_CLOSE_EVENT, () => void handle())
-  deps.emit(CLOSE_GUARD_READY_EVENT)
+  const ready = () => deps.emit(CLOSE_GUARD_READY_EVENT)
+  const offs = [
+    deps.on(BEFORE_CLOSE_EVENT, () => void handle()),
+    deps.on(CLOSE_GUARD_QUERY_EVENT, ready),
+  ]
+  ready()
   return {
     closing,
     asking,
@@ -87,6 +94,6 @@ export function installCloseGuard(deps: CloseGuardDeps): CloseGuard {
       request = null
       deps.emit(CLOSE_READY_EVENT)
     },
-    uninstall: off,
+    uninstall: () => offs.forEach((off) => off()),
   }
 }
