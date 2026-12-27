@@ -3,6 +3,7 @@ package exporter
 import (
 	"context"
 	"errors"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -425,7 +426,7 @@ Hello \textbf{bold} \textit{italic} \textbf{\textit{both}}.
 \end{document}
 `
 
-// smokeLuaCache returns a LuaCache at the default location, with XDG_CACHE_HOME pointed at a
+// smokeLuaCache returns a LuaCache at the default location of Linux, with XDG_CACHE_HOME pointed at a
 // fresh dir under home, so the root lies under home like in production and the Landlock grant
 // needs the app cache exemption.
 func smokeLuaCache(t *testing.T) *LuaCache {
@@ -447,7 +448,9 @@ func smokeLuaCache(t *testing.T) *LuaCache {
 		_ = os.RemoveAll(xdg)
 	})
 	t.Setenv("XDG_CACHE_HOME", xdg)
-	c, err := DefaultLuaCache()
+	// The default root on Linux. macOS ignores XDG_CACHE_HOME, and the default there is the real
+	// cache of the user, which a test must not touch (LW-292).
+	c, err := NewLuaCache(filepath.Join(xdg, luaCacheAppDir, luaCacheVarDir))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -555,6 +558,12 @@ x
 	t.Logf("sandbox %s; app cache entry under home: %s", res.SandboxLevel, entry)
 }
 
+// flatFontspec joins the lines of the fontspec messages in log: TeX Live 2026 breaks them at other
+// places than older versions.
+func flatFontspec(log string) string {
+	return strings.Join(strings.Fields(strings.ReplaceAll(log, "(fontspec)", "")), " ")
+}
+
 func between(s, a, b string) string {
 	_, rest, ok := strings.Cut(s, a)
 	if !ok {
@@ -572,7 +581,7 @@ func TestLuaCacheSmoke_MissingFontIsCleanFontspecError(t *testing.T) {
 	if !errors.Is(err, ErrTexFailed) {
 		t.Fatalf("err = %v, want a failed run", err)
 	}
-	if want := `Package fontspec Error: The font "ZzLuzNoSuchFont" cannot be found`; !strings.Contains(res.Log, want) {
+	if want := `Package fontspec Error: The font "ZzLuzNoSuchFont" cannot be found`; !strings.Contains(flatFontspec(res.Log), want) {
 		t.Fatalf("log lacks %q:\n%s", want, lastLines(res.Log, 30))
 	}
 	for _, bad := range []string{"Permission denied", "attempt to index a nil value"} {
@@ -756,13 +765,13 @@ func TestLuaCache_SeedRetriesWhileAnEntryIsPutBack(t *testing.T) {
 	entries, _ := luaEntries(cache.Root)
 	entry := entries[0]
 	tomb := filepath.Join(cache.Root, luaTombPrefix+"x")
-	if err := os.Rename(entry, tomb); err != nil {
+	if err := renameLuaEntry(os.Rename, entry, tomb); err != nil {
 		t.Fatal(err)
 	}
 	done := make(chan error, 1)
 	go func() {
 		time.Sleep(luaSeedRetryDelay / 2)
-		done <- os.Rename(tomb, entry)
+		done <- renameLuaEntry(os.Rename, tomb, entry)
 	}()
 	ws := texWS(t)
 	root, err := os.OpenRoot(ws.Dir)
@@ -913,7 +922,7 @@ func TestLuaCacheSmoke_MissingFontThenImportedFontSucceeds(t *testing.T) {
 
 	doc := strings.Replace(luaFontDoc, "TeX Gyre Pagella", missing, 1)
 	_, res, err := smokeRun(t, bin, doc, TexRunOptions{LuaCache: cache, FontSet: LuaFontSet{Names: []string{missing}}})
-	if !errors.Is(err, ErrTexFailed) || !strings.Contains(res.Log, `The font "`+missing+`" cannot be found`) {
+	if !errors.Is(err, ErrTexFailed) || !strings.Contains(flatFontspec(res.Log), `The font "`+missing+`" cannot be found`) {
 		t.Fatalf("missing font: err = %v, want a clean fontspec error:\n%s", err, lastLines(res.Log, 20))
 	}
 	if entries, _ := luaEntries(cache.Root); len(entries) != 0 {
@@ -960,5 +969,128 @@ func TestLuaCacheSmoke_MissingFontThenImportedFontSucceeds(t *testing.T) {
 	}
 	if entries, _ := luaEntries(cache.Root); len(entries) != 1 {
 		t.Errorf("entries %q, want the imported set cached once", entries)
+	}
+}
+
+// refuseSealed is os.Rename on a system that, like macOS 15, does not rename a read-only directory.
+func refuseSealed(from, to string) error {
+	if luaEntrySealed(from) {
+		return &os.LinkError{Op: "rename", Old: from, New: to, Err: fs.ErrPermission}
+	}
+	return os.Rename(from, to)
+}
+
+// sealedTree makes a sealed cache tree at p.
+func sealedTree(t *testing.T, p string) {
+	t.Helper()
+	names := filepath.Join(p, filepath.FromSlash(luaNamesDir))
+	if err := os.MkdirAll(names, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	put(t, names, luaNamesDBFiles[0], "DB")
+	if err := makeTreeReadOnly(p); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// LW-292
+func TestRenameLuaEntry_WhereASealedDirectoryIsNotRenamed(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX modes")
+	}
+	root := t.TempDir()
+	t.Cleanup(func() { _ = chmodTreeWritable(root) })
+	from, to := filepath.Join(root, "from"), filepath.Join(root, "to")
+	sealedTree(t, from)
+
+	busy := errors.New("busy")
+	calls := 0
+	err := renameLuaEntry(func(a, b string) error {
+		if calls++; calls == 1 {
+			return refuseSealed(a, b)
+		}
+		if info, err := os.Lstat(filepath.Join(a, "luatex-cache")); err != nil || info.Mode().Perm() != luaEntryDirPerm {
+			t.Errorf("below the top during the rename: %v, %v, want it sealed", info, err)
+		}
+		return busy
+	}, from, to)
+	if !errors.Is(err, busy) || calls != 2 || !luaEntrySealed(from) {
+		t.Errorf("second rename fails: %v after %d calls, sealed %v; want its error and the entry sealed", err, calls, luaEntrySealed(from))
+	}
+
+	if err := renameLuaEntry(refuseSealed, from, to); err != nil {
+		t.Fatal(err)
+	}
+	if !luaEntryReady(to) || !luaEntrySealed(to) {
+		t.Error("the entry did not arrive whole and sealed")
+	}
+
+	calls = 0
+	if err := renameLuaEntry(func(string, string) error { calls++; return busy }, to, from); !errors.Is(err, busy) || calls != 1 {
+		t.Errorf("another failure: %v after %d calls, want it at once", err, calls)
+	}
+}
+
+// LW-292: a crash after the rename and before the seal leaves an entry that no run uses.
+func TestLuaCache_CrashBeforeTheSealLeavesNoUsableEntry(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX modes")
+	}
+	bin := fakeLuaBinary(t)
+	cache := newTestLuaCache(t)
+	warmups := 0
+	f := &fakeTexRunner{pass: luaPass(t, &warmups)}
+	opts := TexRunOptions{LuaCache: cache, FontSet: LuaFontSet{Names: []string{"X"}}}
+	run := func() {
+		t.Helper()
+		if _, err := RunTex(context.Background(), f, bin, texWS(t), "main.tex", opts); err != nil {
+			t.Fatal(err)
+		}
+	}
+	run()
+	entries, _ := luaEntries(cache.Root)
+	entry, stage := entries[0], filepath.Join(cache.Root, luaStagePrefix+"x")
+	if err := renameLuaEntry(os.Rename, entry, stage); err != nil {
+		t.Fatal(err)
+	}
+	func() {
+		defer func() { _ = recover() }()
+		_ = renameLuaEntry(func(a, b string) error {
+			if err := refuseSealed(a, b); err != nil {
+				return err
+			}
+			panic("crash")
+		}, stage, entry)
+	}()
+	if !luaEntryReady(entry) || luaEntrySealed(entry) {
+		t.Fatal("the crash did not leave a writable entry; the test proves nothing")
+	}
+	put(t, entry, "planted.luc", "x")
+	run()
+	if warmups != 2 {
+		t.Errorf("%d warm-ups, want the writable entry rebuilt", warmups)
+	}
+	if _, err := os.Lstat(filepath.Join(entry, "planted.luc")); !errors.Is(err, fs.ErrNotExist) || !luaEntrySealed(entry) {
+		t.Errorf("planted file: %v, sealed %v; want a new sealed entry", err, luaEntrySealed(entry))
+	}
+}
+
+// LW-292: another process may be between the rename and the seal; its entry is not discarded.
+func TestLuaCache_WaitsForAnEntryBeingSealed(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX modes")
+	}
+	entry := filepath.Join(t.TempDir(), "entry")
+	sealedTree(t, entry)
+	t.Cleanup(func() { _ = chmodTreeWritable(entry) })
+	if err := os.Chmod(entry, luaEntryMovePerm); err != nil {
+		t.Fatal(err)
+	}
+	if waitLuaEntrySealed(entry) {
+		t.Error("an entry that stays writable counts as sealed")
+	}
+	time.AfterFunc(luaSeedRetryDelay/2, func() { _ = os.Chmod(entry, luaEntryDirPerm) })
+	if !waitLuaEntrySealed(entry) {
+		t.Error("an entry sealed a moment later was refused")
 	}
 }
