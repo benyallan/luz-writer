@@ -504,6 +504,8 @@ func TestExportFailedPayload_MarshalsBridgeErrorShape(t *testing.T) {
 		{"untrusted custom tex", []string{tProfA}, &exporter.TexError{Kind: exporter.ErrTexUntrusted, Err: exporter.ErrTexUntrusted}, ErrPermissionDenied, ""},
 		{"tex failure", []string{tProfA}, &exporter.TexError{Pass: 2, Diagnostic: "Undefined control sequence",
 			LogTail: "! Undefined control sequence.\nl.3 \\foo /home/someone/x.tex"}, ErrInternal, "the TeX run failed: Undefined control sequence"},
+		{"tex error with a path", []string{tProfA}, &exporter.TexError{Diagnostic: "LaTeX Error: File `/home/someone/My Secret Book/zz.sty' not found."},
+			ErrInternal, "the TeX run failed: LaTeX Error: File `<path>' not found."},
 		{"font", []string{tProfA}, &exporter.TexError{Kind: exporter.ErrTexFont, Diagnostic: `the main font "Zz" was not found`},
 			ErrInternal, `the TeX run failed: the main font "Zz" was not found`},
 		{"unexpected", []string{tProfA}, errBoom, ErrInternal, internalMessage},

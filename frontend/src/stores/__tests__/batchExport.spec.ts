@@ -392,6 +392,25 @@ describe('BatchExportPanel and DiagnosticsList', () => {
     expect(t.method('RunBatchExport')).toEqual([[[B]]])
   })
 
+  it('shows the end of the TeX log of a failed run in a closed section, only when there is one', async () => {
+    const w = await mountPanel()
+    await w.find('[data-testid="luz-batch-run"]').trigger('click')
+    await flushPromises()
+    const log = '! Undefined control sequence.\nl.4 \\foo'
+    t.emit('export:failed', { buildId: BUILD, profileId: A, error: { code: 'ERR_INTERNAL', message: 'the TeX run failed', details: { pass: 1, logTail: log } } })
+    t.emit('export:failed', { buildId: BUILD, profileId: B, error: { code: 'ERR_INTERNAL', message: 'x', details: { pass: 1 } } })
+    await flushPromises()
+
+    const sections = w.findAll('[data-testid="luz-batch-log"]')
+    expect(sections).toHaveLength(1)
+    const details = sections[0]!
+    expect(details.element.tagName).toBe('DETAILS')
+    expect(details.attributes('open')).toBeUndefined()
+    expect(details.find('summary').text()).toBe('Show log')
+    expect(details.find('pre').element.textContent).toBe(log)
+    expect(details.find('pre').attributes('tabindex')).toBe('0')
+  })
+
   it('shows progress, the output file name only, and a Cancel button while running', async () => {
     const w = await mountPanel()
     await w.find('[data-testid="luz-batch-run"]').trigger('click')

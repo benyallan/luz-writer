@@ -52,6 +52,12 @@ function runLine(r: ProfileRun): string {
   return STATUS_LABELS[r.status] ?? r.status
 }
 
+/** The end of the TeX log of a failed run, without absolute paths (Go redacts them), or ''. */
+function logTail(r: ProfileRun | undefined): string {
+  const details = r?.status === 'failed' ? (r.error?.details as { logTail?: unknown } | null | undefined) : null
+  return typeof details?.logTail === 'string' ? details.logTail : ''
+}
+
 function exportAll(): void {
   if (!props.dirty && !props.compositionsDirty) void store.run()
 }
@@ -214,6 +220,18 @@ onMounted(() => {
         >
           {{ store.runOf(p.id)!.error!.message }}
         </p>
+        <details
+          v-if="logTail(store.runOf(p.id))"
+          data-testid="luz-batch-log"
+        >
+          <summary>Show log</summary>
+          <pre
+            class="luz-batch__log"
+            tabindex="0"
+            role="region"
+            :aria-label="`End of the TeX log of ${p.name}`"
+          >{{ logTail(store.runOf(p.id)) }}</pre>
+        </details>
         <DiagnosticsList
           v-if="store.diagnostics[p.id]"
           :diagnostics="store.diagnostics[p.id] ?? []"
@@ -285,6 +303,18 @@ onMounted(() => {
   margin: 6px 0 0;
   padding: 0;
   list-style: none;
+}
+
+.luz-batch__log {
+  max-height: 240px;
+  margin: 4px 0 0;
+  padding: 8px;
+  overflow: auto;
+  border: 1px solid var(--luz-border);
+  border-radius: 4px;
+  background: var(--luz-bg-subtle);
+  font-size: 12px;
+  white-space: pre;
 }
 
 .luz-batch progress {
