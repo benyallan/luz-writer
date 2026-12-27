@@ -53,6 +53,11 @@ const CloseHeldEvent = "app:close-held"
 // answer, so OnBeforeClose lets the close through at once instead of waiting closeGrace.
 const CloseGuardReadyEvent = "app:close-guard-ready"
 
+// CloseGuardQueryEvent is the Wails runtime event (not an EventHub topic) with which OnStartup,
+// once it listens for CloseGuardReadyEvent, asks the window to send it again (LW-225): Wails runs
+// OnStartup while the window loads, and an event nobody listens for yet is lost.
+const CloseGuardQueryEvent = "app:close-guard-query"
+
 // shutdownWriteWait bounds how long OnShutdown waits for node writes in progress (LW-212).
 const shutdownWriteWait = 2 * time.Second
 
@@ -252,10 +257,21 @@ func (a *App) Hub() *events.Hub { return a.hub }
 // through the Wails context. A second call does nothing. The bridges take no context: long
 // calls use the app context of New, cancelled by OnShutdown.
 func (a *App) OnStartup(ctx context.Context) {
+	if !a.start(ctx) {
+		return
+	}
+	if a.emit != nil && a.onEvent != nil {
+		a.emit(ctx, CloseGuardQueryEvent)
+	}
+}
+
+// start is OnStartup without the question to the close guard, whose answer needs a.mu. It returns
+// false when the app has started already.
+func (a *App) start(ctx context.Context) bool {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if a.started {
-		return
+		return false
 	}
 	a.started = true
 	a.uiCtx = ctx
@@ -289,6 +305,7 @@ func (a *App) OnStartup(ctx context.Context) {
 			}
 		})
 	}
+	return true
 }
 
 // Terminate quits the app because the system asks for it (SIGTERM at logout, Ctrl+C): the window

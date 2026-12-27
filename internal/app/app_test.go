@@ -485,6 +485,40 @@ func TestTerminate_DoesNotWaitForTheAuthor(t *testing.T) {
 	}
 }
 
+// LW-225: Wails drops a ready event that comes before OnStartup listens for it. The window's guard
+// answers the question that OnStartup asks next, so closes are held all the same.
+func TestOnStartup_AsksTheCloseGuardAgain(t *testing.T) {
+	answer := map[string]func(...any){}
+	window := func(name string) { // the window emits an event: lost without a listener
+		if cb := answer[name]; cb != nil {
+			cb()
+		}
+	}
+	queries := 0
+	a := newApp(t, func(_ context.Context, name string, _ ...any) {
+		if name == CloseGuardQueryEvent {
+			queries++
+			window(CloseGuardReadyEvent)
+		}
+	})
+	a.quit = func(context.Context) {}
+	a.afterFunc = func(time.Duration, func()) func() bool { return func() bool { return true } }
+	a.onEvent = func(_ context.Context, name string, cb func(...any)) func() {
+		answer[name] = cb
+		return func() {}
+	}
+	ctx := context.Background()
+	window(CloseGuardReadyEvent)
+	a.OnStartup(ctx)
+	if !a.OnBeforeClose(ctx) {
+		t.Fatal("close not held: the ready event sent before OnStartup was lost")
+	}
+	a.OnStartup(ctx)
+	if queries != 1 {
+		t.Fatalf("asked the close guard %d times, want 1", queries)
+	}
+}
+
 // LW-280: a signal that comes while the window is still opening ends the app once it is ready.
 func TestTerminate_WhileTheWindowOpens(t *testing.T) {
 	a := newApp(t, func(context.Context, string, ...any) {})
