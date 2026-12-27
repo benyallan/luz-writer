@@ -1050,6 +1050,50 @@ describe('useDocumentsStore: Go has no project open any more (LW-279)', () => {
     expect(e.dirty).toBe(false)
   })
 
+  it('warns again about new text of a chapter that was closed and opened since (LW-284)', async () => {
+    const s = await lost()
+    const ws = useWorkspaceStore()
+    await ws.closeProject()
+    // The project is back: the text is saved and the chapter closed. Then it is lost again.
+    const lose = t.handlers[SAVE]!
+    t.handlers[SAVE] = () => 1
+    await s.release('n1')
+    expect(s.get('n1')).toBeUndefined()
+    await ready(s)
+    t.handlers[SAVE] = lose
+    s.update('n1', para('new text'), 'p')
+    await ws.closeProject()
+    expect(closes()).toBe(0)
+  })
+
+  it('the second try leaves no error, and the kept text is saved again by itself (LW-284)', async () => {
+    const s = await lost()
+    const ws = useWorkspaceStore()
+    t.handlers['ProjectBridge.OpenProjectInteractive'] = () => {
+      t.handlers[SAVE] = () => 5
+      return manifest('p1')
+    }
+    await ws.openProject()
+    await ws.openProject()
+    expect(ws.lastError).toBeNull()
+    await vi.waitFor(() => expect(s.get('n1')!.dirty).toBe(false), { timeout: 5000 })
+  })
+
+  it('a conflict in another chapter: warns that the project is gone, not to resolve it (LW-284)', async () => {
+    const s = await lost()
+    const ws = useWorkspaceStore()
+    s.acquire('n2')
+    await settle()
+    s.update('n2', para('other'), 'p')
+    s.get('n2')!.conflict = true
+    await ws.closeProject()
+    expect(closes()).toBe(0)
+    expect(ws.lastError?.message).toContain('closed unexpectedly')
+    expect(ws.lastError?.message).not.toContain('Load theirs')
+    await ws.closeProject()
+    expect(closes()).toBe(1)
+  })
+
   it('a second text that failed for another reason still keeps the project open', async () => {
     const s = await lost()
     const ws = useWorkspaceStore()
