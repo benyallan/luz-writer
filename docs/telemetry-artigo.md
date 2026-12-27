@@ -28,6 +28,16 @@ with SCAD. Newest batch first. Update it at the end of every batch, in a few lin
 
 ## Batches
 
+### Batch 30: 2026-12-27 (19:43 to 20:01), comments and encoded line ends no longer hide code from the safety check
+- **PRs:** #269 (1 code; +42 / -11)
+- **Cards closed:** LW-300, LW-299
+- **Decisions:** `^^M` as a character in a custom preamble is an error, with a rare macro idiom as the accepted cost (D-21)
+- **Challenges and reviews:** 1 of 1 approved first time; its two small findings were fixed in the same PR and reviewed again.
+  - The reviewer ran main and the branch on 13,067 real .tex files. That showed 15 false alarms on `^^A` inside comments, which generated
+    sources had not shown.
+- **Effort:** about 18 min of wall-clock time; 2 human prompts; 32 API calls; output 30 k / cache write 0.40 M / cache read 8.4 M
+- **Not verified:** the check in the app window
+
 ### Batch 29: 2026-12-27 (19:08 to 19:43), two false alarms of the preamble safety check are gone
 - **PRs:** #267 (1 code; +209 / -29)
 - **Cards closed:** LW-129, LW-121; new: LW-299, LW-300 (two older gaps in the same check)
