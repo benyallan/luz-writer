@@ -2,11 +2,12 @@
 // Welcome screen (no project open): create a project (name, then a folder chosen in Go's native
 // dialog) or open an existing one. Buttons are disabled while a call runs, so only one folder
 // dialog is ever open.
-import { computed, ref } from 'vue'
+import { computed, ref, useTemplateRef } from 'vue'
 import { useWorkspaceStore } from '../../stores/workspace'
 
 const store = useWorkspaceStore()
 const name = ref('')
+const nameField = useTemplateRef<HTMLInputElement>('nameField')
 const canCreate = computed<boolean>(() => name.value.trim() !== '' && !store.busy)
 
 function create(): void {
@@ -17,6 +18,8 @@ function create(): void {
 function open(): void {
   void store.openProject()
 }
+
+defineExpose({ focus: () => nameField.value?.focus() })
 </script>
 
 <template>
@@ -43,6 +46,7 @@ function open(): void {
       >New project</label>
       <input
         id="luz-welcome-name"
+        ref="nameField"
         v-model="name"
         class="luz-welcome__input"
         data-testid="luz-welcome-name"
