@@ -24,6 +24,8 @@ func TestFirstLogError(t *testing.T) {
 		{"only the first", "! LaTeX Error: File `zz.sty' not found.\n\nType X\n! Emergency stop.\n", "LaTeX Error: File `zz.sty' not found."},
 		{"package lines", "! Package geometry Error: One\n(geometry)                two\n(geometry)\n(geometry)                three.\n\nSee\n", "Package geometry Error: One two three."},
 		{"broken line", full + "\nbbb.sty' not found.\n\n", strings.TrimPrefix(full, "! ") + "bbb.sty' not found."},
+		{"broken early before an accent", "! Package x Error: " + strings.Repeat("a", 59) + "\nção.\n\n", "Package x Error: " + strings.Repeat("a", 59) + "ção."},
+		{"a short line before an accent", "! Package x Error: " + strings.Repeat("a", 56) + "\nção.\n\n", "Package x Error: " + strings.Repeat("a", 56)},
 		{"windows line ends", "x\r\n! Undefined control sequence.\r\nl.4 \\foo\r\n", `Undefined control sequence: \foo`},
 		{"a frame of marks", "!!!!!!!!!!\n!\n! Real error.\n", "Real error."},
 		{"ends at the error", "! Emergency stop.", "Emergency stop."},
@@ -41,11 +43,16 @@ func TestTexErrorSmoke_NamesTheError(t *testing.T) {
 		t.Skip("set LUZ_TEX_SMOKE=1 to run the real TeX engines")
 	}
 	cache := smokeLuaCache(t)
+	accents := "Título não encontrado na coleção: " + strings.Repeat("ação, coração, emoção, ", 6) + "fim"
 	for _, engine := range []string{engines.EngineLuaLaTeX, engines.EngineXeLaTeX, engines.EnginePDFLaTeX} {
 		for name, c := range map[string]struct{ tex, want string }{
 			"command": {`\zzNoSuchCommand`, `Undefined control sequence: \zzNoSuchCommand`},
 			"error":   {`\newcommand{\LaTeX}{x}`, `LaTeX Error: Command \LaTeX already defined.`},
+			"accents": {`\errmessage{` + accents + `}`, accents + "."},
 		} {
+			if name == "accents" && engine == engines.EnginePDFLaTeX {
+				continue // its log writes accents as ^^c3^^a7
+			}
 			t.Run(engine+"/"+name, func(t *testing.T) {
 				bin, err := exec.LookPath(engine)
 				if err != nil {

@@ -5,15 +5,8 @@ import (
 	"regexp"
 	"strings"
 	"unicode/utf8"
-)
 
-// TeX breaks its log lines at this many characters (max_print_line), also in the middle of a
-// path. LuaTeX writes one more on some lines, and up to three bytes fewer rather than split a
-// character.
-const (
-	texLogWidth    = 79
-	texLogWidthMax = 80
-	texLogWidthMin = texLogWidth - (utf8.UTFMax - 1)
+	"github.com/benyallan/luz-writer/internal/exporter"
 )
 
 var (
@@ -42,36 +35,13 @@ var (
 func redactLog(s string) string {
 	root := currentProjectRoot()
 	home, _ := os.UserHomeDir()
-	lines := joinBrokenLines(strings.Split(strings.ReplaceAll(s, "\r\n", "\n"), "\n"))
+	lines := exporter.JoinLogLines(strings.Split(strings.ReplaceAll(s, "\r\n", "\n"), "\n"))
 	for i, l := range lines {
 		l = redactRoot(l, root, projectPlaceholder)
 		l = redactRoot(l, home, homePlaceholder)
 		lines[i] = redactLogLine(l)
 	}
 	return strings.Join(lines, "\n")
-}
-
-// joinBrokenLines joins every line that is as long as TeX makes them with the next one.
-func joinBrokenLines(lines []string) []string {
-	var out []string
-	var b strings.Builder
-	for i, l := range lines {
-		b.WriteString(l)
-		if n := len(lines); i+1 < n && brokenLine(l, lines[i+1]) {
-			continue
-		}
-		out = append(out, b.String())
-		b.Reset()
-	}
-	return out
-}
-
-// brokenLine reports whether TeX may have broken l before next. pdfTeX and LuaTeX count bytes and
-// XeTeX characters; LuaTeX breaks early before a character that would not fit whole.
-func brokenLine(l, next string) bool {
-	full := func(n int) bool { return n >= texLogWidth && n <= texLogWidthMax }
-	return full(len(l)) || full(utf8.RuneCountInString(l)) ||
-		len(l) >= texLogWidthMin && len(l) < texLogWidth && next != "" && next[0] >= utf8.RuneSelf
 }
 
 // redactLogLine replaces every absolute path in a log line with "<path>". TeX prints file names

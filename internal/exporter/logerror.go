@@ -6,9 +6,16 @@ import (
 	"unicode/utf8"
 )
 
+// TeX breaks its log lines at this many characters (max_print_line), also in the middle of a
+// word or a path. LuaTeX writes one more on some lines, and up to three bytes fewer rather than
+// split a character.
 const (
-	// texLogLine and texLogLineMax are the lengths at which TeX breaks a log line.
-	texLogLine, texLogLineMax = 79, 80
+	texLogLine    = 79
+	texLogLineMax = 80
+	texLogLineMin = texLogLine - (utf8.UTFMax - 1)
+)
+
+const (
 	// maxLogError is the most characters of an engine error that a message shows.
 	maxLogError = 300
 	undefinedCS = "Undefined control sequence."
@@ -24,35 +31,22 @@ var (
 // firstLogError returns the first error of an engine log on one line, without the "!" that starts
 // it, or "" when there is none. The engine stops at the first error, so it is the cause (LW-296).
 func firstLogError(log string) string {
-	lines := strings.Split(strings.ReplaceAll(log, "\r\n", "\n"), "\n")
-	// next returns the line at i joined with the ones TeX broke off it, and the index after them.
-	next := func(i int) (string, int) {
-		s := lines[i]
-		for cut := lines[i]; i+1 < len(lines) && brokenLogLine(cut); {
-			i++
-			cut = lines[i]
-			s += cut
-		}
-		return s, i + 1
-	}
-	for i := 0; i < len(lines); {
-		line, after := next(i)
-		i = after
+	lines := JoinLogLines(strings.Split(strings.ReplaceAll(log, "\r\n", "\n"), "\n"))
+	for i, line := range lines {
 		msg, ok := strings.CutPrefix(line, "!")
 		if msg = strings.TrimSpace(msg); !ok || strings.Trim(msg, "!") == "" {
 			continue
 		}
-		for i < len(lines) {
-			more, after := next(i)
-			m := moreErrorRE.FindStringSubmatch(more)
+		rest := lines[i+1:]
+		for len(rest) > 0 {
+			m := moreErrorRE.FindStringSubmatch(rest[0])
 			if m == nil {
 				break
 			}
-			msg, i = msg+" "+m[1], after
+			msg, rest = msg+" "+m[1], rest[1:]
 		}
-		if msg == undefinedCS && i < len(lines) {
-			context, _ := next(i)
-			if cs := lastCommandRE.FindString(context); cs != "" {
+		if msg == undefinedCS && len(rest) > 0 {
+			if cs := lastCommandRE.FindString(rest[0]); cs != "" {
 				msg = strings.TrimSuffix(msg, ".") + ": " + cs
 			}
 		}
@@ -65,9 +59,25 @@ func firstLogError(log string) string {
 	return ""
 }
 
-// brokenLogLine reports whether TeX may have broken l: pdfTeX and LuaTeX count bytes, XeTeX
-// characters.
-func brokenLogLine(l string) bool {
+// JoinLogLines joins every line of a TeX log that is as long as TeX makes them with the next one.
+func JoinLogLines(lines []string) []string {
+	var out []string
+	var b strings.Builder
+	for i, l := range lines {
+		b.WriteString(l)
+		if i+1 < len(lines) && brokenLogLine(l, lines[i+1]) {
+			continue
+		}
+		out = append(out, b.String())
+		b.Reset()
+	}
+	return out
+}
+
+// brokenLogLine reports whether TeX may have broken l before next. pdfTeX and LuaTeX count bytes
+// and XeTeX characters; LuaTeX breaks early before a character that would not fit whole.
+func brokenLogLine(l, next string) bool {
 	full := func(n int) bool { return n >= texLogLine && n <= texLogLineMax }
-	return full(len(l)) || full(utf8.RuneCountInString(l))
+	return full(len(l)) || full(utf8.RuneCountInString(l)) ||
+		len(l) >= texLogLineMin && len(l) < texLogLine && next != "" && next[0] >= utf8.RuneSelf
 }
