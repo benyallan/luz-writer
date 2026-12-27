@@ -6,6 +6,7 @@ import { computed, nextTick, onMounted, onUnmounted, shallowRef, useTemplateRef,
 import { wailsAppLifecycle } from './bridge'
 import AppShell from './components/shell/AppShell.vue'
 import StatusBar from './components/shell/StatusBar.vue'
+import ThemeSelect from './components/shell/ThemeSelect.vue'
 import QuitDialog from './components/shell/QuitDialog.vue'
 import LayoutRenderer from './components/layout/LayoutRenderer.vue'
 import WelcomeScreen from './components/welcome/WelcomeScreen.vue'
@@ -17,6 +18,7 @@ import { registerTabKind } from './components/layout/tabRegistry'
 import { useWorkspaceStore } from './stores/workspace'
 import { useLayoutStore } from './stores/layout'
 import { useDocumentsStore } from './stores/documents'
+import { useThemeStore } from './stores/theme'
 import { installCloseGuard, type CloseGuard } from './lifecycle/closeGuard'
 import { unsavedSettings } from './lifecycle/unsavedSettings'
 
@@ -26,6 +28,7 @@ registerTabKind('preamble-form', PreambleFormTab)
 
 const workspace = useWorkspaceStore()
 const layout = useLayoutStore()
+useThemeStore() // sets <html data-theme>, also while its selector is not shown
 
 /** Opens (or focuses) the project's export profiles tab. */
 function openExportProfiles(): void {
@@ -99,6 +102,7 @@ onUnmounted(() => closeGuard.value?.uninstall())
           </button>
           <template #right>
             <template v-if="workspace.isOpen">
+              <ThemeSelect />
               <button
                 type="button"
                 class="luz-status-button"

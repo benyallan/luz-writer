@@ -88,30 +88,52 @@ describe('StatusBar', () => {
 })
 
 describe('theme.css', () => {
-  // Read from disk: Vitest stubs CSS imports (css: false), so ?raw would be empty.
-  const themeCss = readFileSync(resolve(import.meta.dirname, '../../../styles/theme.css'), 'utf8')
-  const publicTokens = ['--luz-bg', '--luz-fg', '--luz-accent', '--luz-border']
+  // Read from disk: Vitest stubs CSS imports (css: false), so ?raw would be empty. Parsed by the
+  // DOM, so the formatting of the file does not matter.
+  const style = document.createElement('style')
+  style.textContent = readFileSync(resolve(import.meta.dirname, '../../../styles/theme.css'), 'utf8')
+  document.head.append(style)
+  const rules = [...style.sheet!.cssRules]
+  style.remove()
 
-  function block(selectorStart: string): string {
-    const start = themeCss.indexOf(selectorStart)
-    expect(start).toBeGreaterThanOrEqual(0)
-    const open = themeCss.indexOf('{', start)
-    const close = themeCss.indexOf('}', open)
-    return themeCss.slice(open, close)
+  const DARK = '(prefers-color-scheme: dark)'
+  const isMedia = (r: CSSRule): r is CSSMediaRule => 'media' in r
+  const isStyle = (r: CSSRule): r is CSSStyleRule => 'selectorText' in r
+
+  /** The custom properties of <html> with this data-theme, on a system that is dark or light. */
+  function tokens(theme: string | null, systemDark: boolean): Record<string, string> {
+    const html = document.createElement('html')
+    if (theme) html.dataset.theme = theme
+    // :root only matches the element of a document.
+    document.implementation.createHTMLDocument().documentElement.replaceWith(html)
+    const applied = rules.flatMap((r) => {
+      if (!isMedia(r)) return [r]
+      expect(r.media.mediaText).toBe(DARK)
+      return systemDark ? [...r.cssRules] : []
+    }).filter(isStyle).filter((r) => html.matches(r.selectorText))
+    const out: Record<string, string> = {}
+    // No two rules set the same token with different specificity, except :root and :root[...].
+    for (const r of applied) for (const name of [...r.style]) out[name] = r.style.getPropertyValue(name).trim()
+    for (const [name, value] of Object.entries(out)) out[name] = value.replace(/^var\((--[\w-]+)\)$/, (_, ref: string) => out[ref] ?? '')
+    return out
   }
 
-  it.each([
-    ['light (:root default)', ":root,\n:root[data-theme='light']"],
-    ['dark (prefers-color-scheme)', ":root:not([data-theme='light'])"],
-    ['dark ([data-theme])', ":root[data-theme='dark'] {"],
-  ])('defines the public tokens for %s', (_name, selector) => {
-    const body = block(selector)
-    for (const token of publicTokens) {
-      expect(body).toMatch(new RegExp(`${token}:\\s*#[0-9a-f]{6};`))
+  const light = tokens('light', false)
+  const dark = tokens('dark', false)
+
+  it('defines the public tokens, different for light and dark', () => {
+    for (const token of ['--luz-bg', '--luz-fg', '--luz-accent', '--luz-border']) {
+      expect(light[token]).toMatch(/^#[0-9a-f]{6}$/)
+      expect(dark[token]).toMatch(/^#[0-9a-f]{6}$/)
+      expect(dark[token]).not.toBe(light[token])
     }
+    expect([light['color-scheme'], dark['color-scheme']]).toEqual(['light', 'dark'])
   })
 
-  it('switches to dark under prefers-color-scheme', () => {
-    expect(themeCss).toContain('@media (prefers-color-scheme: dark)')
+  it('follows the system without a choice, and a choice wins over it', () => {
+    expect(tokens(null, false)).toEqual(light)
+    expect(tokens(null, true)).toEqual(dark)
+    expect(tokens('light', true)).toEqual(light)
+    expect(tokens('dark', true)).toEqual(dark)
   })
 })

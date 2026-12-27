@@ -7,7 +7,22 @@
  * Theme selection:
  *  - no [data-theme] on <html>: follows prefers-color-scheme;
  *  - [data-theme="light"] or [data-theme="dark"] on <html>: forces that theme.
+ *
+ * The dark theme applies in two cases, and CSS cannot join a media query and a selector in one
+ * rule. Its values are therefore defined once, as --luz-dark-*, and both rules point to them.
  */
+
+:root {
+  --luz-dark-bg: #1e1f22;
+  --luz-dark-fg: #e6e6e6;
+  --luz-dark-accent: #f0a640;
+  --luz-dark-border: #3a3d42;
+  --luz-dark-bg-subtle: #26282c;
+  --luz-dark-bg-activity: #18191b;
+  --luz-dark-fg-muted: #a0a4aa;
+  --luz-dark-focus-ring: #f0a640;
+  --luz-dark-danger: #f47067;
+}
 
 :root,
 :root[data-theme='light'] {
@@ -31,32 +46,32 @@
   :root:not([data-theme='light']) {
     color-scheme: dark;
 
-    --luz-bg: #1e1f22;
-    --luz-fg: #e6e6e6;
-    --luz-accent: #f0a640;
-    --luz-border: #3a3d42;
+    --luz-bg: var(--luz-dark-bg);
+    --luz-fg: var(--luz-dark-fg);
+    --luz-accent: var(--luz-dark-accent);
+    --luz-border: var(--luz-dark-border);
 
-    --luz-bg-subtle: #26282c;
-    --luz-bg-activity: #18191b;
-    --luz-fg-muted: #a0a4aa;
-    --luz-focus-ring: #f0a640;
-    --luz-danger: #f47067;
+    --luz-bg-subtle: var(--luz-dark-bg-subtle);
+    --luz-bg-activity: var(--luz-dark-bg-activity);
+    --luz-fg-muted: var(--luz-dark-fg-muted);
+    --luz-focus-ring: var(--luz-dark-focus-ring);
+    --luz-danger: var(--luz-dark-danger);
   }
 }
 
 :root[data-theme='dark'] {
   color-scheme: dark;
 
-  --luz-bg: #1e1f22;
-  --luz-fg: #e6e6e6;
-  --luz-accent: #f0a640;
-  --luz-border: #3a3d42;
+  --luz-bg: var(--luz-dark-bg);
+  --luz-fg: var(--luz-dark-fg);
+  --luz-accent: var(--luz-dark-accent);
+  --luz-border: var(--luz-dark-border);
 
-  --luz-bg-subtle: #26282c;
-  --luz-bg-activity: #18191b;
-  --luz-fg-muted: #a0a4aa;
-  --luz-focus-ring: #f0a640;
-  --luz-danger: #f47067;
+  --luz-bg-subtle: var(--luz-dark-bg-subtle);
+  --luz-bg-activity: var(--luz-dark-bg-activity);
+  --luz-fg-muted: var(--luz-dark-fg-muted);
+  --luz-focus-ring: var(--luz-dark-focus-ring);
+  --luz-danger: var(--luz-dark-danger);
 }
 
 :root {

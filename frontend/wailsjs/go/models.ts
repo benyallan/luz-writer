@@ -838,6 +838,7 @@ export namespace workspace {
 	    layout: LayoutNode;
 	    companionWindows: CompanionWindowState[];
 	    activeNodeId?: string;
+	    theme?: string;
 	
 	    static createFrom(source: any = {}) {
 	        return new WorkspaceSessionState(source);
@@ -849,6 +850,7 @@ export namespace workspace {
 	        this.layout = this.convertValues(source["layout"], LayoutNode);
 	        this.companionWindows = this.convertValues(source["companionWindows"], CompanionWindowState);
 	        this.activeNodeId = source["activeNodeId"];
+	        this.theme = source["theme"];
 	    }
 	
 		convertValues(a: any, classs: any, asMap: boolean = false): any {
