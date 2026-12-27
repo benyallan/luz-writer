@@ -191,7 +191,7 @@ func resolve(p string, hops int) (string, error) {
 			break
 		}
 		if isSymlinkLoop(err) {
-			return "", fmt.Errorf("fsutil: resolving %q: %w", existing, ErrTooManySymlinks)
+			return "", fmt.Errorf("fsutil: resolving %q: %w: %w", existing, ErrTooManySymlinks, err)
 		}
 		if !errors.Is(err, fs.ErrNotExist) {
 			return "", err

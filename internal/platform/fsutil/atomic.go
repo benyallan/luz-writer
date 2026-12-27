@@ -24,9 +24,8 @@ const jsonPerm fs.FileMode = 0o644
 //
 // perm is applied (subject to the umask) to the new file, like os.WriteFile. Concurrent
 // calls for the same path are safe: each uses its own temp file and the last rename wins.
-// On Windows a rename that finds path in use is
-// tried again for up to renameRetryTime.
-// After the rename the parent directory is synced on a best-effort basis (not on Windows).
+// On Windows a rename that finds path in use is tried again for up to renameRetryTime. After
+// the rename the parent directory is synced on a best-effort basis (not on Windows).
 func AtomicWriteFile(path string, data []byte, perm fs.FileMode) error {
 	return osAtomicFS().writeFile(path, data, perm)
 }
@@ -84,7 +83,8 @@ func osAtomicFS() atomicFS {
 	}
 }
 
-// renameRetryTime bounds how long retryRename keeps trying.
+// renameRetryTime bounds how long retryRename keeps trying. On Windows a lasting refusal, such as
+// a read-only target, costs all of it, and the caller holds its locks meanwhile.
 const renameRetryTime = 2 * time.Second
 
 // retryRename returns rename, repeated with growing pauses while it fails with an error that
