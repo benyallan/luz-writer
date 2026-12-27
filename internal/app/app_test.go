@@ -485,6 +485,71 @@ func TestTerminate_DoesNotWaitForTheAuthor(t *testing.T) {
 	}
 }
 
+// LW-281: Wails cannot quit while the folder dialog is open, so SIGTERM shuts the app down and ends
+// the process itself, once the window has saved.
+func TestTerminate_WithTheFolderDialogOpen(t *testing.T) {
+	ctx := context.Background()
+	open := func(t *testing.T) (w *closeWindow, exits *int, closeDialog func()) {
+		w = newCloseWindow(t)
+		exits = new(int)
+		w.exit = func() {
+			if w.ctx.Err() == nil {
+				t.Error("the process ended before OnShutdown")
+			}
+			*exits++
+		}
+		opened, end, closed := make(chan struct{}), make(chan struct{}), make(chan struct{})
+		w.dialog = func(context.Context, string) (string, error) { close(opened); <-end; return "", nil }
+		go func() { defer close(closed); _, _ = w.pickDirectory("Open project") }()
+		<-opened
+		closeDialog = sync.OnceFunc(func() { close(end); <-closed })
+		t.Cleanup(closeDialog)
+		return w, exits, closeDialog
+	}
+	for _, answer := range []string{CloseReadyEvent, CloseHeldEvent} {
+		t.Run(answer, func(t *testing.T) {
+			w, exits, _ := open(t)
+			w.Terminate()
+			if w.asked != 1 || *exits != 0 {
+				t.Fatalf("asked the window %d times and ended %d times before its answer", w.asked, *exits)
+			}
+			w.answer[answer]()
+			if *exits != 1 {
+				t.Fatalf("process ended %d times, want 1", *exits)
+			}
+		})
+	}
+	t.Run("the author closed the app before", func(t *testing.T) {
+		w, exits, _ := open(t)
+		w.OnBeforeClose(ctx)
+		w.answer[CloseReadyEvent]()
+		if *exits != 0 || w.quits != 1 {
+			t.Fatalf("ended %d times, quit %d times, want 0 and 1: nobody asked to end at once", *exits, w.quits)
+		}
+		w.Terminate()
+		if *exits != 1 {
+			t.Fatalf("process ended %d times, want 1", *exits)
+		}
+	})
+	t.Run("dialog closed again", func(t *testing.T) {
+		w, exits, closeDialog := open(t)
+		closeDialog()
+		w.Terminate()
+		w.answer[CloseReadyEvent]()
+		if *exits != 0 || w.quits != 1 {
+			t.Fatalf("ended %d times, quit %d times, want 0 and 1", *exits, w.quits)
+		}
+	})
+	t.Run("no dialog opens any more", func(t *testing.T) {
+		w := newCloseWindow(t)
+		w.dialog = func(context.Context, string) (string, error) { t.Error("dialog opened"); return "x", nil }
+		w.Terminate()
+		if dir, err := w.pickDirectory("Open project"); dir != "" || err != nil {
+			t.Fatalf("pickDirectory = %q, %v, want a cancelled dialog", dir, err)
+		}
+	})
+}
+
 // LW-225: Wails drops a ready event that comes before OnStartup listens for it. The window's guard
 // answers the question that OnStartup asks next, so closes are held all the same.
 func TestOnStartup_AsksTheCloseGuardAgain(t *testing.T) {

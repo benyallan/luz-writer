@@ -33,6 +33,7 @@ func main() {
 	core, err := app.New(app.Options{
 		Emit: runtime.EventsEmit,
 		Quit: runtime.Quit,
+		Exit: func() { os.Exit(0) },
 		Show: showWindow,
 		OnEvent: func(ctx context.Context, name string, cb func(data ...any)) func() {
 			return runtime.EventsOn(ctx, name, cb)
