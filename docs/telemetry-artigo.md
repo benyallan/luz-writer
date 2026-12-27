@@ -28,6 +28,19 @@ with SCAD. Newest batch first. Update it at the end of every batch, in a few lin
 
 ## Batches
 
+### Batch 38: 2026-12-27 (23:23 to 23:43), ending with a dialog open and four small leftovers
+- **PRs:** #292, #293 (2 code; +258 / -25)
+- **Cards closed:** LW-281, LW-269; new: none
+- **Decisions:** when the system ends the app while a folder dialog is open, the app shuts down and ends its own process, as Wails would wait
+  for the dialog
+- **Challenges and reviews:** both approved first time, with three minor findings left open.
+  - The real app was run without a window, old and new builds side by side: 9 s and still open against 0.1 s, with the text saved.
+  - The unique id scan is now skipped for plain typing. Random edits compared the shortcut with the full scan: no miss in 1150 skipped edits
+    (author) and 2422 (reviewer). The reviewer then built by hand one edit that it does miss; no known command produces it.
+  - The first real app run mixed the output of both builds and could not be read; it was repeated with one file for each.
+- **Effort:** about 20 min of wall-clock time; 4 human prompts; 36 API calls; output 63 k / cache write 0.69 M / cache read 6.4 M
+- **Not verified:** the real dialog on Windows and macOS
+
 ### Batch 37: 2026-12-27 (22:38 to 23:23), a theme per project and a table that stays in its quote
 - **PRs:** #289, #290 (2 code; +468 / -40), #288 (contract)
 - **Cards closed:** LW-276, LW-186; new: none
