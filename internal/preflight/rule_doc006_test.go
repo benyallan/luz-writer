@@ -376,6 +376,33 @@ func TestDocumentBoundaryRule_LW120(t *testing.T) {
 	}
 }
 
+// TestDocumentBoundaryRule_LW129 checks that `%` continuations and column
+// rules open no hole, and that a construct spread over lines is one error.
+func TestDocumentBoundaryRule_LW129(t *testing.T) {
+	t.Parallel()
+	for _, src := range []string{
+		"\\usepackage{a,% {\nb}", "\\usepackage{a,% }\nb}", "\\usepackage{a,% |\nb}", "\\usepackage{a,% \\x\nb}",
+		"\\usepackage{a,% ~\nb}", "\\usepackage{a,% é\nb}", "\\usepackage{a,%\n%\n|x}", "\\usepackage{a:b}",
+		"\\usepackage{%a\n}", "\\usepackage{a%}", "\\usepackage{a,%^^M|x}",
+		"\\usepackage{embed%\nfile}", "\\usepackage{a,embed% x\n  file}", "\\usepackage{a,%\nembedfile}", "\\usepackage{a,%embedfile\n}",
+		"\\immediate\\openout1%\n%\n5=|x", "\\immediate\\openout1%\n5%\n=%\n |x", "\\openin1%\n%\n5=|x", "\\openin3=%\n%\n|x",
+		"\\input%\n%\n|x", "\\input{%\n|x}",
+		`\lstinputlisting{|x}`, `\includegraphics{|x}`, `\def\f{|x}`,
+		`\newcolumntype{L}{l>{\lstinputlisting{|x}}}`, `\newcolumntype{L}{l\lstinputlisting|x}`, `\newcolumntype{L}{l@{|x}}`,
+		"\\newcolumntype{L}{l%{\n}\\foo|x}", "\\newcolumntype{L}{l%{\n}|x}", `\newcolumntype{L}{"|x"}`, `\newcolumntype{L}{l\input{|x}}`,
+		// Review 1 of PR #267: TeX skips the command or a brace, the rule must not trust it.
+		"\\verbatiminput%\\begin{tabular}\n{|touch x}", "\\multicolumn{1%{\n}{l}{}\\verbatiminput%}\n{|touch x}",
+		"\\verbatiminput% \\multicolumn{1}\n{|touch x}", "\\verbatiminput%\\newcolumntype{L}\n{|touch x}",
+		"\\verbatiminput^^M\\begin{tabular}\n{|touch x}", "\\verbatiminput^^25\\begin{tabular}\n{|touch x}",
+		"\\multicolumn{1^^M{\n}{l}{}\\verbatiminput^^M}\n{|touch x}",
+		`\newcolumntype{L}{l\lstinputlisting[a]|x}`,
+		`\newcolumntype{|x}{l}`, `\multicolumn{1}{l}{|x}`, `\begin{tabular}{l}{|x}`, `\begin{center}{|x}`,
+		`\begin{tabular*}{|x}{l}`, `\begin{tabular}[|x]{l}`, `\newcolumntype{L}{l\foo*{3}{|x}}`, `\end{tabular}{|x}`,
+	} {
+		expectOneError(t, src)
+	}
+}
+
 // TestDocumentBoundaryRule_Allowlisted checks a realistic injectable
 // preamble and other allowlisted forms: none is reported.
 func TestDocumentBoundaryRule_Allowlisted(t *testing.T) {
@@ -415,6 +442,22 @@ func TestDocumentBoundaryRule_Allowlisted(t *testing.T) {
 		`\newcolumntype{L}{>{\raggedright}p{3cm}}`,
 		`\newcolumntype{Y}{c|c||c}`,
 		`\csname writer\endcsname`,
+		// LW-129: `%` continuations in a name list.
+		"\\usepackage{amsmath,%\namssymb}",
+		"\\usepackage{%\n  amsmath,% maths: (AMS)\n  %\n  amssymb%\r\n}",
+		"\\RequirePackage[a,%\n b]{c,%\r d}",
+		// NUL and DEL are dropped, in `[...]` too: TeX ignores or rejects them.
+		"\\usepackage[a^^@b\x7f]{c}",
+		// LW-121: rules in a column specification.
+		`\newcolumntype{L}{p{3cm}|}`,
+		`\newcolumntype{L}[1]{|>{\raggedright}p{#1}|}`,
+		`\newcommand{\grid}{\begin{tabular}{|l|c|}a&b\end{tabular}}`,
+		`\begin{tabular}[t]{ | p{2cm} | r | }`,
+		`\begin{tabular*}{\textwidth}[t]{|l|}\begin{tabularx}{5cm}{|X|}\begin{longtable}[c]{|l|}\begin{array}{|c|}`,
+		`\begin{tabular}{|*{3}{p{1cm}|}}`,
+		`\begin{tabular}{*{2}{|c}|}`,
+		`\multicolumn{2}{|c|}{x}`,
+		"50\\% \\multicolumn{2}{|c|}{x}% note\n\\begin{tabular}{|l|}",
 	} {
 		if got := checkDoc(src); got != nil {
 			t.Errorf("%q: unexpected findings %+v", src, got)
@@ -513,6 +556,9 @@ func TestDocumentBoundaryRule_LargeInputs(t *testing.T) {
 		"\\def\\x{" + strings.Repeat("\\let{", n),
 		"\\def\\x{" + strings.Repeat("\\def\\y{", n),
 		strings.Repeat("\\use:c{", n),
+		strings.Repeat("%\\openout%\n", n),
+		strings.Repeat("\\multicolumn{1}{", n) + strings.Repeat("}", n),
+		"\\newcolumntype{L}{" + strings.Repeat("*{", n) + strings.Repeat("}", n) + "}",
 		strings.Repeat("\\exp_args:Ncccc", n),
 	} {
 		_ = checkDoc(src) // must finish quickly and not panic
@@ -520,7 +566,7 @@ func TestDocumentBoundaryRule_LargeInputs(t *testing.T) {
 }
 
 func FuzzDocumentBoundaryRule(f *testing.F) {
-	for _, s := range []string{`\write18{x}`, "\\begin{docu%}\nment}", `\input|"x"`, "^^5c^^", "\\\r\n%", "\\csname write\\endcsname18", "\\openin`^^@|x"} {
+	for _, s := range []string{`\write18{x}`, "\\begin{docu%}\nment}", `\input|"x"`, "^^5c^^", "\\usepackage{a%\nb}", `\begin{tabular*}{x}[t]{|*{2}{l|}}`, "\\\r\n%", "\\csname write\\endcsname18", "\\openin`^^@|x"} {
 		f.Add(s)
 	}
 	f.Fuzz(func(t *testing.T, src string) {
@@ -620,6 +666,10 @@ func TestDocumentBoundaryRule_TeXProof(t *testing.T) {
 		{"pdflatex", `\usepackage[final]{microtype}\usepackage{amsmath,amssymb}`, pin, true},
 		{"pdflatex", `\ExplSyntaxOn \tl_new:N \l_my_tl \ExplSyntaxOff`, sh, true},
 		{"pdflatex", "\\usepackage{xcolor}\\usepackage[colorlinks=true,linkcolor=red!50!black,pdftitle={Luz Writer: a guide}]{hyperref}\\usepackage[%\n  a4paper,%\n  margin=2cm%\n]{geometry}", pin, true},
+		// LW-129 and LW-121: a comment joins the lines of a name, and column rules.
+		{"pdflatex", "\\usepackage{embed%\nfile}", `Package: embedfile`, false},
+		{"pdflatex", "\\usepackage{amsmath,% maths\n  amssymb}\\AtBeginDocument{$\\blacksquare$}", `Undefined control`, true},
+		{"pdflatex", `\usepackage{array}\newcolumntype{L}{p{3cm}|}\AtBeginDocument{\begin{tabular}{|l|*{2}{c|}L}a&b&c&d\end{tabular}}`, pin, true},
 	}
 	for i, tc := range cases {
 		t.Run(fmt.Sprintf("%02d_%s", i, tc.engine), func(t *testing.T) {
