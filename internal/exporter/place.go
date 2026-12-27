@@ -178,14 +178,14 @@ func takeBack(projRoot *os.Root, o *stagedOutput) error {
 		return keepPrevious(projRoot, o, err)
 	case !missing && !(o.placed && os.SameFile(cur, o.ours)):
 		// Never replaced, or replaced by someone else since.
-		if o.prevFile == "" {
+		if o.prevFile == "" && !o.placed {
 			return nil
 		}
 		if prev, err := projRoot.Lstat(o.prevFile); err == nil && os.SameFile(cur, prev) {
 			_ = projRoot.Remove(o.prevFile)
 			return nil
 		}
-		return keepPrevious(projRoot, o, errors.New("another program changed it"))
+		return keepPrevious(projRoot, o, errors.New("what is there now may come from another program"))
 	case o.prevFile != "":
 		if err := fsutil.RenameInRoot(projRoot, o.prevFile, o.rel); err != nil {
 			return keepPrevious(projRoot, o, err)
