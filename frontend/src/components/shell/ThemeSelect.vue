@@ -40,6 +40,11 @@ function choose(e: Event): void {
 }
 
 .luz-theme-select__field {
+  /* WebKitGTK makes a select higher than the status bar. */
+  box-sizing: border-box;
+  height: 20px;
+  min-height: 0;
+  padding: 0 4px;
   border: 1px solid var(--luz-border);
   border-radius: 3px;
   background: var(--luz-bg);

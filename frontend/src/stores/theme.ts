@@ -66,6 +66,8 @@ export const useThemeStore = defineStore('theme', () => {
     return null
   }, 'theme')
   workspace.onProjectChange(() => void load(), 'theme')
+  // It may be a copy in another folder, or a choice may have failed to be saved before.
+  workspace.onProjectReopened(load, 'theme')
   if (workspace.isOpen) void load()
 
   return { theme, canChoose, choose }

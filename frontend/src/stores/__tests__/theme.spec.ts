@@ -139,6 +139,19 @@ describe('useThemeStore (LW-186)', () => {
     expect(shown()).toBe('dark')
   })
 
+  it('opening the same project again shows what its file has', async () => {
+    const s = useThemeStore()
+    await open('p1')
+    handlers.SaveWorkspaceSession = () => { throw { code: 'ERR_PROJECT_NOT_OPEN', message: 'no project is open' } }
+    await s.choose('dark')
+    expect(shown()).toBe('dark')
+    await open('p1')
+    expect(s.theme).toBe('system')
+    files.p1!.theme = 'light' // a copy of the project, with its own choice
+    await open('p1')
+    expect(shown()).toBe('light')
+  })
+
   it('a save that fails is reported', async () => {
     const s = useThemeStore()
     await open('p1')
