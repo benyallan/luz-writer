@@ -28,6 +28,18 @@ with SCAD. Newest batch first. Update it at the end of every batch, in a few lin
 
 ## Batches
 
+### Batch 34: 2026-12-27 (20:50 to 21:36), safe PDF and EPUB exports, and no two profiles on one file
+- **PRs:** #279, #280 (2 code; +761 / -462, much of it code moved to a shared file)
+- **Cards closed:** LW-302, LW-303; new: LW-304 (a flaky Windows test), LW-305 (a faster check for hundreds of chapters)
+- **Decisions:** none new; LW-303 follows the decision of batch 33
+- **Challenges and reviews:** 2 of 2 approved first time, with 3 small findings.
+  - The four findings of the last review were fixed before the code was shared by the three formats.
+  - The reviewer repeated the random tests: 1500 placements and 240 whole exports, each all new or all as before.
+  - The first Windows run of #279 failed in a concurrency test of a package the PR does not touch; the second passed.
+- **Effort:** about 46 min of wall-clock time, with a pause at the usage limit; 2 human prompts; 39 API calls; output 51 k /
+  cache write 0.75 M / cache read 10.1 M
+- **Not verified:** a FAT disk; the new message in the app window
+
 ### Batch 33: 2026-12-27 (20:32 to 20:49), a failed TeX bundle export leaves the folder as it was
 - **PRs:** #276, #277 (2 code; +306 / -10)
 - **Cards closed:** LW-182, LW-301; new: LW-302 (the same for PDF and EPUB, with four findings of this review), LW-303 (two profiles
