@@ -390,6 +390,12 @@ func TestDocumentBoundaryRule_LW129(t *testing.T) {
 		`\lstinputlisting{|x}`, `\includegraphics{|x}`, `\def\f{|x}`,
 		`\newcolumntype{L}{l>{\lstinputlisting{|x}}}`, `\newcolumntype{L}{l\lstinputlisting|x}`, `\newcolumntype{L}{l@{|x}}`,
 		"\\newcolumntype{L}{l%{\n}\\foo|x}", "\\newcolumntype{L}{l%{\n}|x}", `\newcolumntype{L}{"|x"}`, `\newcolumntype{L}{l\input{|x}}`,
+		// Review 1 of PR #267: TeX skips the command or a brace, the rule must not trust it.
+		"\\verbatiminput%\\begin{tabular}\n{|touch x}", "\\multicolumn{1%{\n}{l}{}\\verbatiminput%}\n{|touch x}",
+		"\\verbatiminput% \\multicolumn{1}\n{|touch x}", "\\verbatiminput%\\newcolumntype{L}\n{|touch x}",
+		"\\verbatiminput^^M\\begin{tabular}\n{|touch x}", "\\verbatiminput^^25\\begin{tabular}\n{|touch x}",
+		"\\multicolumn{1^^M{\n}{l}{}\\verbatiminput^^M}\n{|touch x}",
+		`\newcolumntype{L}{l\lstinputlisting[a]|x}`,
 		`\newcolumntype{|x}{l}`, `\multicolumn{1}{l}{|x}`, `\begin{tabular}{l}{|x}`, `\begin{center}{|x}`,
 		`\begin{tabular*}{|x}{l}`, `\begin{tabular}[|x]{l}`, `\newcolumntype{L}{l\foo*{3}{|x}}`, `\end{tabular}{|x}`,
 	} {
@@ -451,6 +457,7 @@ func TestDocumentBoundaryRule_Allowlisted(t *testing.T) {
 		`\begin{tabular}{|*{3}{p{1cm}|}}`,
 		`\begin{tabular}{*{2}{|c}|}`,
 		`\multicolumn{2}{|c|}{x}`,
+		"50\\% \\multicolumn{2}{|c|}{x}% note\n\\begin{tabular}{|l|}",
 	} {
 		if got := checkDoc(src); got != nil {
 			t.Errorf("%q: unexpected findings %+v", src, got)

@@ -179,6 +179,9 @@ type docAnalysis struct {
 	aliased []bool
 	// column marks each `|` that is a rule in a column specification.
 	column []bool
+	// hidden marks each unit that TeX may skip: a comment character, or an
+	// encoded end of line (`^^M`), stands before it on its source line.
+	hidden []bool
 	// match[i] is the index of the `}` that closes the `{` at unit i, or
 	// -1 when it is unclosed; computed once so that skipGroup is O(1).
 	match []int
@@ -192,6 +195,12 @@ func newDocAnalysis(src string) *docAnalysis {
 	a.covered = make([]bool, n)
 	a.aliased = make([]bool, n)
 	a.column = make([]bool, n)
+	a.hidden = make([]bool, n)
+	hides := false
+	for i, u := range a.us {
+		a.hidden[i] = hides
+		hides = (hides || hidesLine(u)) && !u.rawBreak
+	}
 	a.match = make([]int, n)
 	var open []int
 	for i, u := range a.us {
@@ -278,6 +287,10 @@ func (a *docAnalysis) endsInCR(i int) bool {
 }
 
 func isChar(u docUnit, r rune) bool { return u.kind == uChar && u.r == r }
+
+// hidesLine reports whether TeX skips the rest of the source line after u:
+// a `%`, or an encoded end of line (`^^M`).
+func hidesLine(u docUnit) bool { return isChar(u, '%') || (isChar(u, '\r') && u.enc) }
 
 func isSpaceUnit(u docUnit) bool {
 	if u.kind != uChar {
@@ -485,7 +498,7 @@ func (a *docAnalysis) check() {
 		case name == `\csname` || name == `\begincsname`:
 			a.checkCsname(i, next)
 		case name == `\newcolumntype` || name == `\multicolumn`:
-			a.markColumns(next, 1)
+			a.markColumns(i, next, 1)
 		default:
 			if bare, ok := fileCommands[name]; ok {
 				if end, good := a.fileArg(next, bare); !good {
@@ -854,7 +867,7 @@ func (a *docAnalysis) checkEnv(i, next int, cmd string) {
 		a.report(a.us[i], "`\\begin{"+name+"}` runs Lua code", suggestLua)
 	case cmd == `\begin`:
 		if args, ok := columnEnvs[name]; ok {
-			a.markColumns(k+1, args)
+			a.markColumns(i, k+1, args)
 		}
 	}
 }
@@ -867,13 +880,14 @@ var columnEnvs = map[string]int{
 }
 
 // markColumns finds the column specification that follows args braced
-// arguments and any `[...]` from unit i, and marks its rules in column. It
-// marks nothing unless the rest is plainly a specification: no `%`, whose
-// comment could hide a brace, and no `"`. Only a `|` directly in the
-// specification, or in the group of a `*{n}{...}`, is a rule, and not after a
-// command, which could take it as an argument; `@{...}`, `>{...}` and other
-// groups hold ordinary TeX.
-func (a *docAnalysis) markColumns(i, args int) {
+// arguments and any `[...]` from unit i, for the command at unit cmd, and
+// marks its rules in column. It marks nothing unless this is plainly a
+// specification: no comment that could hide the command or a brace from
+// TeX, and no `"`. Only a `|` directly in the specification, or in the
+// group of a `*{n}{...}`, is a rule, and only before any command there,
+// which could take it as an argument; `@{...}`, `>{...}` and other groups
+// hold ordinary TeX.
+func (a *docAnalysis) markColumns(cmd, i, args int) {
 	for ; ; args-- {
 		if i = a.skipSpace(i); i < len(a.us) && isChar(a.us[i], '[') {
 			end := i + 1
@@ -898,29 +912,26 @@ func (a *docAnalysis) markColumns(i, args int) {
 	if !ok {
 		return
 	}
-	for _, u := range a.us[i:end] {
-		if isChar(u, '%') || isChar(u, '"') {
-			return
-		}
+	if a.hidden[cmd] || slices.ContainsFunc(a.us[cmd:end], hidesLine) ||
+		slices.ContainsFunc(a.us[i:end], func(u docUnit) bool { return isChar(u, '"') }) {
+		return
 	}
-	afterCmd := false
 	for j := i + 1; j < end-1; j++ {
 		switch u := a.us[j]; {
-		case isSpaceUnit(u):
-			continue
+		case u.kind == uCmd:
+			return
 		case u.kind == uBegin:
 			next, _ := a.skipGroup(j)
 			j = next - 1
-		case isChar(u, '|') && !afterCmd:
+		case isChar(u, '|'):
 			a.column[j] = true
-		case isChar(u, '*') && !afterCmd:
+		case isChar(u, '*'):
 			if next, ok := a.skipGroup(a.skipSpace(j + 1)); ok {
 				if g := a.skipSpace(next); g < end && a.us[g].kind == uBegin {
 					j = g // read the group's units here; its `}` is skipped
 				}
 			}
 		}
-		afterCmd = a.us[j].kind == uCmd
 	}
 }
 
