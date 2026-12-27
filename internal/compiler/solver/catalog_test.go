@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math/rand/v2"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 
@@ -106,6 +107,7 @@ func TestValidateOption(t *testing.T) {
 		{"select with a choice", func(o *solver.PreambleOption) {
 			o.Control = solver.ControlSelect
 			o.Choices = []solver.OptionChoice{{Value: "book", Label: "Book"}}
+			o.DefaultValue = "book"
 		}, true},
 		{"all six capabilities", func(o *solver.PreambleOption) {
 			for _, c := range engines.AllCapabilities() {
@@ -145,6 +147,92 @@ func TestValidateOption(t *testing.T) {
 				t.Fatalf("want ErrInvalidOption, got %v", err)
 			}
 		})
+	}
+}
+
+// LW-130: a select has distinct choice values, and its default is one of them.
+func TestValidateOption_SelectChoices(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		def     any
+		choices []string
+		want    string // in the error; "" when valid
+	}{
+		{"default among the choices", "b", []string{"a", "b"}, ""},
+		{"no default", nil, []string{"a", "b"}, ""},
+		{"empty value as a choice and default", "", []string{"", "b"}, ""},
+		{"repeated value", "a", []string{"a", "b", "a"}, `choice value "a" is repeated`},
+		{"default not a choice", "z", []string{"a", "b"}, `default value "z" is not one`},
+		{"empty default not a choice", "", []string{"a"}, `default value "" is not one`},
+		{"number for a choice written as text", 1, []string{"1"}, "default value 1 is not one"},
+	} {
+		o := opt("core", "class", 100)
+		o.Control, o.DefaultValue = solver.ControlSelect, tc.def
+		for _, v := range tc.choices {
+			o.Choices = append(o.Choices, solver.OptionChoice{Value: v, Label: "same label"})
+		}
+		wantOptionError(t, tc.name, o, tc.want)
+	}
+	// Choices mean nothing to the other controls.
+	o := opt("core", "class", 100)
+	o.Choices = []solver.OptionChoice{{Value: "a"}, {Value: "a"}}
+	wantOptionError(t, "toggle with choices", o, "")
+}
+
+// LW-134: a default that could be changed through a copy of the option is refused.
+func TestValidateOption_ScalarDefault(t *testing.T) {
+	t.Parallel()
+	for _, v := range []any{nil, true, "a", 1, int8(1), int16(1), int32(1), int64(1), uint(1), uint8(1), uint16(1),
+		uint32(1), uint64(1), float32(1.5), 1.5, json.Number("1.5")} {
+		o := opt("core", "x", 100)
+		o.DefaultValue = v
+		wantOptionError(t, fmt.Sprintf("%T", v), o, "")
+	}
+	for _, v := range []any{[]string{"a"}, []any{}, map[string]any{"a": 1}, struct{ A int }{1}, new(int), [1]int{1}} {
+		// A select compares the default with its choices: a slice must not panic there.
+		for _, control := range []string{solver.ControlText, solver.ControlSelect} {
+			o := opt("core", "x", 100)
+			o.Control, o.DefaultValue, o.Choices = control, v, []solver.OptionChoice{{Value: "a"}}
+			wantOptionError(t, fmt.Sprintf("%T for %s", v, control), o, "is not a scalar")
+		}
+	}
+}
+
+// LW-137: a relation names an option once, and never the option itself.
+func TestValidateOption_Relations(t *testing.T) {
+	t.Parallel()
+	lists := map[string]func(*solver.PreambleOption) *[]string{
+		"requires":      func(o *solver.PreambleOption) *[]string { return &o.Requires },
+		"conflictsWith": func(o *solver.PreambleOption) *[]string { return &o.ConflictsWith },
+		"before":        func(o *solver.PreambleOption) *[]string { return &o.Before },
+		"after":         func(o *solver.PreambleOption) *[]string { return &o.After },
+	}
+	all := opt("core", "x", 100)
+	for name, list := range lists {
+		*list(&all) = []string{"core.a", "core.b"}
+		o := opt("core", "x", 100)
+		*list(&o) = []string{"core.a", "core.b", "core.a"}
+		wantOptionError(t, name+" repeated", o, name+` names "core.a" twice`)
+		*list(&o) = []string{"core.a", "core.x"}
+		wantOptionError(t, name+" itself", o, name+` names the option itself, "core.x"`)
+	}
+	wantOptionError(t, "the same option in different lists", all, "")
+}
+
+// wantOptionError checks that ValidateOption accepts o (want "") or refuses it with an
+// ErrInvalidOption that names o and holds want.
+func wantOptionError(t *testing.T, name string, o solver.PreambleOption, want string) {
+	t.Helper()
+	err := solver.ValidateOption(o)
+	if want == "" {
+		if err != nil {
+			t.Errorf("%s: %v, want valid", name, err)
+		}
+		return
+	}
+	if !errors.Is(err, solver.ErrInvalidOption) || !strings.Contains(err.Error(), want) || !strings.Contains(err.Error(), o.ID) {
+		t.Errorf("%s: error %v, want ErrInvalidOption for %s with %q", name, err, o.ID, want)
 	}
 }
 
@@ -261,7 +349,7 @@ func TestCatalog_Register_InvalidIsAtomic(t *testing.T) {
 func TestCatalog_ReturnsCopies(t *testing.T) {
 	t.Parallel()
 	in := opt("core", "babel", 230)
-	in.Control = solver.ControlSelect
+	in.Control, in.DefaultValue = solver.ControlSelect, "english"
 	in.Choices = []solver.OptionChoice{{Value: "english", Label: "English"}}
 	in.Requires = []string{"core.fontspec"}
 	in.EngineNotes = map[string]string{"pdflatex": "note"}

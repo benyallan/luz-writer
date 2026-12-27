@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"reflect"
 	"slices"
 	"strings"
 
@@ -74,7 +75,7 @@ type PreambleOption struct {
 }
 
 // clone returns a copy of o whose slices and maps share no memory with o.
-// DefaultValue is copied as is: catalog values are scalars by convention.
+// DefaultValue is copied as is: ValidateOption accepts scalars only.
 func (o PreambleOption) clone() PreambleOption {
 	o.Choices = slices.Clone(o.Choices)
 	o.RequiredCapabilities = slices.Clone(o.RequiredCapabilities)
@@ -91,7 +92,10 @@ func (o PreambleOption) clone() PreambleOption {
 // ValidateOption checks the structural rules of a PreambleOption:
 //   - ID is "<namespace>.<name>", its prefix equals Namespace and name has no dot;
 //   - Control is one of toggle|select|text|number|dimension|font-picker;
-//   - a select control has at least one choice;
+//   - DefaultValue is nil or a scalar (bool, string, number), so that a copy shares nothing;
+//   - a select control has at least one choice, no two with the same value, and a DefaultValue
+//     that is nil or one of those values;
+//   - Requires, ConflictsWith, Before and After name no option twice and never o itself;
 //   - Weight is within 100..999;
 //   - EmitByEngine has at least one entry;
 //   - every RequiredCapabilities entry is a known engine capability.
@@ -116,6 +120,36 @@ func ValidateOption(o PreambleOption) error {
 	if o.Control == ControlSelect && len(o.Choices) == 0 {
 		return invalid("select control needs at least one choice")
 	}
+	if !scalar(o.DefaultValue) {
+		return invalid("default value of type %T is not a scalar", o.DefaultValue)
+	}
+	if o.Control == ControlSelect {
+		values := make(map[any]bool, len(o.Choices))
+		for _, c := range o.Choices {
+			if values[c.Value] {
+				return invalid("choice value %q is repeated", c.Value)
+			}
+			values[c.Value] = true
+		}
+		if o.DefaultValue != nil && !values[o.DefaultValue] {
+			return invalid("default value %#v is not one of the choices", o.DefaultValue)
+		}
+	}
+	for _, l := range []struct {
+		name string
+		ids  []string
+	}{{"requires", o.Requires}, {"conflictsWith", o.ConflictsWith}, {"before", o.Before}, {"after", o.After}} {
+		seen := make(map[string]bool, len(l.ids))
+		for _, id := range l.ids {
+			if id == o.ID {
+				return invalid("%s names the option itself, %q", l.name, id)
+			}
+			if seen[id] {
+				return invalid("%s names %q twice", l.name, id)
+			}
+			seen[id] = true
+		}
+	}
 	if o.Weight < MinWeight || o.Weight > MaxWeight {
 		return invalid("weight %d outside %d..%d", o.Weight, MinWeight, MaxWeight)
 	}
@@ -128,6 +162,21 @@ func ValidateOption(o PreambleOption) error {
 		}
 	}
 	return nil
+}
+
+// scalar reports whether v is nil, a bool, a string (json.Number too) or a number.
+func scalar(v any) bool {
+	if v == nil {
+		return true
+	}
+	switch reflect.TypeOf(v).Kind() {
+	case reflect.Bool, reflect.String,
+		reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64,
+		reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64,
+		reflect.Float32, reflect.Float64:
+		return true
+	}
+	return false
 }
 
 // validNamespace reports whether ns is one or more dot-separated valid
