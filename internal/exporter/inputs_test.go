@@ -55,15 +55,26 @@ func TestPDFPipeline_PlacesTheFilesACustomPreambleReads(t *testing.T) {
 	}
 }
 
-// Lua in a file the preamble reads stops the export before TeX, as it does in the preamble.
+// Lua in a file the preamble reads stops the export before TeX, as it does in the preamble, and
+// so does reading as TeX a file placed as something else.
 func TestPDFPipeline_UnsafeInputNeverRunsTeX(t *testing.T) {
-	files := inputProject("png")
-	files["macros/deep.tex"] = `\directlua{os.exit()}`
-	s, dir := plProject(t, files)
-	tex := &fakeTex{}
-	res := plPipeline(t, s, tex, 1).Run(context.Background(), plCustom(plProfile(plCompMerged)), nil)
-	if !errors.Is(res.Err, ErrPreflightBlocked) || len(tex.mains()) != 0 || len(buildEntries(t, dir)) != 0 {
-		t.Errorf("Err = %v, runs %v, build %v", res.Err, tex.mains(), buildEntries(t, dir))
+	for name, edit := range map[string]map[string]string{
+		"input":        {"macros/deep.tex": `\directlua{os.exit()}`},
+		"image":        {"evil.pdf": `\directlua{os.exit()}`, "preambles/custom.tex": `\newcommand\x{\includegraphics{evil.pdf}}\InputIfFileExists{evil.pdf}{}{}`},
+		"bibliography": {"evil.bib": `\directlua{os.exit()}`, "preambles/custom.tex": `\newcommand\x{\addbibresource{evil.bib}}\makeatletter\@@input evil.bib `},
+	} {
+		t.Run(name, func(t *testing.T) {
+			files := inputProject("png")
+			for k, v := range edit {
+				files[k] = v
+			}
+			s, dir := plProject(t, files)
+			tex := &fakeTex{}
+			res := plPipeline(t, s, tex, 1).Run(context.Background(), plCustom(plProfile(plCompMerged)), nil)
+			if !errors.Is(res.Err, ErrPreflightBlocked) || len(tex.mains()) != 0 || len(buildEntries(t, dir)) != 0 {
+				t.Errorf("Err = %v, runs %v, build %v", res.Err, tex.mains(), buildEntries(t, dir))
+			}
+		})
 	}
 }
 

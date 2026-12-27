@@ -98,6 +98,57 @@ func TestAssetRule_FileTypeTheBuildDoesNotCopy(t *testing.T) {
 	})
 }
 
+// Every command that reads a file as TeX (review of PR #249): a TeX file is collected and checked,
+// and any other type is an error, so a file placed as an image or a bibliography cannot be run.
+func TestOptionalReads(t *testing.T) {
+	t.Parallel()
+	root := astProject(t, "m/ok.tex", "evil.pdf", "evil.bib", "assets/evil.png")
+	for _, cmd := range []string{
+		`\InputIfFileExists{%s}{}{}`,
+		`\makeatletter\@@input %s `,
+		`\makeatletter\@input{%s}`,
+		`\makeatletter\@iinput{%s}`,
+		`\makeatletter\@input@{%s}`,
+		`\openin3=%s `,
+		`\openin 3 {%s}`,
+		`\ExplSyntaxOn\file_input:n{%s}`,
+		`\ExplSyntaxOn\file_if_exist_input:nTF{%s}{}{}`,
+		`\ExplSyntaxOn\file_get:nnN{%s}{}\x`,
+		`\ExplSyntaxOn\ior_open:Nn\g_my_ior{%s}`,
+		"\\begin{verbatim}\n\\input{%s}\n\\end{verbatim}",
+	} {
+		read := func(file string) string { return strings.Replace(cmd, "%s", file, 1) }
+		if got, _ := CollectTexInputs(root, read("m/ok")); len(got) != 1 || got[0].Path != "m/ok.tex" || !got[0].TeX {
+			t.Errorf("%s: collected %+v, want m/ok.tex as TeX", cmd, got)
+		}
+		for _, file := range []string{"m/ok", "missing"} {
+			if d := checkAstTex(root, read(file)); len(d) != 0 {
+				t.Errorf("%s: %+v, want nothing", read(file), d)
+			}
+		}
+		for _, file := range []string{"evil.pdf", "evil.bib", "assets/evil.png"} {
+			d := checkAstTex(root, `\includegraphics{evil.pdf}\addbibresource{evil.bib}`+read(file))
+			if len(d) != 1 || !strings.Contains(d[0].Message, "as TeX") || !strings.Contains(d[0].Message, file) {
+				t.Errorf("%s: %+v, want one error", read(file), d)
+			}
+		}
+		if d := checkAstTex(root, "% "+strings.ReplaceAll(read("evil.pdf"), "\n", "")); len(d) != 0 {
+			t.Errorf("commented %s: %+v, want nothing", cmd, d)
+		}
+	}
+	if d := checkAstTex(root, `\IfFileExists{evil.pdf}{}{}`); len(d) != 0 {
+		t.Errorf("\\IfFileExists reads nothing: %+v", d)
+	}
+}
+
+func TestInputClashes_NamesThatDifferOnlyInCase(t *testing.T) {
+	t.Parallel()
+	d := inputClashes([]TexInput{{Path: "macros/Style.tex"}, {Path: "macros/a.tex"}, {Path: "macros/style.tex"}}, nil)
+	if len(d) != 1 || d[0].FilePath != "macros/style.tex" || d[0].Severity != SeverityError {
+		t.Errorf("diagnostics = %+v, want one error on macros/style.tex", d)
+	}
+}
+
 func TestInputNameClash(t *testing.T) {
 	t.Parallel()
 	gen := []string{"custom.tex", "main-one.tex"}

@@ -15,7 +15,7 @@ import (
 type TexInput struct {
 	// Path is the clean, slash-separated, project-relative path.
 	Path string
-	// TeX is set for a file read by \input or \include. Such a file is TeX like the preamble
+	// TeX is set for a file read by \input, \include or another command of optionalReads. Such a file is TeX like the preamble
 	// itself, so the preamble rules run on it too.
 	TeX bool
 	// Source is the content of a TeX file, and "" for any other file.
@@ -34,7 +34,90 @@ var texInputTypes = map[string][]string{
 	`\addbibresource`:  {".bib"},
 }
 
-var texSourceTypes = []string{".tex", ".ltx", ".sty", ".cls", ".clo", ".def", ".cfg", ".tikz", ".pgf", ""}
+var texSourceTypes = []string{".tex", ".ltx", ".sty", ".cls", ".clo", ".def", ".cfg", ".tikz", ".pgf", ".pdf_tex", ""}
+
+// optionalReads returns the literal file arguments of every command of src that reads a file as
+// TeX and that texFileRefs does not return at the same place: \InputIfFileExists, \@input,
+// \@@input, \@iinput, \@input@, \openin, the expl3 \file_input, \file_get and \ior_open families,
+// and any \input or \include that Lex hides in verbatim material. PF-DOC-006 accepts them with a
+// literal name, so a file placed for \includegraphics or \addbibresource could be run through
+// them unchecked. TeX goes on when some of these files are missing, so a missing one is no error.
+//
+// The source is read with LexRaw, as PF-DOC-006 does, but `%` comments are left out: the files of
+// a commented-out line are not part of the book.
+func optionalReads(src string) []texFileRef {
+	type pos struct{ line, col int }
+	comments := map[int]int{} // line -> column of its first comment
+	toks := Lex(src)
+	for _, t := range toks {
+		if _, seen := comments[t.Line]; t.Kind == Comment && !seen {
+			comments[t.Line] = t.Column
+		}
+	}
+	strict := map[pos]bool{}
+	for _, r := range texFileRefs(toks) {
+		strict[pos{r.line, r.col}] = true
+	}
+
+	var out []texFileRef
+	a := newDocAnalysis(src)
+	for i, u := range a.us {
+		if u.kind != uCmd || strict[pos{u.line, u.col}] {
+			continue
+		}
+		if c, ok := comments[u.line]; ok && c <= u.col {
+			continue
+		}
+		cmd, arg, ok := a.texRead(i)
+		if ok {
+			out = append(out, texFileRef{cmd: cmd, arg: arg, line: u.line, col: u.col})
+		}
+	}
+	return out
+}
+
+// texRead returns the name and the literal file argument of the command at unit i when it is one
+// that reads a file as TeX. ok is false for any other command and for an argument that is not
+// literal, which PF-DOC-006 reports.
+func (a *docAnalysis) texRead(i int) (cmd, arg string, ok bool) {
+	cmd, at := a.commandName(i)
+	bare, isFile := fileCommands[cmd]
+	expl, _ := a.expl3Name(i)
+	name := strings.TrimLeft(expl, "_")
+	switch {
+	case cmd == `\IfFileExists`: // does not read it
+		return "", "", false
+	case isFile:
+	case cmd == `\openin`:
+		if at, ok = a.literalStream(at); !ok {
+			return "", "", false
+		}
+		if at = a.skipSpace(at); at < len(a.us) && isChar(a.us[at], '=') {
+			at++
+		}
+		bare = true
+	case isExplInput(expl), strings.HasPrefix(name, "file_get:"):
+		cmd, at = `\`+expl, a.explNext(i, expl)
+	case strings.HasPrefix(name, "ior_open:"):
+		cmd, at = `\`+expl, a.explNext(i, expl)
+		for at < len(a.us) && a.us[at].kind != uBegin { // the stream
+			at++
+		}
+	default:
+		return "", "", false
+	}
+	end, ok := a.fileArg(at, bare)
+	if !ok {
+		return "", "", false
+	}
+	var b strings.Builder
+	for _, u := range a.us[at:end] {
+		if u.kind == uChar {
+			b.WriteRune(u.r)
+		}
+	}
+	return cmd, strings.TrimSpace(b.String()), true
+}
 
 // placeableType reports whether the build places file when cmd reads it.
 func placeableType(cmd, file string) bool {
@@ -53,8 +136,8 @@ func typesList(cmd string) string {
 }
 
 // CollectTexInputs returns every project file that source, the text of a custom preamble, reads
-// with a command PF-AST-004 checks (see AssetRule), following \input and \include into the files
-// they name. Files are sorted by path, each once, and all of them resolve inside projectRoot. A
+// with a command PF-AST-004 checks (see AssetRule) or one of optionalReads, following those that
+// read TeX into the files they name. Files are sorted by path, each once, and all of them resolve inside projectRoot. A
 // reference that PF-AST-004 reports is left out: that error already stops the export.
 //
 // The diagnostics are PF-AST-004 errors for files that exist but cannot be read.
@@ -65,12 +148,17 @@ func CollectTexInputs(projectRoot, source string) ([]TexInput, []PreFlightDiagno
 	found := map[string]*TexInput{}
 	var diags []PreFlightDiagnostic
 	for queue := []string{source}; len(queue) > 0; queue = queue[1:] {
-		for _, ref := range texFileRefs(Lex(queue[0])) {
+		strict := texFileRefs(Lex(queue[0]))
+		for i, ref := range append(strict, optionalReads(queue[0])...) {
 			if strings.Contains(ref.arg, "^^") {
 				continue
 			}
-			file, st, _ := r.firstCandidate(texCandidates(ref.cmd, ref.arg))
-			if st != resolveFound || !placeableType(ref.cmd, file) {
+			kind := ref.cmd // the command whose candidates and types apply
+			if i >= len(strict) || kind == `\include` {
+				kind = `\input`
+			}
+			file, st, _ := r.firstCandidate(texCandidates(kind, ref.arg))
+			if st != resolveFound || !placeableType(kind, file) {
 				continue
 			}
 			file = path.Clean(file)
@@ -79,7 +167,7 @@ func CollectTexInputs(projectRoot, source string) ([]TexInput, []PreFlightDiagno
 				in = &TexInput{Path: file}
 				found[file] = in
 			}
-			if in.TeX || (ref.cmd != `\input` && ref.cmd != `\include`) {
+			if in.TeX || kind != `\input` {
 				continue
 			}
 			in.TeX = true
@@ -124,10 +212,23 @@ func InputNameClash(p string, generated []string) string {
 }
 
 // inputClashes reports, as PF-AST-004 errors, the inputs that cannot be placed next to the
-// generated files.
+// generated files, or next to each other: two names that differ only in case are one file on
+// Windows and macOS.
 func inputClashes(inputs []TexInput, generated []string) []PreFlightDiagnostic {
 	var out []PreFlightDiagnostic
+	seen := map[string]string{}
 	for _, in := range inputs {
+		low := strings.ToLower(in.Path)
+		if other, dup := seen[low]; dup {
+			out = append(out, PreFlightDiagnostic{
+				RuleCode:   astRuleCode,
+				Severity:   SeverityError,
+				FilePath:   in.Path,
+				Message:    fmt.Sprintf("the custom preamble reads %q and %q, which differ only in upper and lower case", other, in.Path),
+				Suggestion: "write the name the same way everywhere, or rename one of the files",
+			})
+		}
+		seen[low] = in.Path
 		if g := InputNameClash(in.Path, generated); g != "" {
 			out = append(out, PreFlightDiagnostic{
 				RuleCode:   astRuleCode,

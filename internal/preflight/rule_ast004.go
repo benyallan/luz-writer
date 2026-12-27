@@ -44,7 +44,8 @@ import (
 //     that escapes the project is reported even when a later one exists
 //     inside it. The primitive form `\input file` is read too. The build
 //     places the file it finds (CollectTexInputs), so a file of a type it
-//     does not place (texInputTypes) is reported.
+//     does not place (texInputTypes) is reported. The other commands that
+//     read a file as TeX (optionalReads) are checked for its type only.
 //
 // Paths are resolved with fsutil.SafeJoin against Input.ProjectRoot, so a
 // traversal, an absolute or rooted path, a Windows drive or UNC alias, a
@@ -219,6 +220,20 @@ func checkTexFiles(r *assetResolver, in Input) []PreFlightDiagnostic {
 			report(fmt.Sprintf("%s file %q "+astAbsLinkMsg, ref.cmd, c, r.absLink), astAbsLinkSuggestion)
 		default:
 			report(fmt.Sprintf("%s file %q cannot be checked: %s", ref.cmd, c, fsReason(err)), astMissingSuggestion)
+		}
+	}
+	for _, ref := range optionalReads(in.Source) {
+		c, st, _ := r.firstCandidate(texCandidates(`\input`, ref.arg))
+		if st == resolveFound && !placeableType(`\input`, c) {
+			out = append(out, PreFlightDiagnostic{
+				RuleCode:   astRuleCode,
+				Severity:   SeverityError,
+				FilePath:   in.FilePath,
+				Line:       ref.line,
+				Column:     ref.col,
+				Message:    fmt.Sprintf("%s reads %q as TeX, but its type is not a TeX one", ref.cmd, c),
+				Suggestion: "use a file of one of these types: " + typesList(`\input`),
+			})
 		}
 	}
 	return out
