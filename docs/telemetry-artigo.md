@@ -28,6 +28,19 @@ with SCAD. Newest batch first. Update it at the end of every batch, in a few lin
 
 ## Batches
 
+### Batch 29: 2026-12-27 (19:08 to 19:43), two false alarms of the preamble safety check are gone
+- **PRs:** #267 (1 code; +209 / -29)
+- **Cards closed:** LW-129, LW-121; new: LW-299, LW-300 (two older gaps in the same check)
+- **Decisions:** the `|` is allowed only in column specifications, not everywhere as LW-121 asked; the reviewer agreed (D-21)
+- **Challenges and reviews:** 1 of 1 approved in the second review.
+  - Review 1 found a real hole: a comment before the command made a pipe filename look like a table column. The author's tests and
+    mutations had not shown it.
+  - Fixing it showed that an encoded line end (`^^M`) hides code in the same way, also on main.
+  - The reviewer compared main and the branch over 9 million generated sources, and so found the second older gap.
+  - A typing mistake in a command opened a shell that waited for input, and cost over 3 minutes.
+- **Effort:** about 34 min of wall-clock time; 2 human prompts; 43 API calls; output 58 k / cache write 0.77 M / cache read 8.9 M
+- **Not verified:** the check in the app window
+
 ### Batch 28: 2026-12-27 (18:49 to 18:56), the empty-title warning is true in every format
 - **PRs:** #265 (1 code; +5 / -4)
 - **Cards closed:** LW-298
