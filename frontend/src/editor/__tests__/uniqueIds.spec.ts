@@ -1,8 +1,8 @@
 import { Editor, type JSONContent } from '@tiptap/core'
 import { closeHistory } from '@tiptap/pm/history'
 import { TextSelection } from '@tiptap/pm/state'
-import type { Slice } from '@tiptap/pm/model'
-import { afterEach, describe, expect, it } from 'vitest'
+import { Node as PMNode, type Slice } from '@tiptap/pm/model'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { schemaExtensions } from '../schema'
 
 // LW-257: no edit leaves two places with one id, which Go refuses to save.
@@ -154,6 +154,34 @@ describe('ids stay unique (LW-257)', () => {
     expect(editor.getJSON().content![1]!.content![0]!.marks![0]!.attrs!.anchorId).toBe('s1')
     expect(editor.state.selection.from).toBe(3)
     expect(editor.state.storedMarks?.map((m) => m.type.name)).toEqual(['bold'])
+  })
+
+  it('plain text put in the middle of a span leaves the anchor in the first half', () => {
+    const editor = makeEditor({ type: 'paragraph', content: [text('abcd', span({ anchorId: 's1', role: 'term' }))] })
+    editor.view.dispatch(editor.state.tr.insert(3, editor.schema.text('X')))
+    expect(ids(editor)).toEqual(['s1'])
+    const [a, x, b] = editor.getJSON().content![0]!.content!
+    expect([a!.text, x!.text, b!.text]).toEqual(['ab', 'X', 'cd'])
+    expect(a!.marks![0]!.attrs!.anchorId).toBe('s1')
+    expect(b!.marks![0]!.attrs).toMatchObject({ anchorId: null, role: 'term' })
+  })
+
+  // LW-269: a scan of the whole book on every key is too slow.
+  it('typing and deleting do not scan the document', () => {
+    const editor = makeEditor(para('one', { anchorId: 'a1' }), { type: 'paragraph', content: [text('two', span({ anchorId: 's1' })), text(' three'), note('note')] })
+    const scan = vi.spyOn(PMNode.prototype, 'descendants')
+    try {
+      const { view } = editor
+      view.dispatch(view.state.tr.insertText('X', 2)) // in a block with an anchor
+      view.dispatch(view.state.tr.insertText('Y', 12)) // after the span
+      view.dispatch(view.state.tr.delete(2, 3))
+      view.dispatch(view.state.tr.delete(4, 6)) // joins the two blocks
+      expect(scan.mock.contexts.filter((n) => (n as PMNode).type.name === 'doc')).toHaveLength(0)
+      view.dispatch(view.state.tr.replace(0, 0, copy(editor, 0, 4)))
+      expect(scan.mock.contexts.some((n) => (n as PMNode).type.name === 'doc')).toBe(true)
+    } finally {
+      scan.mockRestore()
+    }
   })
 
   it('content set by the host is left as it is', () => {

@@ -300,13 +300,13 @@ func blankUnit(u wsvc.ResolvedUnit, docs map[string]ast.NodeDocument) bool {
 }
 
 // prints reports whether block or inline node n puts something in the book (LW-263): text other
-// than spaces, a footnote, an image, a scene break, a table, a table of contents entry with a
+// than spaces, underlined or struck spaces, a generated cross-reference, a footnote, an image, a scene break, a table, a table of contents entry with a
 // title of its own, or a chapter or section, even one with an empty title. Empty paragraphs,
 // lists and quotes do not. Any other node counts as printing, so nothing is skipped by mistake.
 func prints(n ast.Node) bool {
 	switch n.Type {
 	case ast.NodeText:
-		return strings.TrimSpace(n.Text) != ""
+		return strings.TrimSpace(n.Text) != "" || slices.ContainsFunc(n.Marks, drawsOnSpaces)
 	case ast.NodeHardBreak:
 		return false
 	case ast.NodeBulletList, ast.NodeOrderedList, ast.NodeListItem:
@@ -315,6 +315,9 @@ func prints(n ast.Node) bool {
 		if _, section := tocLevelByRole[a.Role]; section {
 			return true
 		}
+		if a.Role != "" && !(ast.CoreRoles{}).IsBlockRole(a.Role) {
+			return true // a plugin's role: its macro may print by itself
+		}
 		if a.IncludeInToc && a.TocTitle != nil && strings.TrimSpace(*a.TocTitle) != "" {
 			return true
 		}
@@ -322,6 +325,18 @@ func prints(n ast.Node) bool {
 		return true
 	}
 	return slices.ContainsFunc(n.Content, prints)
+}
+
+// drawsOnSpaces reports whether mark m prints something over text that is only spaces: a line, or a
+// reference that TeX generates in place of the text.
+func drawsOnSpaces(m ast.Mark) bool {
+	switch m.Type {
+	case ast.MarkUnderline, ast.MarkStrike:
+		return true
+	case ast.MarkCrossRef:
+		return m.Attrs["displayMode"] != "selection"
+	}
+	return false
 }
 
 // blankUnitWarning is the PF-RUN-000 warning of a unit with nothing to print; output is what

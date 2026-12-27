@@ -1,7 +1,7 @@
 import { Extension } from '@tiptap/core'
 import { Plugin, PluginKey, Selection, type EditorState, type Transaction } from '@tiptap/pm/state'
 import type { Mark, Node as PMNode } from '@tiptap/pm/model'
-import { Mapping } from '@tiptap/pm/transform'
+import { Mapping, ReplaceStep } from '@tiptap/pm/transform'
 import { newUlid } from '../../utils/ulid'
 
 /*
@@ -39,6 +39,33 @@ function ownId(node: PMNode): [Kind, string] | undefined {
   return typeof id === 'string' && id !== '' ? [kind, id] : undefined
 }
 
+function spanAnchorOf(node: PMNode | null): string | undefined {
+  const id: unknown = node ? spanOf(node)?.attrs.anchorId : undefined
+  return typeof id === 'string' && id !== '' ? id : undefined
+}
+
+/**
+ * Whether these edits can have left an id in two places. Scanning a long book takes milliseconds,
+ * too much for every key (LW-269), so plain typing and deleting is told apart here: it brings no
+ * id and does not cut a span with an anchor in two. Any other edit may repeat one.
+ */
+export function mayRepeatIds(transactions: readonly Transaction[]): boolean {
+  return transactions.some((tr) =>
+    tr.steps.some((step, i) => {
+      if (!(step instanceof ReplaceStep)) return true
+      let brings = false
+      step.slice.content.descendants((node) => {
+        brings ||= ownId(node) !== undefined || spanAnchorOf(node) !== undefined
+        return !brings
+      })
+      if (brings) return true
+      const doc = tr.docs[i]!
+      const left = spanAnchorOf(doc.resolve(step.from).nodeBefore)
+      return left !== undefined && left === spanAnchorOf(doc.resolve(step.to).nodeAfter)
+    }),
+  )
+}
+
 /** Every place that holds an id, by kind and id, in document order. */
 function placesOf(doc: PMNode): Map<string, Place[]> {
   const places = new Map<string, Place[]>()
@@ -55,8 +82,8 @@ function placesOf(doc: PMNode): Map<string, Place[]> {
     const own = ownId(node)
     if (own) add(own[0], own[1], { from: pos, to: pos + node.nodeSize, span: null })
     if (!node.isInline || !parent) return
-    const id: unknown = spanOf(node)?.attrs.anchorId
-    if (typeof id !== 'string' || id === '') return
+    const id = spanAnchorOf(node)
+    if (id === undefined) return
     const run = runs.get(parent)
     if (run && run.id === id && run.place.to === pos) {
       run.place.to = pos + node.nodeSize
@@ -134,6 +161,7 @@ export const UniqueIdsExtension = Extension.create({
         key: new PluginKey('luzUniqueIds'),
         appendTransaction: (transactions, old, state) => {
           if (!transactions.some((tr) => tr.docChanged) || transactions.some((tr) => tr.getMeta('preventUpdate') === true)) return null
+          if (!mayRepeatIds(transactions)) return null
           return uniqueIdsTransaction(transactions, old, state)
         },
       }),

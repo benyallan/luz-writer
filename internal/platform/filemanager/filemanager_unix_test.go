@@ -28,15 +28,43 @@ func TestShowItemsArgs_EscapesThePath(t *testing.T) {
 // With no file manager on D-Bus, the parent directory is opened: never the path itself.
 func TestReveal_FallsBackToTheParentDirectory(t *testing.T) {
 	bin, out := t.TempDir(), filepath.Join(t.TempDir(), "args")
-	script := func(name, body string) {
+	writeScripts(t, bin, map[string]string{"dbus-send": "exit 1", "xdg-open": recordArgs(out)})
+	wantParentOpened(t, out)
+}
+
+// LW-269: a session bus that does not answer asked no file manager, so the folder is opened.
+func TestReveal_BusThatHangsFallsBackToTheParentDirectory(t *testing.T) {
+	shortTimeouts(t)
+	bin, out := t.TempDir(), filepath.Join(t.TempDir(), "args")
+	writeScripts(t, bin, map[string]string{"dbus-send": "exec /bin/sleep 5", "xdg-open": recordArgs(out)})
+	wantParentOpened(t, out)
+}
+
+// recordArgs is a script that writes its arguments to out in one step.
+func recordArgs(out string) string {
+	return `printf '%s' "$*" > "` + out + `.tmp" && /bin/mv "` + out + `.tmp" "` + out + `"`
+}
+
+// writeScripts makes the scripts (name to body) the only programs on PATH.
+func writeScripts(t *testing.T, bin string, scripts map[string]string) {
+	t.Helper()
+	for name, body := range scripts {
 		if err := os.WriteFile(filepath.Join(bin, name), []byte("#!/bin/sh\n"+body+"\n"), 0o755); err != nil {
 			t.Fatal(err)
 		}
 	}
-	script("dbus-send", "exit 1")
-	script("xdg-open", `printf '%s' "$*" > "`+out+`.tmp" && /bin/mv "`+out+`.tmp" "`+out+`"`)
 	t.Setenv("PATH", bin)
+}
 
+func shortTimeouts(t *testing.T) {
+	t.Helper()
+	items, bus := showItemsTimeout, busTimeout
+	showItemsTimeout = 100 * time.Millisecond
+	t.Cleanup(func() { showItemsTimeout, busTimeout = items, bus })
+}
+
+func wantParentOpened(t *testing.T, out string) {
+	t.Helper()
 	if err := Reveal("/books/exports/bundle"); err != nil {
 		t.Fatal(err)
 	}
@@ -57,16 +85,12 @@ func TestReveal_FallsBackToTheParentDirectory(t *testing.T) {
 
 // A file manager that is slow to answer was asked already: no second window is opened.
 func TestReveal_SlowFileManagerGetsNoSecondWindow(t *testing.T) {
-	old := showItemsTimeout
-	showItemsTimeout = 100 * time.Millisecond
-	t.Cleanup(func() { showItemsTimeout = old })
+	shortTimeouts(t)
 	bin, out := t.TempDir(), filepath.Join(t.TempDir(), "called")
-	for name, body := range map[string]string{"dbus-send": "exec /bin/sleep 5", "xdg-open": `: > "` + out + `"`} {
-		if err := os.WriteFile(filepath.Join(bin, name), []byte("#!/bin/sh\n"+body+"\n"), 0o755); err != nil {
-			t.Fatal(err)
-		}
-	}
-	t.Setenv("PATH", bin)
+	writeScripts(t, bin, map[string]string{
+		"dbus-send": `case "$*" in *DBus.GetId) exit 0;; esac; exec /bin/sleep 5`,
+		"xdg-open":  `: > "` + out + `"`,
+	})
 	if err := Reveal("/books/exports/book.pdf"); err != nil {
 		t.Fatal(err)
 	}
