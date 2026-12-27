@@ -97,6 +97,9 @@ type ruleSet struct {
 	refs Rule
 	// links (PF-LNK-007) runs once on the documents of the composition.
 	links Rule
+	// structure (PF-STR-008) runs once on the documents of the composition, for a profile that
+	// goes through TeX.
+	structure Rule
 	// generated rules run on every generated TeX file. PF-DOC-006 is not
 	// one of them: generated files hold \documentclass and
 	// \begin{document} by design.
@@ -110,6 +113,7 @@ func defaultRules() ruleSet {
 		assets:    AssetRule{},
 		refs:      ReferenceRule{},
 		links:     LinkSchemeRule{},
+		structure: StructureRule{},
 		generated: []Rule{EngineCompatRule{}, PackageOrderRule{}, SyntaxRule{}},
 	}
 }
@@ -152,6 +156,9 @@ func NewRunner(ws Reader, comp CompositionResolver, opts ...Option) *Runner {
 //     such file (CollectTexInputs).
 //   - solver and plugin_preset: only PF-AST-004 and PF-REF-005, on the
 //     composition.
+//
+// For any source, PF-LNK-007 runs on the composition, and so does PF-STR-008 when the profile
+// goes through TeX.
 //
 // PF-AST-004 runs once, on the documents of every unit. PF-REF-005 runs
 // once per unit, with Input.Docs holding every content document of the
@@ -270,6 +277,10 @@ func (r *Runner) Run(ctx context.Context, profile domain.ExportProfile) (Report,
 	in.Docs = unitDocs(live, byID)
 	out = append(out, r.rules.assets.Check(in)...)
 	out = append(out, r.rules.links.Check(in)...)
+	if profile.UsesTeX() {
+		in.CustomPreamble = custom
+		out = append(out, r.rules.structure.Check(in)...)
+	}
 
 	// PF-REF-005 once per unit.
 	for _, u := range live {

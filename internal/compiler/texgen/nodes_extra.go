@@ -246,7 +246,7 @@ func assetPathTeX(p string) (string, error) {
 // quotes and block attrs work inside items. Nesting is bounded by LaTeX, not
 // checked here: at most 4 itemize and 4 enumerate levels, and 6 list levels
 // in total, quote environments included ("Too deeply nested" beyond that;
-// limits are left to a preflight/texgen follow-up). An item whose content starts
+// PF-STR-008 reports it before the export). An item whose content starts
 // with '[' gets \item{} so the text is not read as \item's optional label.
 // orderedList.start (an integer, default 1) other than 1 sets the counter of
 // the current enumerate level. A list with no listItem, or a child that is
