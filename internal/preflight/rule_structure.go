@@ -15,7 +15,8 @@ import (
 //     which every export format refuses (D-32);
 //   - a warning for a sectioning title (a paragraph or heading with such a role, or a heading with
 //     no role) with no text: it prints an empty heading and, with includeInToc and no tocTitle,
-//     a blank line in the table of contents. Footnotes are not title text;
+//     has no name to show in the table of contents (a PDF leaves a blank line for the levels it
+//     lists, an EPUB shows "Untitled"). Footnotes are not title text;
 //   - lists nested too deep, which stop LaTeX with "Too deeply nested". Only when Input.TeX is set.
 //
 // LaTeX allows strMaxSameList levels of itemize, as many of enumerate, and strMaxListDepth levels
@@ -71,7 +72,7 @@ func (StructureRule) Check(in Input) []PreFlightDiagnostic {
 			case isSectionTitle(n, a) && !hasTitleText(n):
 				problem := "is a title with no text: it prints an empty heading"
 				if a.IncludeInToc && (a.TocTitle == nil || strings.TrimSpace(*a.TocTitle) == "") {
-					problem += " and leaves a blank line in the table of contents"
+					problem += " and has no name to show in the table of contents"
 				}
 				report(SeverityWarning, problem, strTitleSuggestion)
 			}

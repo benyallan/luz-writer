@@ -210,7 +210,7 @@ func TestStructureRule_EmptyTitle(t *testing.T) {
 	cases := []struct {
 		name       string
 		n          ast.Node
-		warn, line bool // line: the message names the blank line in the contents
+		warn, line bool // line: the message names the table of contents
 	}{
 		{"chapter", block(ast.NodeParagraph, chapter), true, false},
 		{"heading", block(ast.NodeHeading, nil), true, false},
@@ -234,7 +234,7 @@ func TestStructureRule_EmptyTitle(t *testing.T) {
 				continue
 			}
 			if len(got) != 1 || got[0].Severity != SeverityWarning || !strings.Contains(got[0].Message, "title with no text") ||
-				strings.Contains(got[0].Message, "blank line in the table of contents") != c.line {
+				strings.Contains(got[0].Message, "no name to show in the table of contents") != c.line {
 				t.Errorf("%s, tex %v: got %+v", c.name, tex, got)
 			}
 		}
