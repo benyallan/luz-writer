@@ -242,7 +242,15 @@ func TestAtomicWriteFile_ConcurrentWritersSamePath(t *testing.T) {
 		wg.Add(1)
 		go func(p string) {
 			defer wg.Done()
-			errs <- AtomicWriteFile(path, []byte(p), 0o644)
+			start := time.Now()
+			err := AtomicWriteFile(path, []byte(p), 0o644)
+			// On Windows the others can keep the file busy for the whole renameRetryTime on a slow
+			// machine. Giving up after that is what AtomicWriteFile promises; sooner is a failure.
+			if IsInUse(err) && time.Since(start) >= renameRetryTime*9/10 {
+				t.Logf("a writer gave up: %v", err)
+				err = nil
+			}
+			errs <- err
 		}(p)
 	}
 	// Readers run alongside and must only ever see a complete payload.
