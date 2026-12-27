@@ -394,8 +394,14 @@ func TestDocumentBoundaryRule_LW129(t *testing.T) {
 		"\\verbatiminput%\\begin{tabular}\n{|touch x}", "\\multicolumn{1%{\n}{l}{}\\verbatiminput%}\n{|touch x}",
 		"\\verbatiminput% \\multicolumn{1}\n{|touch x}", "\\verbatiminput%\\newcolumntype{L}\n{|touch x}",
 		"\\verbatiminput^^M\\begin{tabular}\n{|touch x}", "\\verbatiminput^^25\\begin{tabular}\n{|touch x}",
-		"\\multicolumn{1^^M{\n}{l}{}\\verbatiminput^^M}\n{|touch x}",
 		`\newcolumntype{L}{l\lstinputlisting[a]|x}`,
+		// LW-300: the text of a comment is not what stands before the `|`.
+		"\\verbatiminput{%a\n|touch x}", "\\verbatiminput{%a\n  % b \\left\n\n %c\r\n \"|touch x}", "\\verbatiminput{^^25a\n|touch x}",
+		"\\verbatiminput{50\\%%a\n|touch x}",
+		"c%\n|c", // `%` may be an ordinary character, so both readings count
+		// LW-299: TeX drops the rest of the line after an encoded end of line.
+		"\\input^^M{a}\n{\\romannumeral0|x}", "\\usepackage^^M{a}\n{\\romannumeral0|x}", "\\usepackage[a^^M]{b}\n]{\\romannumeral0|x}",
+		"\\usepackage{embed^^Mxx\nfile}", "\\usepackage{a4,^^M}\nembedfile}", "\\input^^0d{a}\n{b}", "\\verbatiminput^^A\\begin{tabular}\n{|touch x}",
 		`\newcolumntype{|x}{l}`, `\multicolumn{1}{l}{|x}`, `\begin{tabular}{l}{|x}`, `\begin{center}{|x}`,
 		`\begin{tabular*}{|x}{l}`, `\begin{tabular}[|x]{l}`, `\newcolumntype{L}{l\foo*{3}{|x}}`, `\end{tabular}{|x}`,
 	} {
@@ -457,6 +463,9 @@ func TestDocumentBoundaryRule_Allowlisted(t *testing.T) {
 		`\begin{tabular}{|*{3}{p{1cm}|}}`,
 		`\begin{tabular}{*{2}{|c}|}`,
 		`\multicolumn{2}{|c|}{x}`,
+		"\\catcode`\\^^M=13 \\lccode`\\^^A=1 \\typeout{a^^Jb^^I}",
+		"\\newcommand\\x{% a|b\n}",
+		"$a%x\n|b$ $\\left% x\n|b\\right|$ c|%x\n|c",
 		"50\\% \\multicolumn{2}{|c|}{x}% note\n\\begin{tabular}{|l|}",
 	} {
 		if got := checkDoc(src); got != nil {
@@ -557,6 +566,8 @@ func TestDocumentBoundaryRule_LargeInputs(t *testing.T) {
 		"\\def\\x{" + strings.Repeat("\\def\\y{", n),
 		strings.Repeat("\\use:c{", n),
 		strings.Repeat("%\\openout%\n", n),
+		strings.Repeat("%a\n|", n),
+		strings.Repeat("%|\n", n) + strings.Repeat("|", n),
 		strings.Repeat("\\multicolumn{1}{", n) + strings.Repeat("}", n),
 		"\\newcolumntype{L}{" + strings.Repeat("*{", n) + strings.Repeat("}", n) + "}",
 		strings.Repeat("\\exp_args:Ncccc", n),
@@ -668,6 +679,9 @@ func TestDocumentBoundaryRule_TeXProof(t *testing.T) {
 		{"pdflatex", "\\usepackage{xcolor}\\usepackage[colorlinks=true,linkcolor=red!50!black,pdftitle={Luz Writer: a guide}]{hyperref}\\usepackage[%\n  a4paper,%\n  margin=2cm%\n]{geometry}", pin, true},
 		// LW-129 and LW-121: a comment joins the lines of a name, and column rules.
 		{"pdflatex", "\\usepackage{embed%\nfile}", `Package: embedfile`, false},
+		{"pdflatex", "\\input^^M{chapters/x}\n{\\romannumeral0|x}", pin, false},
+		{"lualatex", "\\usepackage{a4,^^M}\nembedfile}", `Package: embedfile`, false},
+		{"pdflatex", "\\def\\reader#1{\\csname @@input\\endcsname#1 }\\reader{%a\n|x}", pin, false},
 		{"pdflatex", "\\usepackage{amsmath,% maths\n  amssymb}\\AtBeginDocument{$\\blacksquare$}", `Undefined control`, true},
 		{"pdflatex", `\usepackage{array}\newcolumntype{L}{p{3cm}|}\AtBeginDocument{\begin{tabular}{|l|*{2}{c|}L}a&b&c&d\end{tabular}}`, pin, true},
 	}
