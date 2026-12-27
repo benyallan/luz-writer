@@ -42,6 +42,12 @@ function clearDropHighlight(): void {
   dropInside.value = false
 }
 
+// An engine can skip the last dragleave, and dragend reaches only the dragged row: every row
+// starts from zero when the drag ends anywhere (LW-219).
+watch(ctx.dragId, (id) => {
+  if (id === null) clearDropHighlight()
+})
+
 const draft = ref('')
 const input = ref<HTMLInputElement | null>(null)
 

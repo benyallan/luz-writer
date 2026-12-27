@@ -251,6 +251,44 @@ describe('LayoutRenderer', () => {
     expect(w.find('[data-testid="luz-dropzone"]').exists()).toBe(false)
   })
 
+  it("shows no edge highlight for a group's only tab over its own edge (LW-231)", async () => {
+    const w = await render()
+    const rect = () =>
+      ({ left: 0, top: 0, width: 200, height: 100, right: 200, bottom: 100, x: 0, y: 0, toJSON: () => ({}) }) as DOMRect
+    const over = async (group: string, dataTransfer: FakeDataTransfer) => {
+      const body = groupEl(w, group).get('[data-testid="luz-tabpanel"]')
+      body.element.getBoundingClientRect = rect
+      await body.trigger('dragover', { dataTransfer, clientX: 190, clientY: 50 })
+      return groupEl(w, group).find('[data-testid="luz-dropzone"]').exists()
+    }
+    const only = new FakeDataTransfer()
+    await tabEl(w, 'c').trigger('dragstart', { dataTransfer: only })
+    expect(await over('g2', only)).toBe(false)
+    expect(await over('g1', only)).toBe(true)
+    await tabEl(w, 'c').trigger('dragend', { dataTransfer: only })
+
+    const oneOfTwo = new FakeDataTransfer()
+    await tabEl(w, 'a').trigger('dragstart', { dataTransfer: oneOfTwo })
+    expect(await over('g1', oneOfTwo)).toBe(true)
+    expect(await over('g2', oneOfTwo)).toBe(true)
+  })
+
+  it('keeps the edge highlight out of the scrolling body (LW-231)', async () => {
+    const w = await render()
+    const dataTransfer = new FakeDataTransfer()
+    await tabEl(w, 'a').trigger('dragstart', { dataTransfer })
+    const body = groupEl(w, 'g2').get('[data-testid="luz-tabpanel"]')
+    body.element.getBoundingClientRect = () =>
+      ({ left: 0, top: 0, width: 200, height: 100, right: 200, bottom: 100, x: 0, y: 0, toJSON: () => ({}) }) as DOMRect
+    await body.trigger('dragover', { dataTransfer, clientX: 190, clientY: 50 })
+    const zone = groupEl(w, 'g2').get('[data-testid="luz-dropzone"]')
+    expect(body.element.contains(zone.element)).toBe(false)
+    expect(zone.element.parentElement).toBe(body.element.parentElement)
+    // The drag ends elsewhere, without a dragleave: the highlight goes.
+    await tabEl(w, 'a').trigger('dragend', { dataTransfer })
+    expect(groupEl(w, 'g2').find('[data-testid="luz-dropzone"]').exists()).toBe(false)
+  })
+
   it('drops on the centre of a group body to append, as before', async () => {
     const w = await render()
     const store = useLayoutStore()
