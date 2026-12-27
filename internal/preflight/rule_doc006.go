@@ -60,7 +60,11 @@ import (
 //     unit before it (spaces and `"` skipped) is not an ASCII letter, a
 //     digit, another `|` or a delimiter command such as `\left`, which
 //     covers pipe filenames given to other commands (`\includegraphics{|cmd}`).
-//     A rule in a literal column specification is not one (markColumns);
+//     A rule in a literal column specification is not one (markColumns), and
+//     the text of a comment before the `|` does not count;
+//   - an encoded `^^M`, or `^^A`, as a character outside comments, after
+//     which TeX can skip the rest of the line (`\^^M`, a control symbol, is
+//     not one);
 //   - PDF file embedding (LW-159), which `openin_any=p` does not stop:
 //     `\pdfobj` and `\pdfextension obj` unless followed by literal
 //     keywords other than `file` and then `{`; `\pdfximage`,
@@ -179,8 +183,8 @@ type docAnalysis struct {
 	aliased []bool
 	// column marks each `|` that is a rule in a column specification.
 	column []bool
-	// hidden marks each unit that TeX may skip: a comment character, or an
-	// encoded end of line (`^^M`), stands before it on its source line.
+	// hidden marks each unit that TeX may skip: a comment character stands
+	// before it on its source line.
 	hidden []bool
 	// match[i] is the index of the `}` that closes the `{` at unit i, or
 	// -1 when it is unclosed; computed once so that skipGroup is O(1).
@@ -199,7 +203,7 @@ func newDocAnalysis(src string) *docAnalysis {
 	hides := false
 	for i, u := range a.us {
 		a.hidden[i] = hides
-		hides = (hides || hidesLine(u)) && !u.rawBreak
+		hides = (hides || isChar(u, '%')) && !u.rawBreak
 	}
 	a.match = make([]int, n)
 	var open []int
@@ -288,9 +292,10 @@ func (a *docAnalysis) endsInCR(i int) bool {
 
 func isChar(u docUnit, r rune) bool { return u.kind == uChar && u.r == r }
 
-// hidesLine reports whether TeX skips the rest of the source line after u:
-// a `%`, or an encoded end of line (`^^M`).
-func hidesLine(u docUnit) bool { return isChar(u, '%') || (isChar(u, '\r') && u.enc) }
+// hidesLine reports whether u is a character after which TeX skips the rest
+// of the source line: an encoded end of line (`^^M`), or `^^A`, encoded or
+// not, which the doc package makes a comment character.
+func hidesLine(u docUnit) bool { return (isChar(u, '\r') && u.enc) || isChar(u, '\x01') }
 
 func isSpaceUnit(u docUnit) bool {
 	if u.kind != uChar {
@@ -317,6 +322,7 @@ const (
 	suggestWrite    = "Write to a literal stream 0-15 followed by `{`, as in `\\write3{...}`, or remove it."
 	suggestFile     = "Use a literal filename such as `\\input{chapters/intro}`: ASCII letters, digits and ./-_+ only."
 	suggestEnv      = "Use a literal environment name such as `\\begin{center}`."
+	suggestHidden   = "Remove the `^^M` or `^^A`; use a real line break to end a line."
 	suggestPipe     = "Remove the `|`: a filename starting with `|` runs a shell command."
 	suggestOpenout  = "Remove it: an injectable preamble must not write files."
 	suggestEmbed    = "Remove it: an injectable preamble must not embed or read files outside the project into the PDF."
@@ -512,6 +518,9 @@ func (a *docAnalysis) check() {
 		}
 	}
 	for i, u := range a.us {
+		if hidesLine(u) && !a.covered[i] && !a.hidden[i] {
+			a.report(u, "`^^M` or `^^A` can make TeX skip the rest of the line, which hides code from these checks", suggestHidden)
+		}
 		if isChar(u, '|') && !a.covered[i] && !a.column[i] && a.startsWord(i) {
 			a.report(u, "a `|` that starts a filename (as in `\\input|\"cmd\"`) runs a shell command", suggestPipe)
 		}
@@ -912,7 +921,7 @@ func (a *docAnalysis) markColumns(cmd, i, args int) {
 	if !ok {
 		return
 	}
-	if a.hidden[cmd] || slices.ContainsFunc(a.us[cmd:end], hidesLine) ||
+	if a.hidden[cmd] || slices.ContainsFunc(a.us[cmd:end], func(u docUnit) bool { return isChar(u, '%') }) ||
 		slices.ContainsFunc(a.us[i:end], func(u docUnit) bool { return isChar(u, '"') }) {
 		return
 	}
@@ -977,10 +986,16 @@ func (a *docAnalysis) csnameName(i int, comments bool) (string, bool) {
 
 // startsWord reports whether the `|` at unit i starts a word: the unit
 // before it, skipping spaces and `"`, is not an ASCII letter or digit,
-// another `|`, or a delimiter command such as `\left`.
+// another `|`, or a delimiter command such as `\left`. For a `|` outside
+// comments, the unit before it is looked for with comments read as text and
+// with comments skipped, as TeX does; either reading is enough.
 func (a *docAnalysis) startsWord(i int) bool {
+	return a.startsWordAfter(i, false) || (!a.hidden[i] && a.startsWordAfter(i, true))
+}
+
+func (a *docAnalysis) startsWordAfter(i int, skipComments bool) bool {
 	p := i - 1
-	for p >= 0 && (isSpaceUnit(a.us[p]) || isChar(a.us[p], '"')) {
+	for p >= 0 && (isSpaceUnit(a.us[p]) || isChar(a.us[p], '"') || (skipComments && (a.hidden[p] || isChar(a.us[p], '%')))) {
 		p--
 	}
 	if p < 0 {
