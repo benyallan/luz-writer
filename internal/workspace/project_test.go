@@ -3,6 +3,7 @@ package workspace
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -13,6 +14,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/benyallan/luz-writer/internal/compiler/ast"
 	"github.com/benyallan/luz-writer/internal/domain/workspace"
@@ -466,6 +468,115 @@ func TestService_FailedReopenKeepsTheProjectOpen(t *testing.T) {
 	}
 	if _, err := s.Open(dir); err != nil {
 		t.Fatalf("re-Open of the repaired project: %v", err)
+	}
+}
+
+// LW-284: windows load and save a chapter while the project is opened again and again. Every save
+// that was accepted must still be in the file at the end.
+func TestService_ReopenLosesNoAcceptedSave(t *testing.T) {
+	t.Parallel()
+	s, dir, m := createProject(t)
+	id := m.Tree[0].ID
+
+	const writers, saves = 4, 100
+	var wg sync.WaitGroup
+	var mu sync.Mutex
+	var accepted []string
+	for w := range writers {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for n := range saves {
+				text := fmt.Sprintf("w%d-%d", w, n)
+				doc, rev, err := s.Docs().LoadWithRevision(id)
+				if err != nil {
+					t.Errorf("load: %v", err)
+					return
+				}
+				doc.Doc.Content = append(doc.Doc.Content, ast.Node{
+					Type: "paragraph", Content: []ast.Node{{Type: "text", Text: text}},
+				})
+				_, err = s.Docs().ReplaceIfRevision(*doc, rev)
+				if errors.Is(err, ErrRevisionConflict) {
+					continue // refused: this text is not promised
+				}
+				if err != nil {
+					t.Errorf("save: %v", err)
+					return
+				}
+				mu.Lock()
+				accepted = append(accepted, text)
+				mu.Unlock()
+			}
+		}()
+	}
+	done := make(chan struct{})
+	go func() { wg.Wait(); close(done) }()
+	reopens := 0
+	for running := true; running; reopens++ {
+		select {
+		case <-done:
+			running = false
+		case <-time.After(5 * time.Millisecond): // long enough for a window to load and save
+			if _, err := s.Open(dir); err != nil {
+				t.Fatalf("re-Open: %v", err)
+			}
+		}
+	}
+	if len(accepted) == 0 {
+		t.Fatal("no save was accepted; the race was not exercised")
+	}
+	t.Logf("%d saves accepted in %d reopens", len(accepted), reopens)
+
+	doc, err := s.Docs().Load(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	inFile := map[string]bool{}
+	for _, p := range doc.Doc.Content {
+		if len(p.Content) > 0 {
+			inFile[p.Content[0].Text] = true
+		}
+	}
+	lost := 0
+	for _, text := range accepted {
+		if !inFile[text] {
+			lost++
+		}
+	}
+	if lost > 0 {
+		t.Fatalf("%d of %d accepted saves lost in %d reopens", lost, len(accepted), reopens)
+	}
+}
+
+// LW-284: a window that kept the old store shares its locks and revisions with the new one.
+func TestService_ReopenRefusesASaveOfTheOldStore(t *testing.T) {
+	t.Parallel()
+	s, dir, m := createProject(t)
+	id := m.Tree[0].ID
+	old := s.Docs()
+	doc, rev, err := old.LoadWithRevision(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	unlock := old.locks.Lock(id) // a save that is still running
+	if _, err := s.Open(dir); err != nil {
+		t.Fatal(err)
+	}
+	loaded := make(chan struct{})
+	go func() {
+		defer close(loaded)
+		_, _ = s.Docs().Load(id)
+	}()
+	select {
+	case <-loaded:
+		t.Error("the new store read the node while the old one was writing it")
+	case <-time.After(50 * time.Millisecond):
+	}
+	unlock()
+	<-loaded
+	if _, err := old.ReplaceIfRevision(*doc, rev); !errors.Is(err, ErrRevisionConflict) {
+		t.Fatalf("save based on a revision from before the re-open: err = %v, want ErrRevisionConflict", err)
 	}
 }
 

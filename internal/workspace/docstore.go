@@ -73,17 +73,45 @@ var ErrRevisionConflict = errors.New("workspace: node revision conflict")
 // returns to a revision a client may still hold from its earlier life (no ABA, LW-193); the
 // entry of a deleted node is kept for that. They are not persisted. Service gives every project it
 // opens a higher range (LW-256), so a window that still holds a revision from before a project was
-// closed and reopened never matches a new one. Publishing
+// closed and reopened never matches a new one. Opening the active project again keeps the locks and
+// the counts (takeOver) and only moves the range, so a save still running then is not lost (LW-284).
+// Publishing
 // document:updated with the revision is the bridge's job (LW-078), not the store's.
 type DocStore struct {
 	root  string
 	locks *NodeLockRegistry
 	roles ast.RoleCatalog
+	revs  *revisions
+}
 
-	first uint64 // revision of a node not written yet; set before the store is shared
-
-	mu     sync.Mutex // guards writes
+// revisions counts the writes of each node. The stores of a project that was opened again while it
+// was open share one, together with their NodeLockRegistry (LW-284).
+type revisions struct {
+	mu     sync.Mutex
+	first  uint64 // revision of a node not written yet
 	writes map[string]uint64
+}
+
+// current returns the revision of nodeID.
+func (r *revisions) current(nodeID string) uint64 {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.first + r.writes[nodeID]
+}
+
+// bump counts one write of nodeID and returns its new revision.
+func (r *revisions) bump(nodeID string) uint64 {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.writes[nodeID]++
+	return r.first + r.writes[nodeID]
+}
+
+// startAt moves every node to the range of revisions that starts at first.
+func (r *revisions) startAt(first uint64) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.first = first
 }
 
 // NewDocStore returns a store for the project at root. locks must be the registry shared by every
@@ -93,10 +121,10 @@ func NewDocStore(root string, locks *NodeLockRegistry, roles ast.RoleCatalog) *D
 		roles = ast.CoreRoles{}
 	}
 	return &DocStore{
-		root:   root,
-		locks:  locks,
-		roles:  roles,
-		writes: make(map[string]uint64),
+		root:  root,
+		locks: locks,
+		roles: roles,
+		revs:  &revisions{writes: make(map[string]uint64)},
 	}
 }
 
@@ -105,9 +133,17 @@ func NewDocStore(root string, locks *NodeLockRegistry, roles ast.RoleCatalog) *D
 // (JavaScript) holds exactly.
 const revisionRange = 1 << 32
 
-// startRevisionsAt makes first the revision of every node not written yet. It must be called
-// before the store is shared.
-func (s *DocStore) startRevisionsAt(first uint64) { s.first = first }
+// startRevisionsAt makes first the revision of every node not written yet, and moves the others
+// up with it. A write that is running keeps its node lock and returns a revision of the new range.
+func (s *DocStore) startRevisionsAt(first uint64) { s.revs.startAt(first) }
+
+// takeOver makes s use the locks and revisions of prev, a store of the same directory whose writes
+// may still be running, so that the two never write a node at the same time or accept documents
+// based on the same revision. It must be called before s is shared.
+func (s *DocStore) takeOver(prev *DocStore) {
+	s.locks = prev.locks
+	s.revs = prev.revs
+}
 
 // Load reads and decodes nodes/<nodeID>.ast.json under a shared lock on nodeID, released before
 // decoding. It returns an error wrapping ErrNodeFileMissing when the file does not exist,
@@ -203,7 +239,7 @@ func (s *DocStore) Save(doc ast.NodeDocument) (revision uint64, err error) {
 // BEFORE the Load: read after, it may already count a save the loaded document does not
 // contain, and the check would then pass on a stale document.) The check and the write run under
 // one exclusive lock on nodeID, so no other save can land between them. On success the node's new
-// revision is expectedRevision+1.
+// revision is expectedRevision+1, or higher when the project was opened again meanwhile (LW-284).
 //
 // It returns ErrRevisionConflict, and leaves the file untouched, when the revision differs;
 // ErrNodeIDMismatch when doc.NodeID is not nodeID; and an error wrapping ast.ErrValidationFailed,
@@ -389,12 +425,7 @@ func (s *DocStore) writeLocked(doc ast.NodeDocument) (revision uint64, err error
 	if err := fsutil.WriteJSONAtomic(path, doc); err != nil {
 		return 0, fmt.Errorf("workspace: save node %s: %w", doc.NodeID, err)
 	}
-
-	s.mu.Lock()
-	s.writes[doc.NodeID]++
-	revision = s.first + s.writes[doc.NodeID]
-	s.mu.Unlock()
-	return revision, nil
+	return s.revs.bump(doc.NodeID), nil
 }
 
 // Create writes ast.NewEmptyDocument(nodeID) to a new nodes/<nodeID>.ast.json under an exclusive
@@ -450,9 +481,7 @@ func (s *DocStore) Delete(nodeID string) error {
 	}
 
 	// Bump, not drop: see DocStore (no revision ABA after a restore).
-	s.mu.Lock()
-	s.writes[nodeID]++
-	s.mu.Unlock()
+	s.revs.bump(nodeID)
 
 	s.locks.Forget(nodeID)
 	return nil
@@ -461,9 +490,7 @@ func (s *DocStore) Delete(nodeID string) error {
 // Revision returns the current revision of nodeID: the store's first revision plus the number of
 // successful writes and deletes of nodeID since the store was created.
 func (s *DocStore) Revision(nodeID string) uint64 {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.first + s.writes[nodeID]
+	return s.revs.current(nodeID)
 }
 
 // checkNodeID rejects a nodeID that is not a canonical ULID. It touches no file and takes no lock,

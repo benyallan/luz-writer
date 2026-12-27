@@ -286,8 +286,11 @@ func removeEmptyDirs(dirs []string) {
 // already active reads it again without the sweep, which would race the active project's writers
 // (LW-279); like any other failed Open, a failed re-open leaves that project open.
 //
-// The bridge must not call Open, Create or Close while document saves of the active project are
-// still running: the sweep and the DocStore swap are not coordinated with in-flight saves.
+// Document saves may still be running during such a re-open: the new DocStore takes over the locks
+// and revisions of the old one, so each of them lands or is refused with ErrRevisionConflict, and
+// none that was accepted is overwritten unseen (LW-284). In every other case the bridge must not
+// call Open, Create or Close while saves of the active project are still running: a Close followed
+// by an Open of the same directory sweeps and starts with new locks.
 func (s *Service) Open(dir string) (*workspace.ProjectManifest, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -296,6 +299,10 @@ func (s *Service) Open(dir string) (*workspace.ProjectManifest, error) {
 	p, err := s.load(dir, !active)
 	if err != nil {
 		return nil, err
+	}
+	if active {
+		p.docs.takeOver(s.docs)
+		p.locks = s.locks
 	}
 	s.activateLocked(p)
 	return cloneManifest(p.manifest), nil
@@ -429,8 +436,8 @@ func (s *Service) Active() (*workspace.ProjectManifest, error) {
 }
 
 // Docs returns the DocStore of the active project, or nil when no project is open. A new
-// DocStore (with a new NodeLockRegistry) is made for every opened project, so callers must not
-// keep it across a Close, Open or Create.
+// DocStore is made for every opened project, with a new NodeLockRegistry unless that project was
+// already the active one, so callers must not keep it across a Close, Open or Create.
 func (s *Service) Docs() *DocStore {
 	s.mu.RLock()
 	defer s.mu.RUnlock()

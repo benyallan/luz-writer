@@ -447,19 +447,24 @@ export const useDocumentsStore = defineStore('documents', () => {
       const titles = reloading.map((e) => `“${nodeTitle(e.nodeId)}”`).join(', ')
       return `${titles} is still reloading a change from another window: try again in a moment.`
     }
+    // Conflicts too: without a project, neither Keep mine nor Load theirs can work (LW-284).
+    const lost = (e: DocumentEntry) => !e.conflict && e.error?.code === 'ERR_PROJECT_NOT_OPEN'
+    if (unsaved.some(lost) && unsaved.every((e) => e.conflict || lost(e))) return leaveClosedProject(unsaved)
     const blocked = unsaved.filter((e) => e.conflict)
     if (blocked.length > 0) {
       const titles = blocked.map((e) => `“${nodeTitle(e.nodeId)}”`).join(', ')
       return `Unresolved conflicting edits in ${titles}: open it and choose Keep mine or Load theirs before switching project.`
     }
     if (unsaved.length === 0) return null
-    if (unsaved.every((e) => e.error?.code === 'ERR_PROJECT_NOT_OPEN')) return leaveClosedProject(unsaved)
     const failed = unsaved.map((e) => `“${nodeTitle(e.nodeId)}”${e.error ? ` (${e.error.message})` : ''}`).join(', ')
     return `Could not save ${failed}. The project stays open so that the text is not lost: try again.`
   }, 'documents')
 
-  /** The text the author was last warned about in leaveClosedProject; '' when none. */
-  let warnedAbout = ''
+  /**
+   * The text the author was last warned about in leaveClosedProject, as the edit counter of each
+   * entry; empty when none. By object, not node id: an entry made anew counts from 0 (LW-284).
+   */
+  let warnedAbout = new Map<Internal, number>()
 
   /**
    * Go has no project open any more, so these edits can never be saved (LW-279). Refusing every
@@ -467,9 +472,9 @@ export const useDocumentsStore = defineStore('documents', () => {
    * the text changed since. Opening the same project again keeps the entries.
    */
   function leaveClosedProject(unsaved: DocumentEntry[]): string | null {
-    const text = unsaved.map((e) => `${e.nodeId}:${internals.get(e.nodeId)?.edits}`).join()
-    if (warnedAbout === text) {
-      warnedAbout = ''
+    const text = new Map(unsaved.map((e) => [internal(e.nodeId), internal(e.nodeId).edits]))
+    if (warnedAbout.size === text.size && [...text].every(([i, edits]) => warnedAbout.get(i) === edits)) {
+      warnedAbout.clear()
       return null
     }
     warnedAbout = text
@@ -499,11 +504,13 @@ export const useDocumentsStore = defineStore('documents', () => {
     }
     internals.clear()
     entries.clear()
+    warnedAbout.clear()
   }, 'documents')
 
   // The same project was opened again (LW-282): the revisions known here are void, and the files
   // may have changed. Load what has no unsaved edits; edits are kept and their save decides.
   workspace.onProjectReopened(async () => {
+    warnedAbout.clear()
     await Promise.all([...entries.keys()].map(reopened))
   }, 'documents')
 
