@@ -28,6 +28,18 @@ with SCAD. Newest batch first. Update it at the end of every batch, in a few lin
 
 ## Batches
 
+### Batch 24: 2026-12-27 (17:23 to 17:34), the export says why TeX failed
+- **PRs:** #254 (1 code; +203 / -2)
+- **Cards closed:** LW-296
+- **Decisions:** none new
+- **Challenges and reviews:** 1 of 1 approved first time.
+  - The payload had carried the end of the log for a long time, but no screen showed it. It was found by looking at another card's result
+    from the author's side (LW-148).
+  - Putting log text in the message needed the log's own path redaction as well. The reviewer tried 33 messages and found no leak.
+  - The reviewer also found that LuaTeX breaks lines with accents early, so such a message can be cut (LW-297).
+- **Effort:** about 10 min of wall-clock time; 1 human prompt; 20 API calls; output 26 k / cache write 0.43 M / cache read 3.9 M
+- **Not verified:** the log section in the app window
+
 ### Batch 23: 2026-12-27 (16:55 to 17:21), the export names the font that stopped it
 - **PRs:** #252 (1 code; +217 / -1); also #250, the change to references/04 left by batch 22
 - **Cards closed:** LW-148, and LW-230, which LW-291 had already solved
