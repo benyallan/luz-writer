@@ -51,14 +51,16 @@ import (
 //     options also accept `!:;'()` (`linkcolor=red!50!black`), nested
 //     braces (`[pdftitle={A: B}]`) and a `%` line continuation whose
 //     comment holds no brace and no `]`, so that the comment and the
-//     character readings of `%` end the options at the same `]`. Non-ASCII
+//     character readings of `%` end the options at the same `]`. The names
+//     accept the same continuation (`{amsmath,%` then `amssymb}`). Non-ASCII
 //     stays an error: it is active under pdflatex with inputenc;
 //   - `\csname` (or `\begincsname`) whose literal name is a guarded
 //     command, such as `\csname write18\endcsname`;
 //   - outside the arguments checked above, a `|` that starts a word: the
 //     unit before it (spaces and `"` skipped) is not an ASCII letter, a
 //     digit, another `|` or a delimiter command such as `\left`, which
-//     covers pipe filenames given to other commands (`\usepackage{|cmd}`);
+//     covers pipe filenames given to other commands (`\includegraphics{|cmd}`).
+//     A rule in a literal column specification is not one (markColumns);
 //   - PDF file embedding (LW-159), which `openin_any=p` does not stop:
 //     `\pdfobj` and `\pdfextension obj` unless followed by literal
 //     keywords other than `file` and then `{`; `\pdfximage`,
@@ -175,6 +177,8 @@ type docAnalysis struct {
 	// aliased marks embedding commands already reported as the source of
 	// an alias (`\let\x\pdfobj`), so they are not reported twice.
 	aliased []bool
+	// column marks each `|` that is a rule in a column specification.
+	column []bool
 	// match[i] is the index of the `}` that closes the `{` at unit i, or
 	// -1 when it is unclosed; computed once so that skipGroup is O(1).
 	match []int
@@ -187,6 +191,7 @@ func newDocAnalysis(src string) *docAnalysis {
 	n := len(a.us)
 	a.covered = make([]bool, n)
 	a.aliased = make([]bool, n)
+	a.column = make([]bool, n)
 	a.match = make([]int, n)
 	var open []int
 	for i, u := range a.us {
@@ -479,10 +484,13 @@ func (a *docAnalysis) check() {
 			a.checkEnv(i, next, name)
 		case name == `\csname` || name == `\begincsname`:
 			a.checkCsname(i, next)
+		case name == `\newcolumntype` || name == `\multicolumn`:
+			a.markColumns(next, 1)
 		default:
 			if bare, ok := fileCommands[name]; ok {
 				if end, good := a.fileArg(next, bare); !good {
 					a.cover(i, end)
+					a.coverContinuation(end)
 					a.report(a.us[i], "`"+name+"` must name a literal file", suggestFile)
 				} else {
 					a.checkEmbedInput(i, next, end, name)
@@ -491,7 +499,7 @@ func (a *docAnalysis) check() {
 		}
 	}
 	for i, u := range a.us {
-		if isChar(u, '|') && !a.covered[i] && a.startsWord(i) {
+		if isChar(u, '|') && !a.covered[i] && !a.column[i] && a.startsWord(i) {
 			a.report(u, "a `|` that starts a filename (as in `\\input|\"cmd\"`) runs a shell command", suggestPipe)
 		}
 	}
@@ -591,6 +599,24 @@ func (a *docAnalysis) coverToGroupEnd(i int) {
 	}
 }
 
+// continuationLimit bounds the lines coverContinuation follows.
+const continuationLimit = 32
+
+// coverContinuation marks covered the lines on which a rejected argument
+// goes on after a `%` at unit j, as in `\openout1%` then `5=|x`. A line that
+// holds only a stream number, `=` or nothing before its own `%` goes on too.
+func (a *docAnalysis) coverContinuation(j int) {
+	for k := 0; k < continuationLimit && j < len(a.us) && isChar(a.us[j], '%'); k++ {
+		j = a.nextLine[j]
+		a.cover(j, j)
+		for end := j + coverLimit; j < min(end, len(a.us)); j++ {
+			if u := a.us[j]; !isSpaceUnit(u) && !isChar(u, '=') && (u.kind != uChar || u.r < '0' || u.r > '9') {
+				break
+			}
+		}
+	}
+}
+
 // reportAt reports at the command at unit i, or at a directly preceding
 // `\immediate`, which is part of the construct.
 func (a *docAnalysis) reportAt(i int, message, suggestion string) {
@@ -641,6 +667,7 @@ func (a *docAnalysis) checkOpen(i, next int, name string) {
 		}
 	}
 	a.cover(i, j+1)
+	a.coverContinuation(j)
 	a.reportAt(i, "`"+name+"` must use a literal stream number 0-15 and a literal filename (a `|` filename runs a shell command)", suggestFile)
 }
 
@@ -656,11 +683,7 @@ func (a *docAnalysis) checkOpenout(i, next int) {
 		j, _ = a.fileArg(j, true)
 	}
 	a.cover(i, j+1)
-	if j < len(a.us) && isChar(a.us[j], '%') {
-		// The stream or filename goes on after a comment, as in
-		// `\openout1%` then `5=|x`: the next line is part of the construct.
-		a.cover(a.nextLine[j], a.nextLine[j])
-	}
+	a.coverContinuation(j)
 	a.reportAt(i, "`\\openout` writes a file that a later `\\input` can run", suggestOpenout)
 }
 
@@ -684,21 +707,7 @@ func (a *docAnalysis) checkPackage(i, next int, name string) {
 		if j >= n || a.us[j].kind != uBegin {
 			good = false
 		} else {
-			chars := 0
-			for j++; j < n; j++ {
-				u := a.us[j]
-				if u.kind == uEnd {
-					break
-				}
-				if u.kind != uChar || !isPackageChar(u.r) {
-					good = false
-					break
-				}
-				if isASCIIAlnum(u.r) {
-					chars++
-				}
-			}
-			good = good && j < n && chars > 0
+			j, good = a.packageNames(j + 1)
 		}
 	}
 	if good {
@@ -708,6 +717,33 @@ func (a *docAnalysis) checkPackage(i, next int, name string) {
 	a.cover(i, j+1)
 	a.coverToGroupEnd(j + 1)
 	a.report(a.us[i], "`"+name+"` must name literal packages with literal options", suggestPackage)
+}
+
+// packageNames reads the name list from unit i (just after `{`) up to its
+// `}`, accepting literal characters and `%` comments. The text of a comment
+// is still checked, as in optionArg. It returns the index of the `}`, or of
+// the first offending unit, and whether the list is literal and names a
+// package outside its comments.
+func (a *docAnalysis) packageNames(i int) (int, bool) {
+	comment, named := false, false
+	for ; i < len(a.us); i++ {
+		u := a.us[i]
+		if u.rawBreak {
+			comment = false
+		}
+		switch {
+		case u.kind == uEnd:
+			return i, named && !comment
+		case isChar(u, '%'):
+			comment = true
+		case comment && u.kind == uChar && strings.ContainsRune("!:;'()", u.r):
+		case u.kind != uChar || !isPackageChar(u.r):
+			return i, false
+		case !comment && isASCIIAlnum(u.r):
+			named = true
+		}
+	}
+	return i, false
 }
 
 // optionArg reads the option list from unit i (just after `[`) up to its
@@ -816,6 +852,75 @@ func (a *docAnalysis) checkEnv(i, next int, cmd string) {
 		a.report(a.us[i], "`"+cmd+"{"+name+"}` is a document boundary inside the injectable preamble", suggestBoundary)
 	case cmd == `\begin` && (name == "luacode" || name == "luacode*"):
 		a.report(a.us[i], "`\\begin{"+name+"}` runs Lua code", suggestLua)
+	case cmd == `\begin`:
+		if args, ok := columnEnvs[name]; ok {
+			a.markColumns(k+1, args)
+		}
+	}
+}
+
+// columnEnvs are the environments with a column specification, and the
+// number of braced arguments before it.
+var columnEnvs = map[string]int{
+	"tabular": 0, "array": 0, "longtable": 0, "supertabular": 0,
+	"tabular*": 1, "tabularx": 1, "tabulary": 1, "xltabular": 1,
+}
+
+// markColumns finds the column specification that follows args braced
+// arguments and any `[...]` from unit i, and marks its rules in column. It
+// marks nothing unless the rest is plainly a specification: no `%`, whose
+// comment could hide a brace, and no `"`. Only a `|` directly in the
+// specification, or in the group of a `*{n}{...}`, is a rule, and not after a
+// command, which could take it as an argument; `@{...}`, `>{...}` and other
+// groups hold ordinary TeX.
+func (a *docAnalysis) markColumns(i, args int) {
+	for ; ; args-- {
+		if i = a.skipSpace(i); i < len(a.us) && isChar(a.us[i], '[') {
+			end := i + 1
+			for end < len(a.us) && end-i < coverLimit && a.us[end].kind == uChar && a.us[end].r != ']' {
+				end++
+			}
+			if end >= len(a.us) || !isChar(a.us[end], ']') {
+				return
+			}
+			i = a.skipSpace(end + 1)
+		}
+		if args == 0 {
+			break
+		}
+		next, ok := a.skipGroup(i)
+		if !ok {
+			return
+		}
+		i = next
+	}
+	end, ok := a.skipGroup(i)
+	if !ok {
+		return
+	}
+	for _, u := range a.us[i:end] {
+		if isChar(u, '%') || isChar(u, '"') {
+			return
+		}
+	}
+	afterCmd := false
+	for j := i + 1; j < end-1; j++ {
+		switch u := a.us[j]; {
+		case isSpaceUnit(u):
+			continue
+		case u.kind == uBegin:
+			next, _ := a.skipGroup(j)
+			j = next - 1
+		case isChar(u, '|') && !afterCmd:
+			a.column[j] = true
+		case isChar(u, '*') && !afterCmd:
+			if next, ok := a.skipGroup(a.skipSpace(j + 1)); ok {
+				if g := a.skipSpace(next); g < end && a.us[g].kind == uBegin {
+					j = g // read the group's units here; its `}` is skipped
+				}
+			}
+		}
+		afterCmd = a.us[j].kind == uCmd
 	}
 }
 
@@ -1300,19 +1405,33 @@ func leadingLetters(s string) string {
 // checkEmbedPackages reports the packages that embed or attach files in a
 // literal name list whose `}` is unit end. LaTeX drops the spaces of a
 // name, and a case-insensitive file system loads `EmbedFile.sty` as
-// embedfile, so names are compared without spaces and in lower case.
+// embedfile, so names are compared without spaces and in lower case. A `%`
+// comment joins its lines (`embed%` then `file`), so names are read both
+// without the comments and with their text.
 func (a *docAnalysis) checkEmbedPackages(i, next, end int, cmd string) {
 	start := end - 1
 	for start >= next && a.us[start].kind != uBegin {
 		start--
 	}
-	var b strings.Builder
+	var names, all strings.Builder
+	comment := false
 	for k := start + 1; k < end; k++ {
-		if r := a.us[k].r; !isSpaceUnit(a.us[k]) {
-			b.WriteRune(r)
+		u := a.us[k]
+		if u.rawBreak {
+			comment = false
+		}
+		switch {
+		case isSpaceUnit(u):
+		case isChar(u, '%'):
+			comment = true
+		default:
+			all.WriteRune(u.r)
+			if !comment {
+				names.WriteRune(u.r)
+			}
 		}
 	}
-	for _, pkg := range strings.Split(b.String(), ",") {
+	for _, pkg := range strings.Split(names.String()+","+all.String(), ",") {
 		if pkg = embedPackageName(pkg); embedPackages[pkg] {
 			a.report(a.us[i], "`"+cmd+"` loads `"+pkg+"`, which embeds files in the PDF", suggestEmbed)
 		}
