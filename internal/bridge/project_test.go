@@ -581,6 +581,28 @@ func TestProjectBridge_ConcurrentMutations(t *testing.T) {
 	}
 }
 
+// LW-221: the event of a mutation holds the manifest that mutation wrote, also when another one
+// has changed the active manifest before the event is published.
+func TestProjectBridge_PublishesTheManifestTheMutationWrote(t *testing.T) {
+	t.Parallel()
+	f := newProjFixture(t)
+	m, _ := f.create(t, "a")
+	id := m.Tree[0].ID
+	wrote, err := f.b.ws.RenameNode(id, "First")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.b.RenameNode(id, "Second"); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.b.mutated(wrote, nil); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.lastManifest(t).Tree[0].Title; got != "First" {
+		t.Fatalf("published title %q, want %q: the active manifest was read again", got, "First")
+	}
+}
+
 // LW-216: closing, opening or creating a project first cancels the running batch export, and
 // the batch is over (export:failed, cancelled) before the project is closed.
 func TestProjectBridge_SwitchCancelsTheActiveBatchFirst(t *testing.T) {
