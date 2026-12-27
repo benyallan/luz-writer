@@ -28,6 +28,19 @@ with SCAD. Newest batch first. Update it at the end of every batch, in a few lin
 
 ## Batches
 
+### Batch 20: 2026-12-27 (12:51 to 13:10), exports wait for a file in use on Windows
+- **PRs:** #245 (1 code; +374 / -28)
+- **Cards closed:** LW-293
+- **Decisions:** none new
+- **Challenges and reviews:** 0 of 1 approved first time.
+  - The rejection was for a test that failed only on Windows: the system check refused `a:b.png` before ours gave the reason.
+    The author would have seen no difference, but main would have turned red. The three nits of the review were fixed too.
+  - The tests that hold an output file open passed on the first Windows run.
+  - The most useful change is a message: an output open in another program was a generic internal error before.
+  - Evicting an entry of the font cache is not retried, on purpose, because a run may be reading it.
+- **Effort:** about 19 min of wall-clock time; 1 human prompt; 35 API calls; output 37 k / cache write 0.43 M / cache read 8.1 M
+- **Not verified:** a real PDF viewer, virus scanner or sync client; the plugin and font cache renames with a file in use
+
 ### Batch 19: 2026-12-27 (10:05 to 12:31), Go tests pass on Windows
 - **PRs:** #243 (1 code with a CI change; +275 / -108)
 - **Cards closed:** LW-291
