@@ -85,7 +85,7 @@ func rootAtomicFS(root *os.Root) atomicFS {
 		openFile: func(name string, flag int, perm fs.FileMode) (tempFile, error) {
 			return root.OpenFile(name, flag, perm)
 		},
-		rename:  retryRename(root.Rename, isTransientRename),
+		rename:  func(o, n string) error { return RenameInRoot(root, o, n) },
 		remove:  root.Remove,
 		syncDir: func(dir string) { syncRootDir(root, dir) },
 	}

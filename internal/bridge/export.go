@@ -108,6 +108,7 @@ func registerExportErrors() {
 			{exporter.ErrPreflightBlocked, ErrPreFlightFailed},
 			{exporter.ErrEngineUnavailable, ErrEngineNotFound},
 			{exporter.ErrTexUntrusted, ErrPermissionDenied},
+			{exporter.ErrOutputInUse, ErrPermissionDenied},
 			{exporter.ErrBatchProject, ErrProjectNotOpen},
 			{exporter.ErrProfileNotFound, ErrValidationFailed},
 			{exporter.ErrUnsupportedFormat, ErrValidationFailed},

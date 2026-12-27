@@ -21,6 +21,8 @@ import (
 	"time"
 
 	"github.com/benyallan/luz-writer/internal/compiler/engines"
+
+	"github.com/benyallan/luz-writer/internal/platform/fsutil"
 )
 
 // This file implements the luaotfload app cache of ADR-0002 §6 (LW-162, E15, E18).
@@ -358,7 +360,8 @@ func luaEntrySealed(entry string) bool {
 // bury removes the entry at p: it renames it to a tomb in the root (atomic, so a concurrent run
 // sees either the whole entry or none), and then deletes the tomb. With spareInUse, a tomb whose
 // mtime shows that a run claimed it meanwhile is put back instead, and bury reports
-// errLuaEntryInUse.
+// errLuaEntryInUse. The first rename is not retried: on Windows it fails while a run reads the
+// entry, which must then stay, and the next export tries again.
 func (c *LuaCache) bury(p string, spareInUse bool) error {
 	tomb := filepath.Join(c.Root, luaTombPrefix+rand.Text())
 	if err := os.Rename(p, tomb); err != nil {
@@ -366,7 +369,7 @@ func (c *LuaCache) bury(p string, spareInUse bool) error {
 	}
 	if spareInUse {
 		if info, err := os.Lstat(tomb); err == nil && time.Since(info.ModTime()) < c.grace() {
-			if err := os.Rename(tomb, p); err == nil {
+			if err := fsutil.Rename(tomb, p); err == nil {
 				return errLuaEntryInUse
 			}
 			// A new entry was published at p meanwhile; the tomb is a duplicate.
@@ -574,7 +577,7 @@ func publishLuaEntry(src, entry string) (err error) {
 		return errors.New("the warm-up wrote no luaotfload names database")
 	}
 	stage := filepath.Join(filepath.Dir(entry), luaStagePrefix+rand.Text())
-	if err := os.Rename(src, stage); err != nil {
+	if err := fsutil.Rename(src, stage); err != nil {
 		return err
 	}
 	defer func() {
@@ -592,10 +595,11 @@ func publishLuaEntry(src, entry string) (err error) {
 		return err
 	}
 	// Same parent: renaming the read-only directory needs write access to the root only.
-	if err := os.Rename(stage, entry); err != nil {
-		if luaEntryReady(entry) {
-			return nil
-		}
+	// Only a missing entry is worth a retry: Windows refuses to rename over a directory.
+	if err := os.Rename(stage, entry); err == nil || luaEntryReady(entry) {
+		return nil
+	}
+	if err := fsutil.Rename(stage, entry); err != nil && !luaEntryReady(entry) {
 		return err
 	}
 	return nil

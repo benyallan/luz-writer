@@ -366,6 +366,8 @@ func TestRunner_CustomPreamble_UnusableFileIsAnErrorDiagnostic(t *testing.T) {
 			`../outside.tex|0:0|error|PF-AST-004|custom preamble "../outside.tex" is outside project`},
 		{"absolute", "/etc/passwd", nil,
 			`/etc/passwd|0:0|error|PF-AST-004|custom preamble "/etc/passwd" is outside project`},
+		{"reserved name", "preambles/com1.tex", nil,
+			`preambles/com1.tex|0:0|error|PF-AST-004|custom preamble "preambles/com1.tex" uses the reserved device name "com1", so it does not work on Windows`},
 		{"directory", "preambles", nil,
 			`preambles|0:0|error|PF-AST-004|custom preamble "preambles" is not a regular file`},
 		{"symlink out of project", "preambles/link.tex", func(t *testing.T, dir string) {

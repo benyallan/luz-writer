@@ -619,3 +619,28 @@ func TestAssetRule_UncheckableFileHidesTheProjectPath(t *testing.T) {
 		}
 	}
 }
+
+// LW-293: a name that Windows reserves or changes is not a path that leaves the project.
+func TestAssetRule_NamesThatWindowsRefuses(t *testing.T) {
+	t.Parallel()
+	root := astProject(t, "assets/a.png")
+	got := AssetRule{}.Check(Input{
+		ProjectRoot: root,
+		EngineID:    "lualatex",
+		FilePath:    astTex,
+		Source:      `\input{chapters/nul.tex}`,
+		Docs:        []ast.Document{astDoc("assets/com1.png", "assets/a:b.png", "assets/dir./a.png", "assets/../com1.png")},
+	})
+	assertAst(t, got, []astHit{
+		{astNode, 0, 0, `bookImage at doc.content[1] references "assets/com1.png", which uses the reserved device name "com1", so it does not work on Windows`},
+		{astNode, 0, 0, `references "assets/a:b.png", which has a ":" in a segment, so it does not work on Windows`},
+		{astNode, 0, 0, `references "assets/dir./a.png", which has a segment ending in a dot or a space, so it does not work on Windows`},
+		{astNode, 0, 0, `references "assets/../com1.png", which is outside project`},
+		{astTex, 1, 1, `\input file "chapters/nul.tex" uses the reserved device name "nul", so it does not work on Windows`},
+	})
+	for i, d := range got {
+		if want := i != 3; (d.Suggestion == astNameSuggestion) != want {
+			t.Errorf("[%d] suggestion = %q", i, d.Suggestion)
+		}
+	}
+}

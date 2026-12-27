@@ -395,6 +395,9 @@ func readCustomPreamble(projectRoot, rel string) (string, *PreFlightDiagnostic) 
 		return "", diag("the profile uses a custom_file preamble but customPreamblePath is empty", runPreambleSuggestion)
 	}
 	if _, err := fsutil.SafeJoin(projectRoot, rel); err != nil {
+		if ne, ok := errors.AsType[*fsutil.NameError](err); ok {
+			return "", diag(fmt.Sprintf("custom preamble %q "+astNameMsg, rel, ne), astNameSuggestion)
+		}
 		if errors.Is(err, fsutil.ErrPathTraversal) {
 			return "", diag(fmt.Sprintf("custom preamble %q is outside project", rel), astOutsideSuggestion)
 		}

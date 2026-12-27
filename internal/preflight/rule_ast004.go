@@ -47,7 +47,9 @@ import (
 // Paths are resolved with fsutil.SafeJoin against Input.ProjectRoot, so a
 // traversal, an absolute or rooted path, a Windows drive or UNC alias, a
 // NUL byte or a symlink that resolves outside the project is reported as
-// "outside project", and nothing outside the project is ever opened.
+// "outside project", and nothing outside the project is ever opened. A name
+// that Windows reserves or changes ("com1.png", "a:b.png", "a.") is refused
+// on every OS too, and is reported as a name problem (fsutil.NameError).
 // Existence is then checked through an *os.Root on the project, which
 // cannot follow a link out of it. A symlink whose target is an absolute
 // path is refused by the *os.Root, and by the build, even when the target
@@ -77,12 +79,16 @@ const (
 	astAssetsSuggestion  = `move the image under the project's assets/ directory`
 	astEncodedSuggestion = "write the file name as plain text, without ^^ notation"
 	astCleanSuggestion   = `write the path as assets/<dir>/<file>, with "/" separators and no empty, "." or ".." segment`
+	astNameSuggestion    = `rename the file or folder: no reserved name (such as con, nul or com1), no ":" and no dot or space at the end`
 	astAbsLinkSuggestion = "replace the symlink with a relative symlink or with a copy of the file"
 )
 
 // astAbsLinkMsg is the message tail for a path that goes through a symlink
 // whose target is absolute: the *os.Root, and the build, refuse to follow it.
 const astAbsLinkMsg = "goes through the symlink %q, whose target is an absolute path, so the build refuses to follow it"
+
+// astNameMsg is the message tail for a name that Windows reserves or changes.
+const astNameMsg = "%s, so it does not work on Windows"
 
 // astImageExtensions are the extensions tried, in order, for an
 // `\includegraphics` file given without one (card contract).
@@ -142,6 +148,8 @@ func checkDocAssets(r *assetResolver, doc ast.Document) []PreFlightDiagnostic {
 		switch {
 		case st == resolveOutside:
 			report("which is outside project", astOutsideSuggestion)
+		case st == resolveBadName:
+			report("which "+fmt.Sprintf(astNameMsg, err), astNameSuggestion)
 		case st == resolveAbsLink:
 			report("which "+fmt.Sprintf(astAbsLinkMsg, r.absLink), astAbsLinkSuggestion)
 		case !strings.HasPrefix(rel, astAssetsPrefix):
@@ -204,6 +212,8 @@ func checkTexFiles(r *assetResolver, in Input) []PreFlightDiagnostic {
 				continue
 			case resolveOutside:
 				report(fmt.Sprintf("%s file %q is outside project", ref.cmd, c), astOutsideSuggestion)
+			case resolveBadName:
+				report(fmt.Sprintf("%s file %q "+astNameMsg, ref.cmd, c, err), astNameSuggestion)
 			case resolveAbsLink:
 				report(fmt.Sprintf("%s file %q "+astAbsLinkMsg, ref.cmd, c, r.absLink), astAbsLinkSuggestion)
 			default:
@@ -491,6 +501,7 @@ const (
 	resolveOutside                      // resolves outside the project
 	resolveError                        // could not be checked
 	resolveAbsLink                      // goes through a symlink with an absolute target (assetResolver.absLink)
+	resolveBadName                      // refused for a name Windows reserves or changes (the error is a *fsutil.NameError)
 )
 
 // errNoProjectRoot is reported when Input.ProjectRoot is empty.
@@ -516,6 +527,9 @@ func (r *assetResolver) resolve(rel string) (resolveStatus, error) {
 		return resolveError, errNoProjectRoot
 	}
 	if _, err := fsutil.SafeJoin(r.rootPath, rel); err != nil {
+		if ne, ok := errors.AsType[*fsutil.NameError](err); ok {
+			return resolveBadName, ne
+		}
 		if errors.Is(err, fsutil.ErrPathTraversal) {
 			return resolveOutside, nil
 		}

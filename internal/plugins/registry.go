@@ -215,7 +215,7 @@ func (r *Registry) Install(ctx context.Context, src PluginSourceProvider, ref st
 	if err := root.RemoveAll(verDir); err != nil {
 		return InstalledPluginInfo{}, fmt.Errorf("plugins: install %s: %w", m.ID, err)
 	}
-	if err := root.Rename(staging, verDir); err != nil {
+	if err := fsutil.RenameInRoot(root, staging, verDir); err != nil {
 		return InstalledPluginInfo{}, fmt.Errorf("plugins: install %s: %w", m.ID, err)
 	}
 

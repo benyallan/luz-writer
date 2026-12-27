@@ -77,11 +77,27 @@ func osAtomicFS() atomicFS {
 		openFile: func(name string, flag int, perm fs.FileMode) (tempFile, error) {
 			return os.OpenFile(name, flag, perm)
 		},
-		rename:  retryRename(os.Rename, isTransientRename),
+		rename:  Rename,
 		remove:  os.Remove,
 		syncDir: syncDir,
 	}
 }
+
+// Rename is os.Rename, repeated for up to renameRetryTime while Windows refuses it because another
+// program holds a file open (see IsInUse). On other systems it is plain os.Rename.
+func Rename(oldpath, newpath string) error {
+	return retryRename(os.Rename, isTransientRename)(oldpath, newpath)
+}
+
+// RenameInRoot is root.Rename with the retry of Rename.
+func RenameInRoot(root *os.Root, oldname, newname string) error {
+	return retryRename(root.Rename, isTransientRename)(oldname, newname)
+}
+
+// IsInUse reports whether a rename failed with the error Windows gives when another program holds
+// a file open. Windows gives the same error for a file that may not be written, so a message must
+// name both causes. It is always false on other systems, where an open file can be replaced.
+func IsInUse(err error) bool { return isTransientRename(err) }
 
 // renameRetryTime bounds how long retryRename keeps trying. On Windows a lasting refusal, such as
 // a read-only target, costs all of it, and the caller holds its locks meanwhile.

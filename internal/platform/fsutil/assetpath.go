@@ -20,7 +20,7 @@ func CheckSegment(s string) error {
 		return fmt.Errorf("%q is not a single path segment: %w", s, ErrPathTraversal)
 	}
 	if reason := windowsAlias(s); reason != "" {
-		return fmt.Errorf("%q %s: %w", s, reason, ErrPathTraversal)
+		return fmt.Errorf("%q %w: %w", s, &NameError{Reason: reason}, ErrPathTraversal)
 	}
 	return nil
 }
