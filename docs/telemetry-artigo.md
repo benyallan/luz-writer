@@ -28,6 +28,19 @@ with SCAD. Newest batch first. Update it at the end of every batch, in a few lin
 
 ## Batches
 
+### Batch 37: 2026-12-27 (22:38 to 23:23), a theme per project and a table that stays in its quote
+- **PRs:** #289, #290 (2 code; +468 / -40), #288 (contract)
+- **Cards closed:** LW-276, LW-186; new: none
+- **Decisions:** the theme belongs to each project, in `.luz-workspace.json`; new projects and the welcome screen follow the system
+- **Challenges and reviews:** #289 approved first time; #290 approved three times, as each finding was fixed before the merge.
+  - The reviewer measured the real app without a window: the theme selector made the status bar 4 px higher. The fix for that let the page
+    scroll by 5 px, which was only seen by measuring again.
+  - A mutation survived: nothing tested that saves of the theme wait for each other. The test is now stricter.
+  - A test not touched here passed its 5 s limit while the Go race tests ran at the same time; alone it takes 1 s.
+- **Effort:** about 45 min of wall-clock time, much of it waiting for macOS machines; 3 human prompts; 49 API calls; output 55 k /
+  cache write 0.68 M / cache read 13.4 M
+- **Not verified:** the open list of the selector was not looked at; its text sits about 3 px lower than its label
+
 ### Batch 36: 2026-12-27 (22:10 to 22:36), closing and reopening a project
 - **PRs:** #285, #286 (2 code; +362 / -39)
 - **Cards closed:** LW-284, LW-286; new: none
