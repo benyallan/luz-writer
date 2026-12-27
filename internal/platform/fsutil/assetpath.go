@@ -16,11 +16,16 @@ const AssetsDir = "assets"
 // moves between systems), and anything filepath.IsLocal refuses. The error wraps
 // ErrPathTraversal.
 func CheckSegment(s string) error {
-	if s == "" || s == "." || s == ".." || strings.ContainsAny(s, "/\\\x00") || !filepath.IsLocal(s) {
-		return fmt.Errorf("%q is not a single path segment: %w", s, ErrPathTraversal)
+	notSegment := fmt.Errorf("%q is not a single path segment: %w", s, ErrPathTraversal)
+	if s == "" || s == "." || s == ".." || strings.ContainsAny(s, "/\\\x00") {
+		return notSegment
 	}
+	// Before IsLocal, which on Windows refuses some of these names without saying why.
 	if reason := windowsAlias(s); reason != "" {
 		return fmt.Errorf("%q %w: %w", s, &NameError{Reason: reason}, ErrPathTraversal)
+	}
+	if !filepath.IsLocal(s) {
+		return notSegment
 	}
 	return nil
 }
