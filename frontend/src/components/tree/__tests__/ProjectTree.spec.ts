@@ -317,6 +317,22 @@ describe('ProjectTree', () => {
     expect(lit()).toBe(false)
   })
 
+  it('clears a highlight whose dragleave never came when the drag ends (LW-219)', async () => {
+    mountTree()
+    const target = row('g')
+    const lit = () => target.classes('luz-tree-node__row--drop')
+    await row('a1').trigger('dragstart')
+    await target.trigger('dragenter')
+    await row('a1').trigger('dragend')
+    expect(lit()).toBe(false)
+    // The count starts from zero again: one enter and one leave turn it off.
+    await row('a1').trigger('dragstart')
+    await target.trigger('dragenter')
+    expect(lit()).toBe(true)
+    await target.trigger('dragleave')
+    expect(lit()).toBe(false)
+  })
+
   it('TreeNodeItem outside ProjectTree fails with a clear error (LW-202)', () => {
     const errors: unknown[] = []
     expect(() =>
