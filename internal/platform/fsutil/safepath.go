@@ -14,6 +14,18 @@ import (
 // its root. The bridge maps it to ERR_PATH_TRAVERSAL.
 var ErrPathTraversal = errors.New("path traversal")
 
+// NameError is the cause, inside an error that wraps ErrPathTraversal, of a path refused only for
+// a name that Win32 would map to another file, such as "com1.png" or "a:b": the path does not
+// leave its root, so callers can name the real problem (LW-293).
+type NameError struct {
+	Reason string // continues a sentence about the path, e.g. `has a ":" in a segment`
+}
+
+func (e *NameError) Error() string { return e.Reason }
+
+// Unwrap returns ErrPathTraversal: a refused name is refused like any other unsafe path.
+func (e *NameError) Unwrap() error { return ErrPathTraversal }
+
 // ErrTooManySymlinks is wrapped by SafeJoin's error when resolving the path meets a symlink
 // loop (or more than maxSymlinkHops links). Like ENOTDIR (a path part that is a file), it is a
 // problem of the path itself, which callers can report as such (LW-229).
@@ -119,7 +131,7 @@ func cleanRelative(rel string) (string, error) {
 	}
 	for _, seg := range strings.Split(rel, "/") {
 		if reason := windowsAlias(seg); reason != "" {
-			return "", traversal(reason)
+			return "", fmt.Errorf("fsutil: SafeJoin: %q %w: %w", rel, &NameError{Reason: reason}, ErrPathTraversal)
 		}
 	}
 	cleaned := filepath.Clean(filepath.FromSlash(rel))

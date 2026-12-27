@@ -240,8 +240,8 @@ func (ep *epubPipeline) Run(ctx context.Context, p workspace.ExportProfile, prog
 	report(StageCopy, pctCopy)
 	for _, b := range books {
 		start := time.Now()
-		if err := projRoot.Rename(b.tmp, b.rel); err != nil {
-			return fail(fmt.Errorf("write %s: rename: %w", b.output, err))
+		if err := placeOutput(projRoot, b.tmp, b.rel); err != nil {
+			return fail(err)
 		}
 		b.tmp = ""
 		syncDirInRoot(projRoot, filepath.Dir(b.rel))

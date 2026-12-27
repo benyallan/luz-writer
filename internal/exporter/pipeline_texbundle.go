@@ -583,18 +583,35 @@ func validEntryName(name string) bool {
 // there; where the OS cannot rename over an empty directory (Windows), that directory is
 // removed first, which also fails if it is no longer empty.
 func placeBundle(projRoot *os.Root, u *bundleUnit) error {
-	err := projRoot.Rename(u.tmp, u.rel)
-	if err != nil && !u.zip {
-		info, lerr := projRoot.Lstat(u.rel)
-		if lerr == nil && info.IsDir() {
-			if rerr := projRoot.Remove(u.rel); rerr == nil {
-				err = projRoot.Rename(u.tmp, u.rel)
-			}
-		}
+	var err error
+	if u.zip {
+		err = placeOutput(projRoot, u.tmp, u.rel)
+	} else {
+		err = placeBundleDir(projRoot, u.tmp, u.rel)
 	}
 	if err != nil {
-		return fmt.Errorf("exporter: write %s: rename: %w", u.output, err)
+		return err
 	}
 	syncDirInRoot(projRoot, filepath.Dir(u.rel))
 	return nil
+}
+
+// placeBundleDir tries once before it retries: Windows refuses to rename over any directory with
+// the error it gives for a file in use, and waiting does not help there.
+func placeBundleDir(projRoot *os.Root, tmp, rel string) error {
+	err := projRoot.Rename(tmp, rel)
+	if err == nil {
+		return nil
+	}
+	info, lerr := projRoot.Lstat(rel)
+	switch {
+	case errors.Is(lerr, fs.ErrNotExist): // only a file of the staged directory can be in use
+		return placeOutput(projRoot, tmp, rel)
+	case lerr == nil && info.IsDir():
+		if rerr := projRoot.Remove(rel); rerr != nil {
+			return outputError(rel, rerr, fsutil.IsInUse)
+		}
+		return placeOutput(projRoot, tmp, rel)
+	}
+	return fmt.Errorf("exporter: write %s: rename: %w", rel, err)
 }

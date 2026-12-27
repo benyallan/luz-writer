@@ -98,3 +98,22 @@ func TestCheckSegment(t *testing.T) {
 		}
 	}
 }
+
+// LW-293: callers can tell a refused name from a path that leaves the project.
+func TestNameError(t *testing.T) {
+	t.Parallel()
+	for rel, want := range map[string]bool{
+		"assets/com1.png": true, "assets/a:b.png": true, "assets/a.": true,
+		"assets/../a.png": false, "/assets/a.png": false, "C:/a.png": false,
+	} {
+		_, joinErr := SafeJoin(t.TempDir(), rel)
+		for name, err := range map[string]error{"SafeJoin": joinErr, "CheckAssetPath": CheckAssetPath(rel)} {
+			if !errors.Is(err, ErrPathTraversal) {
+				t.Errorf("%s(%q) = %v, want ErrPathTraversal", name, rel, err)
+			}
+			if _, got := errors.AsType[*NameError](err); got != want {
+				t.Errorf("%s(%q) = %v, name error = %v, want %v", name, rel, err, got, want)
+			}
+		}
+	}
+}

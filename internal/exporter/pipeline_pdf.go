@@ -451,8 +451,8 @@ func copyOutput(ws *BuildWorkspace, name string, projRoot *os.Root, rootDir, out
 	if err = f.Close(); err != nil {
 		return fmt.Errorf("exporter: write %s: close: %w", out, err)
 	}
-	if err = projRoot.Rename(tmp, rel); err != nil {
-		return fmt.Errorf("exporter: write %s: rename: %w", out, err)
+	if err = placeOutput(projRoot, tmp, rel); err != nil {
+		return err
 	}
 	syncDirInRoot(projRoot, filepath.Dir(rel))
 	return nil
