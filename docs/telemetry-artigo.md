@@ -28,6 +28,19 @@ with SCAD. Newest batch first. Update it at the end of every batch, in a few lin
 
 ## Batches
 
+### Batch 21: 2026-12-27 (13:19 to 13:49), the LuaLaTeX font cache is stored on macOS 15
+- **PRs:** #247 (1 code; +189 / -20)
+- **Cards closed:** LW-292
+- **Decisions:** none new
+- **Challenges and reviews:** 1 of 1 approved first time.
+  - macOS 15 does not rename a read-only directory, so the cache was rebuilt on every export.
+  - A trial on three Macs of GitHub showed that the cause is the system version, not Intel against Apple.
+  - With a real TeX on macOS 15 Intel, the second export went from 13.0 s to 3.8 s.
+  - The fix makes the top directory writable for a moment, only there; a crash in between leaves an entry that is discarded.
+  - The review found that the regular CI, which has no macOS 15, would not notice the fault coming back (LW-294).
+- **Effort:** about 30 min of wall-clock time, much of it waiting for Macs; 1 human prompt; 27 API calls; output 31 k / cache write 0.51 M / cache read 5.6 M
+- **Not verified:** the export from the app window on a Mac
+
 ### Batch 20: 2026-12-27 (12:51 to 13:10), exports wait for a file in use on Windows
 - **PRs:** #245 (1 code; +374 / -28)
 - **Cards closed:** LW-293
