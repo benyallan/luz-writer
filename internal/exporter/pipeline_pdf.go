@@ -122,10 +122,11 @@ type pdfPipeline struct {
 //  4. RunTex runs once per unit; a unit whose document has no pages after all
 //     (lualatex writes no PDF) is skipped with a PF-RUN-000 warning instead of failing;
 //  5. each PDF is read through BuildWorkspace.OpenTexOutput (ADR-0002 §9): its pages are
-//     counted with pdfpages.CountPagesReader and it is copied, from that same handle, to its
-//     output path with an atomic rename inside the project root.
+//     counted with pdfpages.CountPagesReader and it is copied to a staged file next to its
+//     output path; once all are staged, each is renamed into place inside the project root.
 //
-// Outputs are copied only after every unit built, so a failed profile changes no export.
+// A failure at any point takes back what is already in place (placeOutputs), so a failed profile
+// changes no export.
 // The build directory is removed on success and kept on failure, for its logs.
 func NewPDFPipeline(deps PDFDeps) Pipeline {
 	return &pdfPipeline{deps: deps, runTex: RunTex, countPages: pdfpages.CountPagesReader}
@@ -150,12 +151,11 @@ func EngineBinaryFromProbe(p *engines.EngineProbe) func(ctx context.Context, eng
 
 // pdfUnit is one unit being built: its body file, its output path and its result.
 type pdfUnit struct {
+	stagedOutput
 	file     string
 	nodeSlug string
-	output   string // absolute output path
 	content  []byte // the body file
 	pdf      string // PDF base name in the build directory; "" when the unit has no pages
-	duration time.Duration
 	pages    int
 }
 
@@ -265,7 +265,14 @@ func (pp *pdfPipeline) Run(ctx context.Context, p workspace.ExportProfile, progr
 		if err := checkOutputTarget(projRoot, rootDir, out, outputKind{ext: pdfExt}); err != nil {
 			return fail(err)
 		}
-		units = append(units, &pdfUnit{file: u.FileName, nodeSlug: u.NodeSlug, output: out, content: u.Content})
+		rel, err := relToRoot(rootDir, out)
+		if err != nil {
+			return fail(err)
+		}
+		units = append(units, &pdfUnit{
+			stagedOutput: stagedOutput{name: u.FileName, output: out, rel: rel},
+			file:         u.FileName, nodeSlug: u.NodeSlug, content: u.Content,
+		})
 	}
 	if len(units) == 0 {
 		report(StageCopy, pctDone)
@@ -353,15 +360,30 @@ func (pp *pdfPipeline) Run(ctx context.Context, p workspace.ExportProfile, progr
 		return fail(err)
 	}
 	report(StageCopy, pctCopy)
+	var outs []*stagedOutput
+	defer func() { removeStaged(projRoot, outs) }()
 	for _, u := range units {
 		if u.pdf == "" {
 			continue
 		}
 		start := time.Now()
-		if err := copyOutput(ws, u.pdf, projRoot, rootDir, u.output); err != nil {
-			return fail(fmt.Errorf("unit %s: %w", u.file, err))
+		outs = append(outs, &u.stagedOutput)
+		if err := stagePDF(ws, projRoot, u); err != nil {
+			return fail(u.wrap(err))
 		}
 		u.duration += time.Since(start)
+	}
+	// A cancellation while copying must not write any export.
+	if err := ctx.Err(); err != nil {
+		return fail(err)
+	}
+	if err := placeOutputs(projRoot, outs); err != nil {
+		return fail(err)
+	}
+	for _, u := range units {
+		if u.pdf == "" {
+			continue
+		}
 		res.Artifacts = append(res.Artifacts, ArtifactResult{
 			OutputPath: u.output,
 			PageCount:  u.pages,
@@ -400,66 +422,23 @@ func (pp *pdfPipeline) measure(ws *BuildWorkspace, u *pdfUnit) error {
 	return nil
 }
 
-// copyOutput copies the PDF name of ws, read through OpenTexOutput, to the absolute path out
-// inside the project. The copy goes to a temp file next to out, created exclusively through
-// the project root, is synced and renamed over out, so a reader never sees a partial PDF and
-// a symlink swapped into the output directory cannot redirect the write outside the project.
-func copyOutput(ws *BuildWorkspace, name string, projRoot *os.Root, rootDir, out string) (err error) {
-	absRoot, err := filepath.Abs(rootDir)
-	if err != nil {
-		return err
-	}
-	rel, err := filepath.Rel(absRoot, out)
-	if err != nil {
-		return fmt.Errorf("exporter: output path %s: %w", out, err)
-	}
-	in, err := ws.OpenTexOutput(name, pdfpages.MaxFileSize)
+// stagePDF copies the PDF of u, read through OpenTexOutput, to a staged file next to its output.
+// It is written and later renamed through the project root, so a reader never sees a partial PDF
+// and a symlink swapped into the output directory cannot redirect it outside the project.
+func stagePDF(ws *BuildWorkspace, projRoot *os.Root, u *pdfUnit) error {
+	in, err := ws.OpenTexOutput(u.pdf, pdfpages.MaxFileSize)
 	if err != nil {
 		return err
 	}
 	defer in.Close()
 	info, err := in.Stat()
 	if err != nil {
-		return fmt.Errorf("exporter: stat %s: %w", name, err)
+		return fmt.Errorf("exporter: stat %s: %w", u.pdf, err)
 	}
-
-	if dir := filepath.Dir(rel); dir != "." {
-		if err := projRoot.MkdirAll(dir, buildDirPerm); err != nil {
-			return fmt.Errorf("exporter: create output directory %s: %w", dir, err)
-		}
-	}
-	removeStaleTemps(projRoot, rel, false)
-	// <name>.tmp.<ulid>, the name fsutil.SweepTempFiles and removeStaleTemps remove after a crash.
-	tmp := rel + ".tmp." + ids.New()
-	f, err := projRoot.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, outputFilePerm)
-	if err != nil {
-		return fmt.Errorf("exporter: write %s: %w", out, err)
-	}
-	closed := false
-	defer func() {
-		if err == nil {
-			return
-		}
-		if !closed {
-			_ = f.Close()
-		}
-		_ = projRoot.Remove(tmp)
-	}()
-	if _, err = io.Copy(f, io.NewSectionReader(in, 0, info.Size())); err != nil {
-		return fmt.Errorf("exporter: write %s: %w", out, err)
-	}
-	if err = f.Sync(); err != nil {
-		return fmt.Errorf("exporter: write %s: sync: %w", out, err)
-	}
-	closed = true
-	if err = f.Close(); err != nil {
-		return fmt.Errorf("exporter: write %s: close: %w", out, err)
-	}
-	if err = placeOutput(projRoot, tmp, rel); err != nil {
+	return stageFile(projRoot, &u.stagedOutput, func(w io.Writer) error {
+		_, err := io.Copy(w, io.NewSectionReader(in, 0, info.Size()))
 		return err
-	}
-	syncDirInRoot(projRoot, filepath.Dir(rel))
-	return nil
+	})
 }
 
 // firstTempID is older than every temp name this process gives to an export: ULIDs sort by time.

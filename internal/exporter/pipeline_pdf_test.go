@@ -908,7 +908,7 @@ func TestPDFPipeline_PDFExtensionIsCaseInsensitive(t *testing.T) {
 }
 
 func TestPDFPipeline_TempNameFormatIsSweepable(t *testing.T) {
-	// copyOutput names its temp file <output>.tmp.<ids.New()>. A crash between create and
+	// stageFile names its temp file <output>.tmp.<ids.New()>. A crash between create and
 	// rename leaves such a file next to the export: SweepTempFiles must remove it, and keep the
 	// export.
 	s, dir := plProject(t, nil)

@@ -17,7 +17,6 @@ import (
 	"github.com/benyallan/luz-writer/internal/domain/workspace"
 	"github.com/benyallan/luz-writer/internal/exporter/epub"
 	"github.com/benyallan/luz-writer/internal/platform/fsutil"
-	"github.com/benyallan/luz-writer/internal/platform/ids"
 	"github.com/benyallan/luz-writer/internal/preflight"
 	wsvc "github.com/benyallan/luz-writer/internal/workspace"
 )
@@ -74,7 +73,8 @@ type epubPipeline struct {
 //     project's reserved directories) before any book is built; two units may not share one;
 //  4. each book is built and staged next to its output as <output>.tmp.<ulid>, synced, so only
 //     one book is in memory at a time, and only once all are staged is each renamed into
-//     place. A failure removes the staged files, so a failed profile changes no export.
+//     place. A failure removes the staged files and takes back the ones already in place
+//     (placeOutputs), so a failed profile changes no export.
 //
 // PageCount is 0. The progress stages tex and metrics are skipped.
 func NewEPUBPipeline(deps EPUBDeps) Pipeline {
@@ -83,13 +83,10 @@ func NewEPUBPipeline(deps EPUBDeps) Pipeline {
 
 // epubUnit is one book being produced.
 type epubUnit struct {
+	stagedOutput
 	nodeSlug string
-	output   string // absolute
-	rel      string // relative to the project root, OS separators
 	unit     wsvc.ResolvedUnit
 	docs     map[string]ast.NodeDocument
-	tmp      string
-	duration time.Duration
 }
 
 func (ep *epubPipeline) Run(ctx context.Context, p workspace.ExportProfile, progress func(stage string, pct int)) (res ProfileResult) {
@@ -197,7 +194,10 @@ func (ep *epubPipeline) Run(ctx context.Context, p workspace.ExportProfile, prog
 		if err != nil {
 			return fail(err)
 		}
-		books = append(books, &epubUnit{nodeSlug: u.RootSlug, output: out, rel: rel, unit: u, docs: loaded, duration: time.Since(start)})
+		books = append(books, &epubUnit{
+			stagedOutput: stagedOutput{name: u.RootSlug, output: out, rel: rel, duration: time.Since(start)},
+			nodeSlug:     u.RootSlug, unit: u, docs: loaded,
+		})
 	}
 	for i, a := range books {
 		for _, b := range books[i+1:] {
@@ -212,13 +212,11 @@ func (ep *epubPipeline) Run(ctx context.Context, p workspace.ExportProfile, prog
 	}
 
 	// 2. and 4. Build and stage the books one by one, then move them all into place.
-	defer func() {
-		for _, b := range books {
-			if b.tmp != "" {
-				_ = projRoot.Remove(b.tmp)
-			}
-		}
-	}()
+	outs := make([]*stagedOutput, len(books))
+	for i, b := range books {
+		outs[i] = &b.stagedOutput
+	}
+	defer removeStaged(projRoot, outs)
 	for _, b := range books {
 		if err := ctx.Err(); err != nil {
 			return fail(err)
@@ -229,8 +227,8 @@ func (ep *epubPipeline) Run(ctx context.Context, p workspace.ExportProfile, prog
 			return fail(fmt.Errorf("unit %q: %w", b.nodeSlug, err))
 		}
 		b.docs = nil
-		if err := stageFile(projRoot, b, data); err != nil {
-			return fail(err)
+		if err := stageFile(projRoot, &b.stagedOutput, func(w io.Writer) error { _, err := w.Write(data); return err }); err != nil {
+			return fail(b.wrap(err))
 		}
 		b.duration += time.Since(start)
 	}
@@ -238,14 +236,10 @@ func (ep *epubPipeline) Run(ctx context.Context, p workspace.ExportProfile, prog
 		return fail(err)
 	}
 	report(StageCopy, pctCopy)
+	if err := placeOutputs(projRoot, outs); err != nil {
+		return fail(err)
+	}
 	for _, b := range books {
-		start := time.Now()
-		if err := placeOutput(projRoot, b.tmp, b.rel); err != nil {
-			return fail(err)
-		}
-		b.tmp = ""
-		syncDirInRoot(projRoot, filepath.Dir(b.rel))
-		b.duration += time.Since(start)
 		res.Artifacts = append(res.Artifacts, ArtifactResult{
 			OutputPath: b.output,
 			PageCount:  0,
@@ -262,35 +256,6 @@ func (ep *epubPipeline) now() time.Time {
 		return ep.deps.Now()
 	}
 	return time.Now()
-}
-
-// stageFile writes data to a temp file next to b.rel, created exclusively through the project
-// root and synced, and records its name in b.tmp.
-func stageFile(projRoot *os.Root, b *epubUnit, data []byte) error {
-	if dir := filepath.Dir(b.rel); dir != "." {
-		if err := projRoot.MkdirAll(dir, buildDirPerm); err != nil {
-			return fmt.Errorf("create output directory %s: %w", dir, err)
-		}
-	}
-	removeStaleTemps(projRoot, b.rel, false)
-	// <name>.tmp.<ulid>, the name fsutil.SweepTempFiles and removeStaleTemps remove after a crash.
-	tmp := b.rel + ".tmp." + ids.New()
-	f, err := projRoot.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, outputFilePerm)
-	if err != nil {
-		return fmt.Errorf("write %s: %w", b.output, err)
-	}
-	b.tmp = tmp
-	_, werr := f.Write(data)
-	if werr == nil {
-		werr = f.Sync()
-	}
-	if cerr := f.Close(); werr == nil {
-		werr = cerr
-	}
-	if werr != nil {
-		return fmt.Errorf("write %s: %w", b.output, werr)
-	}
-	return nil
 }
 
 // blankEPUBWarning is the PF-RUN-000 warning of a unit whose nodes are all empty.
