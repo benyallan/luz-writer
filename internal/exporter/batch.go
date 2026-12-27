@@ -7,7 +7,7 @@ import (
 	"log/slog"
 	"path/filepath"
 	"runtime"
-	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -301,23 +301,51 @@ func (b *BatchExporter) refuseSharedOutputs(root string, profiles []workspace.Ex
 			outs[i] = profileOutputs(*m, root, p, now)
 		}
 	}
-	conflicts := make([]error, len(profiles))
-	for i := range profiles {
-		for j := range profiles {
-			if i == j || conflicts[i] != nil {
-				continue
+	for i, c := range outputConflicts(outs) {
+		errs[i] = fmt.Errorf("%q and %q would both write to %q: %w",
+			profiles[i].Name, profiles[c.with].Name, projectRelative(root, outs[i][c.out]), ErrOutputConflict)
+	}
+}
+
+// outputConflict says that a profile shares its output number out with the profile with.
+type outputConflict struct{ with, out int }
+
+// outputConflicts returns, for every profile of outs with an output that is also one of another
+// profile, or that is inside or around one (a tex-bundle can be a directory), the first such
+// profile and the first such output. Paths are compared without case, as in overlappingOutputs.
+// Each path is looked up with its parent directories, so the time grows with the number of paths.
+func outputConflicts(outs [][]string) map[int]outputConflict {
+	type owner struct{ profile, out int }
+	owners := map[string][]owner{}
+	for i, paths := range outs {
+		for n, p := range paths {
+			p = strings.ToLower(p)
+			owners[p] = append(owners[p], owner{i, n})
+		}
+	}
+	found := map[int]outputConflict{}
+	note := func(a, b owner) {
+		c, ok := found[a.profile]
+		if !ok || b.profile < c.with || b.profile == c.with && a.out < c.out {
+			found[a.profile] = outputConflict{with: b.profile, out: a.out}
+		}
+	}
+	for path, inner := range owners {
+		for dir := path; ; dir = filepath.Dir(dir) {
+			for _, a := range owners[dir] {
+				for _, b := range inner {
+					if a.profile != b.profile {
+						note(a, b)
+						note(b, a)
+					}
+				}
 			}
-			if out := sharedOutput(outs[i], outs[j]); out != "" {
-				conflicts[i] = fmt.Errorf("%q and %q would both write to %q: %w",
-					profiles[i].Name, profiles[j].Name, projectRelative(root, out), ErrOutputConflict)
+			if dir == filepath.Dir(dir) {
+				break
 			}
 		}
 	}
-	for i, err := range conflicts {
-		if err != nil {
-			errs[i] = err
-		}
-	}
+	return found
 }
 
 // profileOutputs returns the output paths of p, one per unit of its composition, or nil when they
@@ -341,17 +369,6 @@ func profileOutputs(m workspace.ProjectManifest, root string, p workspace.Export
 		outs = append(outs, out)
 	}
 	return outs
-}
-
-// sharedOutput returns the first path of a that is also in b, or that is inside or around one of
-// b (a tex-bundle can be a directory); "" when there is none.
-func sharedOutput(a, b []string) string {
-	for _, x := range a {
-		if slices.ContainsFunc(b, func(y string) bool { return overlappingOutputs(x, y) }) {
-			return x
-		}
-	}
-	return ""
 }
 
 // runOne runs one profile on the calling worker. It never panics: a panicking pipeline fails

@@ -252,6 +252,22 @@ func TestTakeBack(t *testing.T) {
 			want(t, dir, map[string]string{"a.zip": "new", o.prevFile: "old"})
 		})
 	}
+	t.Run("nothing there before, not recognised", func(t *testing.T) {
+		root, dir, o := placeFixture(t)
+		if err := root.Remove("a.zip"); err != nil {
+			t.Fatal(err)
+		}
+		if err := errors.Join(recordPrevious(root, o, true), placeStaged(root, o)); err != nil {
+			t.Fatal(err)
+		}
+		o.ours = nil
+		if err := takeBack(root, o); err == nil || !strings.Contains(err.Error(), `"a.zip"`) {
+			t.Errorf("err = %v, want one naming the file that stays", err)
+		}
+		if got := readFile(t, filepath.Join(dir, "a.zip")); got != "new" {
+			t.Errorf("a.zip = %q", got)
+		}
+	})
 	t.Run("previous file lost", func(t *testing.T) {
 		root, _, o := placeFixture(t)
 		if err := recordPrevious(root, o, true); err != nil {
