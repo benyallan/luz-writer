@@ -130,6 +130,39 @@ describe('inserting a table', () => {
     expect(stored(editor).content!.map((n) => n.type)).toEqual(['sceneBreak', 'table', 'paragraph'])
   })
 
+  it.each<[string, JSONContent]>([
+    ['quote', { type: 'blockquote', content: [p(), p()] }],
+    ['container', { type: 'semanticContainer', content: [p(), p()] }],
+    ['list', { type: 'bulletList', content: [{ type: 'listItem', content: [p()] }, { type: 'listItem', content: [p()] }] }],
+  ])('stays in a %s whose empty blocks are all selected (LW-276)', (_name, wrapper) => {
+    for (const reversed of [false, true]) {
+      const editor = makeEditor(wrapper)
+      const before = editor.getJSON()
+      const { doc } = editor.state
+      const ends = [TextSelection.atStart(doc).$from, TextSelection.atEnd(doc).$to] as const
+      const [from, to] = reversed ? [ends[1], ends[0]] : ends
+      editor.view.dispatch(editor.state.tr.setSelection(new TextSelection(from, to)))
+      expect(editor.commands.insertTable()).toBe(true)
+      editor.state.doc.check()
+      expect(tables(editor)).toHaveLength(1)
+      const found = editor.state.doc.resolve(find(editor, (n) => n.type.name === 'table'))
+      expect(found.node(1).type.name).toBe(wrapper.type)
+      expect(editor.state.doc.children.filter((n) => n.type.name === wrapper.type)).toHaveLength(1)
+      editor.commands.undo()
+      expect(editor.getJSON()).toEqual(before)
+    }
+  })
+
+  it('a deletion of all the text after it still resets the document', () => {
+    const editor = makeEditor({ type: 'blockquote', content: [p(), p()] })
+    editor.commands.selectAll()
+    editor.commands.insertTable()
+    editor.view.dispatch(editor.state.tr.insertText('x'))
+    editor.commands.selectAll()
+    editor.commands.deleteSelection()
+    expect(stored(editor).content!.map((n) => n.type)).toEqual(['paragraph'])
+  })
+
   it('is refused in a cell and in a footnote', () => {
     const editor = makeEditor(grid(), {
       type: 'paragraph',

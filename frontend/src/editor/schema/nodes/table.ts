@@ -104,6 +104,9 @@ export const Table = TiptapTable.extend({
           // The author needs a line to go on writing below the table.
           if (!tr.doc.resolve(end).nodeAfter) tr.insert(end, state.schema.nodes.paragraph!.create())
           tr.setSelection(TextSelection.near(tr.doc.resolve(place.from + 1))).scrollIntoView()
+          // Over empty blocks that are all selected, TipTap would take this for a deletion of all the text and
+          // pull the table out of its quote or list (LW-276; see ClearDocumentExtension).
+          tr.setMeta('preventClearDocument', true)
           return true
         },
 
