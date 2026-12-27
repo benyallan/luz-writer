@@ -31,6 +31,8 @@ type Input struct {
 	// excluded from the composition; nil means every document in Docs is
 	// in scope.
 	ScopeNodeIDs []string
+	// CustomPreamble is true when the author's own TeX file is the preamble (custom_file).
+	CustomPreamble bool
 }
 
 // Rule is one preflight check (PF-*). Implementations must be pure,
