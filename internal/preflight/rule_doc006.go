@@ -62,8 +62,9 @@ import (
 //     covers pipe filenames given to other commands (`\includegraphics{|cmd}`).
 //     A rule in a literal column specification is not one (markColumns), and
 //     the text of a comment before the `|` does not count;
-//   - an encoded `^^M` or `^^A` as a character, after which TeX can skip the
-//     rest of the line (`\^^M`, a control symbol, is not one);
+//   - an encoded `^^M`, or `^^A`, as a character outside comments, after
+//     which TeX can skip the rest of the line (`\^^M`, a control symbol, is
+//     not one);
 //   - PDF file embedding (LW-159), which `openin_any=p` does not stop:
 //     `\pdfobj` and `\pdfextension obj` unless followed by literal
 //     keywords other than `file` and then `{`; `\pdfximage`,
@@ -291,10 +292,10 @@ func (a *docAnalysis) endsInCR(i int) bool {
 
 func isChar(u docUnit, r rune) bool { return u.kind == uChar && u.r == r }
 
-// hidesLine reports whether u is an encoded character after which TeX skips
-// the rest of the source line: an end of line (`^^M`), or `^^A`, which the
-// doc package makes a comment character.
-func hidesLine(u docUnit) bool { return u.enc && (isChar(u, '\r') || isChar(u, '\x01')) }
+// hidesLine reports whether u is a character after which TeX skips the rest
+// of the source line: an encoded end of line (`^^M`), or `^^A`, encoded or
+// not, which the doc package makes a comment character.
+func hidesLine(u docUnit) bool { return (isChar(u, '\r') && u.enc) || isChar(u, '\x01') }
 
 func isSpaceUnit(u docUnit) bool {
 	if u.kind != uChar {
@@ -517,8 +518,8 @@ func (a *docAnalysis) check() {
 		}
 	}
 	for i, u := range a.us {
-		if hidesLine(u) && !a.covered[i] {
-			a.report(u, "an encoded `^^M` or `^^A` can make TeX skip the rest of the line, which hides code from these checks", suggestHidden)
+		if hidesLine(u) && !a.covered[i] && !a.hidden[i] {
+			a.report(u, "`^^M` or `^^A` can make TeX skip the rest of the line, which hides code from these checks", suggestHidden)
 		}
 		if isChar(u, '|') && !a.covered[i] && !a.column[i] && a.startsWord(i) {
 			a.report(u, "a `|` that starts a filename (as in `\\input|\"cmd\"`) runs a shell command", suggestPipe)

@@ -402,6 +402,7 @@ func TestDocumentBoundaryRule_LW129(t *testing.T) {
 		// LW-299: TeX drops the rest of the line after an encoded end of line.
 		"\\input^^M{a}\n{\\romannumeral0|x}", "\\usepackage^^M{a}\n{\\romannumeral0|x}", "\\usepackage[a^^M]{b}\n]{\\romannumeral0|x}",
 		"\\usepackage{embed^^Mxx\nfile}", "\\usepackage{a4,^^M}\nembedfile}", "\\input^^0d{a}\n{b}", "\\verbatiminput^^A\\begin{tabular}\n{|touch x}",
+		"\\verbatiminput\x01\\begin{tabular}\n{|touch x}",
 		`\newcolumntype{|x}{l}`, `\multicolumn{1}{l}{|x}`, `\begin{tabular}{l}{|x}`, `\begin{center}{|x}`,
 		`\begin{tabular*}{|x}{l}`, `\begin{tabular}[|x]{l}`, `\newcolumntype{L}{l\foo*{3}{|x}}`, `\end{tabular}{|x}`,
 	} {
@@ -463,6 +464,7 @@ func TestDocumentBoundaryRule_Allowlisted(t *testing.T) {
 		`\begin{tabular}{|*{3}{p{1cm}|}}`,
 		`\begin{tabular}{*{2}{|c}|}`,
 		`\multicolumn{2}{|c|}{x}`,
+		"\\makeatletter% ^^A allows to use @, ^^M too\r\n\\makeatother\r\n",
 		"\\catcode`\\^^M=13 \\lccode`\\^^A=1 \\typeout{a^^Jb^^I}",
 		"\\newcommand\\x{% a|b\n}",
 		"$a%x\n|b$ $\\left% x\n|b\\right|$ c|%x\n|c",
