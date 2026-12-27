@@ -28,6 +28,18 @@ with SCAD. Newest batch first. Update it at the end of every batch, in a few lin
 
 ## Batches
 
+### Batch 23: 2026-12-27 (16:55 to 17:21), the export names the font that stopped it
+- **PRs:** #252 (1 code; +217 / -1); also #250, the change to references/04 left by batch 22
+- **Cards closed:** LW-148, and LW-230, which LW-291 had already solved
+- **Decisions:** none new
+- **Challenges and reviews:** 1 of 1 approved first time.
+  - The card asked for a check before the export, with the list of system fonts. A trial through the real export showed that the list is wrong:
+    DejaVu Sans is installed, but the isolated run cannot read it. The message now comes from the engine's own error.
+  - The trial also showed that the panel hides the reason of every other TeX error (LW-296).
+  - The macOS job had no machine the first time; the repeat passed.
+- **Effort:** about 26 min of wall-clock time, most of it waiting for a Mac and the review; 1 human prompt; 24 API calls; output 26 k / cache write 0.83 M / cache read 6.5 M
+- **Not verified:** the message in the app window; the font behaviour on Windows and macOS
+
 ### Batch 22: 2026-12-27 (16:30 to 16:52), files read by a custom preamble reach the export
 - **PRs:** #249 (1 code; +809 / -31)
 - **Cards closed:** LW-158
