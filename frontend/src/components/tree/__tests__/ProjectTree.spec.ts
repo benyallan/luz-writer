@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { nextTick } from 'vue'
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { setTransport, type Transport } from '../../../bridge'
@@ -331,6 +332,24 @@ describe('ProjectTree', () => {
     expect(lit()).toBe(true)
     await target.trigger('dragleave')
     expect(lit()).toBe(false)
+  })
+
+  it('lights no row while something other than a tree node is dragged (LW-301)', async () => {
+    mountTree()
+    const target = row('g')
+    const lit = () => target.classes('luz-tree-node__row--drop')
+    await target.trigger('dragenter')
+    expect(lit()).toBe(false)
+    // Still handled, so that the webview does not open a file dropped here.
+    const over = new Event('dragover', { bubbles: true, cancelable: true })
+    target.element.dispatchEvent(over)
+    await nextTick()
+    expect(lit()).toBe(false)
+    expect(over.defaultPrevented).toBe(true)
+
+    await row('a1').trigger('dragstart')
+    await target.trigger('dragover')
+    expect(lit()).toBe(true)
   })
 
   it('TreeNodeItem outside ProjectTree fails with a clear error (LW-202)', () => {
