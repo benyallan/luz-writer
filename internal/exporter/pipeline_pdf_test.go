@@ -150,12 +150,16 @@ type fakeTex struct {
 	calls []texCallRec
 	pdf   string
 	fail  func(main string) (TexRunResult, error)
+	seen  func(ws *BuildWorkspace) // looks at the build directory of each run
 }
 
 func (f *fakeTex) run(_ context.Context, _ engines.CommandRunner, binary string, ws *BuildWorkspace, main string, opts TexRunOptions) (TexRunResult, error) {
 	f.mu.Lock()
 	f.calls = append(f.calls, texCallRec{binary: binary, main: main, opts: opts})
 	f.mu.Unlock()
+	if f.seen != nil {
+		f.seen(ws)
+	}
 	if f.fail != nil {
 		if res, err := f.fail(main); err != nil {
 			return res, err

@@ -17,6 +17,7 @@ import (
 	"github.com/benyallan/luz-writer/internal/compiler/texgen"
 	"github.com/benyallan/luz-writer/internal/domain/workspace"
 	"github.com/benyallan/luz-writer/internal/platform/fsutil"
+	"github.com/benyallan/luz-writer/internal/preflight"
 	wsvc "github.com/benyallan/luz-writer/internal/workspace"
 )
 
@@ -79,12 +80,25 @@ type TexUnit struct {
 
 // TexAssembly is the .tex output of one profile: the preamble file every unit \inputs,
 // the unit bodies, and the project-relative asset paths (bookImage assetPath, sorted,
-// unique) to pass to BuildWorkspace.LinkAssets.
+// unique) to pass to BuildWorkspace.LinkAssets. Inputs are the other project files a custom
+// preamble reads (preflight.CollectTexInputs); see extraInputs.
 type TexAssembly struct {
 	Preamble     []byte
 	PreambleFile string
 	Units        []TexUnit
 	Assets       []string
+	Inputs       []preflight.TexInput
+}
+
+// extraInputs returns the inputs of a that are not among assets, which are placed on their own.
+func (a *TexAssembly) extraInputs(assets []string) []preflight.TexInput {
+	var out []preflight.TexInput
+	for _, in := range a.Inputs {
+		if !slices.Contains(assets, in.Path) {
+			out = append(out, in)
+		}
+	}
+	return out
 }
 
 // AssembleTex produces the .tex files of profile p for the resolved composition units
@@ -116,7 +130,8 @@ type TexAssembly struct {
 //     class/global category alone (no AST-detected options, no page geometry), ahead of
 //     the \input of the author preamble (which PF-DOC-006 keeps free of \documentclass).
 //     When that renders no \documentclass, \documentclass{book} is put first; more than
-//     one wraps ErrInvalidAssembly. A solver error is returned wrapped.
+//     one wraps ErrInvalidAssembly. A solver error is returned wrapped. The project files the
+//     preamble reads are returned in Inputs (LW-158).
 //
 // Each node document is loaded once, even when split units share it. ctx is checked
 // before each node. The output is deterministic for the same inputs.
@@ -185,6 +200,8 @@ func AssembleTex(ctx context.Context, p workspace.ExportProfile, projectRoot *os
 	case workspace.PreambleSourceCustomFile:
 		out.Preamble, out.PreambleFile, err = readCustomPreamble(projectRoot, p.CustomPreamblePath)
 		if err == nil {
+			// Files that cannot be read are errors of the preflight that asked for this assembly.
+			out.Inputs, _ = preflight.CollectTexInputs(projectRoot.Name(), string(out.Preamble))
 			classTex, err = classPreamble(p, s)
 		}
 	default:
