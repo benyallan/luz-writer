@@ -407,6 +407,7 @@ describe('BatchExportPanel and DiagnosticsList', () => {
     expect(details.element.tagName).toBe('DETAILS')
     expect(details.attributes('open')).toBeUndefined()
     expect(details.find('summary').text()).toBe('Show log')
+    expect(details.find('summary').attributes('aria-label')).toMatch(/^Show log of \S/)
     expect(details.find('pre').element.textContent).toBe(log)
     expect(details.find('pre').attributes('tabindex')).toBe('0')
   })

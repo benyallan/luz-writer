@@ -224,7 +224,9 @@ onMounted(() => {
           v-if="logTail(store.runOf(p.id))"
           data-testid="luz-batch-log"
         >
-          <summary>Show log</summary>
+          <summary :aria-label="`Show log of ${p.name}`">
+            Show log
+          </summary>
           <pre
             class="luz-batch__log"
             tabindex="0"
