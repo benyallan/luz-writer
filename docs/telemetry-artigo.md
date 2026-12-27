@@ -28,6 +28,17 @@ with SCAD. Newest batch first. Update it at the end of every batch, in a few lin
 
 ## Batches
 
+### Batch 35: 2026-12-27 (21:46 to 22:08), a flaky Windows test and a faster check of the outputs
+- **PRs:** #282, #283 (2 code; +144 / -28)
+- **Cards closed:** LW-304, LW-305; new: none
+- **Decisions:** none new; the app keeps trying a busy file for 2 s
+- **Challenges and reviews:** 2 of 2 approved first time, with 1 nit left as it is.
+  - The first proof of the flaky test proved nothing: on Windows the old version passed 50 of 50 runs too. With a shorter retry time, the
+    old one failed 50 of 50 and the new one passed them all.
+  - The new check of the outputs was compared with the old one on random cases: 3000 by the author and 60000 by the reviewer.
+- **Effort:** about 22 min of wall-clock time; 1 human prompt; 30 API calls; output 27 k / cache write 0.78 M / cache read 9.4 M
+- **Not verified:** nothing known
+
 ### Batch 34: 2026-12-27 (20:50 to 21:36), safe PDF and EPUB exports, and no two profiles on one file
 - **PRs:** #279, #280 (2 code; +761 / -462, much of it code moved to a shared file)
 - **Cards closed:** LW-302, LW-303; new: LW-304 (a flaky Windows test), LW-305 (a faster check for hundreds of chapters)
