@@ -28,6 +28,18 @@ with SCAD. Newest batch first. Update it at the end of every batch, in a few lin
 
 ## Batches
 
+### Batch 36: 2026-12-27 (22:10 to 22:36), closing and reopening a project
+- **PRs:** #285, #286 (2 code; +362 / -39)
+- **Cards closed:** LW-284, LW-286; new: none
+- **Decisions:** none new; saves during a close followed by an open are still forbidden, not protected
+- **Challenges and reviews:** 2 of 2 approved first time; 2 nits led to a corrected PR text, 1 of them stays open on purpose.
+  - Saves during a reopen: without the fix a stress test lost about 30 % of the accepted ones, with it none. The first version of that test
+    reopened without a pause: no save got through and it had to be stopped.
+  - A closed project came back in 32 of 32 tries of the reviewer in the real app (rename, then Close within 10 ms), and in none with the fix.
+  - A mutation that survived showed a check that was not needed; it was removed.
+- **Effort:** about 27 min of wall-clock time; 1 human prompt; 42 API calls; output 50 k / cache write 0.59 M / cache read 7.7 M
+- **Not verified:** a second window, which the app does not have yet
+
 ### Batch 35: 2026-12-27 (21:46 to 22:08), a flaky Windows test and a faster check of the outputs
 - **PRs:** #282, #283 (2 code; +144 / -28)
 - **Cards closed:** LW-304, LW-305; new: none
