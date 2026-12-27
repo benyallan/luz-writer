@@ -47,9 +47,11 @@ import (
 //     being stuck with a names database that lacks it under update-live = false.
 //   - Sealing before publishing. The staged cache is moved next to the entries
 //     (<root>/.stage-<random>), made read-only there, top directory included, and only then
-//     renamed to <root>/<key>. A crash can no longer leave a writable entry. An entry found
-//     writable (left by an older build) is discarded and warmed up again, because what was
-//     written into it while it was writable cannot be trusted.
+//     renamed to <root>/<key>. An entry found writable is discarded and warmed up again,
+//     because what was written into it while it was writable cannot be trusted. Where the
+//     system does not rename a read-only directory (macOS 15, LW-292), only the top directory
+//     is writable during the rename and is sealed right after it; a crash in between leaves
+//     such a writable entry, which the next run discards. See renameLuaEntry.
 //   - Eviction. Every use of an entry sets its mtime (the last-use time). After a publish,
 //     the least recently used entries beyond MaxEntries are removed, but never one used within
 //     the in-use grace, which is far longer than a TeX run: a concurrent export in this or
@@ -74,6 +76,9 @@ const (
 	// luaEntryDirPerm and luaEntryFilePerm make a published entry read-only.
 	luaEntryDirPerm  fs.FileMode = 0o555
 	luaEntryFilePerm fs.FileMode = 0o444
+	// luaEntryMovePerm is the mode of the top directory of an entry while renameLuaEntry moves
+	// it on a system that does not rename a read-only directory.
+	luaEntryMovePerm fs.FileMode = 0o700
 	// maxLuaFontBytes bounds one imported font file of a font set.
 	maxLuaFontBytes = 256 << 20
 	// maxLuaNamesBytes bounds one file of the names database the runner seeds.
@@ -313,11 +318,11 @@ func (c *LuaCache) entryFor(ctx context.Context, r engines.EnvRunner, binary str
 	// Claim before checking: an eviction spares an entry touched within the in-use grace.
 	touchLuaEntry(entry)
 	if luaEntryReady(entry) {
-		if luaEntrySealed(entry) {
+		if waitLuaEntrySealed(entry) {
 			return entry, true, nil
 		}
 		slog.Warn("exporter: luaotfload cache entry is writable; discarding it", "entry", entry)
-		if err := c.bury(entry, false); err != nil {
+		if err := c.bury(entry, false); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			slog.Warn("exporter: discard the writable luaotfload cache entry", "entry", entry, "err", err)
 			return "", false, nil
 		}
@@ -346,15 +351,48 @@ func touchLuaEntry(entry string) {
 	_ = os.Chtimes(entry, now, now)
 }
 
+// waitLuaEntrySealed is luaEntrySealed, but it gives another process that is moving the entry
+// (renameLuaEntry) a moment to seal it.
+func waitLuaEntrySealed(entry string) bool {
+	for i := range luaSeedRetries {
+		if luaEntrySealed(entry) {
+			return true
+		}
+		if i < luaSeedRetries-1 {
+			time.Sleep(luaSeedRetryDelay)
+		}
+	}
+	return false
+}
+
 // luaEntrySealed reports whether the top directory of entry is read-only. Publishing makes the
-// whole tree read-only, deepest first, before the rename, so a read-only top means a sealed
-// tree. Windows has no directory modes, and its runs are not given the entry writable.
+// whole tree read-only, deepest first, before the rename, and renameLuaEntry unseals only the
+// top directory, so a read-only top means a sealed tree. Windows has no directory modes, and its runs are not given the entry writable.
 func luaEntrySealed(entry string) bool {
 	if runtime.GOOS == "windows" {
 		return true
 	}
 	info, err := os.Lstat(entry)
 	return err == nil && info.Mode().Perm() == luaEntryDirPerm
+}
+
+// renameLuaEntry moves the sealed entry (or stage, or tomb) from to to with rename. macOS 15
+// refuses to rename a directory without write permission, also inside the same parent (LW-292).
+// Only after such a refusal is the top directory made writable by its owner for the rename; it is
+// sealed again right after it, wherever it is then. The tree below it stays read-only all the
+// time. Windows has no directory modes, and its refusals have other causes (fsutil.IsInUse).
+func renameLuaEntry(rename func(oldpath, newpath string) error, from, to string) error {
+	err := rename(from, to)
+	if err == nil || runtime.GOOS == "windows" || !errors.Is(err, fs.ErrPermission) || !luaEntrySealed(from) {
+		return err
+	}
+	if cerr := os.Chmod(from, luaEntryMovePerm); cerr != nil {
+		return errors.Join(err, cerr)
+	}
+	if err := rename(from, to); err != nil {
+		return errors.Join(err, os.Chmod(from, luaEntryDirPerm))
+	}
+	return os.Chmod(to, luaEntryDirPerm)
 }
 
 // bury removes the entry at p: it renames it to a tomb in the root (atomic, so a concurrent run
@@ -364,12 +402,12 @@ func luaEntrySealed(entry string) bool {
 // entry, which must then stay, and the next export tries again.
 func (c *LuaCache) bury(p string, spareInUse bool) error {
 	tomb := filepath.Join(c.Root, luaTombPrefix+rand.Text())
-	if err := os.Rename(p, tomb); err != nil {
+	if err := renameLuaEntry(os.Rename, p, tomb); err != nil {
 		return err
 	}
 	if spareInUse {
 		if info, err := os.Lstat(tomb); err == nil && time.Since(info.ModTime()) < c.grace() {
-			if err := fsutil.Rename(tomb, p); err == nil {
+			if err := renameLuaEntry(fsutil.Rename, tomb, p); err == nil {
 				return errLuaEntryInUse
 			}
 			// A new entry was published at p meanwhile; the tomb is a duplicate.
@@ -567,8 +605,8 @@ func copyFontFile(wsRoot *os.Root, ws *BuildWorkspace, name string) error {
 // publishLuaEntry publishes the warm-up cache src as entry, after checking that src holds only
 // directories and regular files and a names database. It moves src next to the entries
 // (<dir of entry>/.stage-<random>), makes it read-only there, top directory included, and then
-// renames it to entry, so an entry is never visible writable, even after a crash. An entry
-// published meanwhile by another warm-up wins; the stage is then removed.
+// renames it to entry, so an entry is not visible writable (but see renameLuaEntry for macOS). An
+// entry published meanwhile by another warm-up wins; the stage is then removed.
 func publishLuaEntry(src, entry string) (err error) {
 	if err := checkLuaCacheTree(src); err != nil {
 		return err
@@ -594,16 +632,15 @@ func publishLuaEntry(src, entry string) (err error) {
 	if err := makeTreeReadOnly(stage); err != nil {
 		return err
 	}
-	// Same parent: renaming the read-only directory needs write access to the root only.
 	// Only a missing entry is worth a retry: Windows refuses to rename over a directory.
-	err = os.Rename(stage, entry)
+	err = renameLuaEntry(os.Rename, stage, entry)
 	if err == nil || luaEntryReady(entry) {
 		return nil
 	}
 	if _, lerr := os.Lstat(entry); !errors.Is(lerr, fs.ErrNotExist) {
 		return err
 	}
-	if err := fsutil.Rename(stage, entry); err != nil && !luaEntryReady(entry) {
+	if err := renameLuaEntry(fsutil.Rename, stage, entry); err != nil && !luaEntryReady(entry) {
 		return err
 	}
 	return nil
