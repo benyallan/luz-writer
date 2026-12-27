@@ -117,7 +117,8 @@ type pdfPipeline struct {
 //  2. a unit with nothing to print (blankUnit) is skipped with a PF-RUN-000 warning;
 //     the output path of every other unit is resolved (ResolveOutputPath) before any engine runs;
 //  3. a BuildWorkspace build/<profile.id>-<runId>/ receives the preamble, one body per unit
-//     with content (main.tex, or main-<nodeSlug>.tex for split_per_node) and the assets;
+//     with content (main.tex, or main-<nodeSlug>.tex for split_per_node), the assets
+//     and the project files a custom preamble reads;
 //  4. RunTex runs once per unit; a unit whose document has no pages after all
 //     (lualatex writes no PDF) is skipped with a PF-RUN-000 warning instead of failing;
 //  5. each PDF is read through BuildWorkspace.OpenTexOutput (ADR-0002 §9): its pages are
@@ -306,6 +307,9 @@ func (pp *pdfPipeline) Run(ctx context.Context, p workspace.ExportProfile, progr
 		}
 	}
 	if err := ws.LinkAssets(rootDir, asm.Assets); err != nil {
+		return fail(err)
+	}
+	if err := ws.PlaceInputs(rootDir, asm.extraInputs(asm.Assets)); err != nil {
 		return fail(err)
 	}
 

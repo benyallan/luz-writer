@@ -11,10 +11,12 @@ import (
 	"path"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
 	"github.com/benyallan/luz-writer/internal/platform/fsutil"
+	"github.com/benyallan/luz-writer/internal/preflight"
 )
 
 // This file implements step 1 of the pdf pipeline (spec04 §3.1, invariant I-04): every export
@@ -225,6 +227,49 @@ func (b *BuildWorkspace) LinkAssets(projectRoot string, rel []string) error {
 	return nil
 }
 
+// PlaceInputs places the project files a custom preamble reads at the same relative paths inside
+// Dir, as read-only copies made like those of LinkAssets. A TeX file is written from the text
+// that was collected, not read again. Unlike LinkAssets it accepts paths outside assets/: only a
+// custom preamble has inputs, and that is custom TeX, which needs the trust confirmation when
+// there is no OS sandbox (ADR-0002 §4). Each path is checked with fsutil.SafeJoin in the project
+// and in the workspace before anything is created; an entry already there is an error
+// (fs.ErrExist).
+func (b *BuildWorkspace) PlaceInputs(projectRoot string, inputs []preflight.TexInput) error {
+	if len(inputs) == 0 {
+		return nil
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.root == nil {
+		return ErrWorkspaceClosed
+	}
+	for _, in := range inputs {
+		if _, err := fsutil.SafeJoin(projectRoot, in.Path); err != nil {
+			return fmt.Errorf("exporter: place preamble input: %w", err)
+		}
+		if _, err := fsutil.SafeJoin(b.Dir, path.Dir(in.Path)); err != nil {
+			return fmt.Errorf("exporter: place preamble input: %w", err)
+		}
+	}
+	projRoot, err := os.OpenRoot(projectRoot)
+	if err != nil {
+		return fmt.Errorf("exporter: place preamble input: open project root: %w", err)
+	}
+	defer projRoot.Close()
+	for _, in := range inputs {
+		name := filepath.FromSlash(in.Path)
+		if in.TeX {
+			err = b.createReadOnly(name, strings.NewReader(in.Source))
+		} else {
+			err = b.copyAsset(projRoot, name)
+		}
+		if err != nil {
+			return fmt.Errorf("exporter: place preamble input %q: %w", in.Path, err)
+		}
+	}
+	return nil
+}
+
 // assetName checks that rel is a clean relative path below assets/ (fsutil.CheckAssetPath, the
 // rule preflight PF-AST-004 shares) and returns it with the OS separator.
 func assetName(rel string) (string, error) {
@@ -237,7 +282,7 @@ func assetName(rel string) (string, error) {
 // copyAsset copies the regular file name of projRoot to the same name in the workspace,
 // read-only. The source is opened and checked through projRoot and the copy is created
 // exclusively through the workspace root; on failure the partial copy is removed.
-func (b *BuildWorkspace) copyAsset(projRoot *os.Root, name string) (err error) {
+func (b *BuildWorkspace) copyAsset(projRoot *os.Root, name string) error {
 	in, err := projRoot.Open(name)
 	if err != nil {
 		return err
@@ -250,6 +295,12 @@ func (b *BuildWorkspace) copyAsset(projRoot *os.Root, name string) (err error) {
 	if !info.Mode().IsRegular() {
 		return fmt.Errorf("not a regular file (mode %s)", info.Mode().Type())
 	}
+	return b.createReadOnly(name, in)
+}
+
+// createReadOnly writes r to the new, read-only file name of the workspace, creating its parent
+// directories. An existing entry is an error (fs.ErrExist); a partial file is removed.
+func (b *BuildWorkspace) createReadOnly(name string, r io.Reader) (err error) {
 	if err := b.root.MkdirAll(filepath.Dir(name), buildDirPerm); err != nil {
 		return err
 	}
@@ -265,7 +316,7 @@ func (b *BuildWorkspace) copyAsset(projRoot *os.Root, name string) (err error) {
 			_ = b.root.Remove(name)
 		}
 	}()
-	_, err = io.Copy(out, in)
+	_, err = io.Copy(out, r)
 	return err
 }
 

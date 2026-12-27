@@ -147,6 +147,9 @@ func NewRunner(ws Reader, comp CompositionResolver, opts ...Option) *Runner {
 //     PF-AST-004 and PF-REF-005 on the TeX together with the composition).
 //     A missing, unreadable or escaping file, or an empty path, is a
 //     PF-AST-004 error diagnostic, and the TeX-only rules are skipped.
+//     The TeX-only rules and PF-AST-004 also run on every project file the
+//     preamble reads with \input or \include, directly or through another
+//     such file (CollectTexInputs).
 //   - solver and plugin_preset: only PF-AST-004 and PF-REF-005, on the
 //     composition.
 //
@@ -224,6 +227,7 @@ func (r *Runner) Run(ctx context.Context, profile domain.ExportProfile) (Report,
 	custom := profile.PreambleSource == domain.PreambleSourceCustomFile
 	src := base
 	customOK := false
+	var inputs []TexInput // the project files the custom preamble reads
 	if custom {
 		src.FilePath = profile.CustomPreamblePath
 		text, d := readCustomPreamble(root, profile.CustomPreamblePath)
@@ -237,6 +241,23 @@ func (r *Runner) Run(ctx context.Context, profile domain.ExportProfile) (Report,
 					return fail(err)
 				}
 				out = append(out, rule.Check(src)...)
+			}
+			// The TeX files it reads are part of it: the same rules, on each file.
+			var diags []PreFlightDiagnostic
+			inputs, diags = CollectTexInputs(root, text)
+			out = append(out, diags...)
+			for _, f := range inputs {
+				if !f.TeX {
+					continue
+				}
+				in := base
+				in.FilePath, in.Source = f.Path, f.Source
+				for _, rule := range append(slices.Clone(r.rules.source), r.rules.assets) {
+					if err := ctx.Err(); err != nil {
+						return fail(err)
+					}
+					out = append(out, rule.Check(in)...)
+				}
 			}
 		}
 	}
@@ -266,6 +287,13 @@ func (r *Runner) Run(ctx context.Context, profile domain.ExportProfile) (Report,
 		pre, bodies, err := r.assemble(ctx, profile, live)
 		if err != nil {
 			return fail(fmt.Errorf("assemble tex: %w", err))
+		}
+		if custom {
+			names := []string{pre.Name}
+			for _, b := range bodies {
+				names = append(names, b.Name)
+			}
+			out = append(out, inputClashes(inputs, names)...)
 		}
 		files := bodies
 		if !custom {

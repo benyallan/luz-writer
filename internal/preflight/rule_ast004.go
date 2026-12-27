@@ -42,7 +42,9 @@ import (
 //     `\addbibresource` is taken as is.
 //     The first candidate that exists decides, as in TeX, so a candidate
 //     that escapes the project is reported even when a later one exists
-//     inside it. The primitive form `\input file` is read too.
+//     inside it. The primitive form `\input file` is read too. The build
+//     places the file it finds (CollectTexInputs), so a file of a type it
+//     does not place (texInputTypes) is reported.
 //
 // Paths are resolved with fsutil.SafeJoin against Input.ProjectRoot, so a
 // traversal, an absolute or rooted path, a Windows drive or UNC alias, a
@@ -200,33 +202,37 @@ func checkTexFiles(r *assetResolver, in Input) []PreFlightDiagnostic {
 			continue
 		}
 		cands := texCandidates(ref.cmd, ref.arg)
-		decided := false // a candidate exists or was reported
-	candidates:
-		for _, c := range cands {
-			st, err := r.resolve(c)
-			switch st {
-			case resolveFound:
-				decided = true
-				break candidates
-			case resolveMissing:
-				continue
-			case resolveOutside:
-				report(fmt.Sprintf("%s file %q is outside project", ref.cmd, c), astOutsideSuggestion)
-			case resolveBadName:
-				report(fmt.Sprintf("%s file %q "+astNameMsg, ref.cmd, c, err), astNameSuggestion)
-			case resolveAbsLink:
-				report(fmt.Sprintf("%s file %q "+astAbsLinkMsg, ref.cmd, c, r.absLink), astAbsLinkSuggestion)
-			default:
-				report(fmt.Sprintf("%s file %q cannot be checked: %s", ref.cmd, c, fsReason(err)), astMissingSuggestion)
+		c, st, err := r.firstCandidate(cands)
+		switch st {
+		case resolveFound:
+			if !placeableType(ref.cmd, c) {
+				report(fmt.Sprintf("%s file %q has a type the build does not copy", ref.cmd, c),
+					"use a file of one of these types: "+typesList(ref.cmd))
 			}
-			decided = true
-			break
-		}
-		if !decided {
+		case resolveMissing:
 			report(fmt.Sprintf("%s file %q not found (tried %s)", ref.cmd, ref.arg, quoteList(cands)), astMissingSuggestion)
+		case resolveOutside:
+			report(fmt.Sprintf("%s file %q is outside project", ref.cmd, c), astOutsideSuggestion)
+		case resolveBadName:
+			report(fmt.Sprintf("%s file %q "+astNameMsg, ref.cmd, c, err), astNameSuggestion)
+		case resolveAbsLink:
+			report(fmt.Sprintf("%s file %q "+astAbsLinkMsg, ref.cmd, c, r.absLink), astAbsLinkSuggestion)
+		default:
+			report(fmt.Sprintf("%s file %q cannot be checked: %s", ref.cmd, c, fsReason(err)), astMissingSuggestion)
 		}
 	}
 	return out
+}
+
+// firstCandidate resolves cands in order and returns the first one that is not missing, as TeX
+// opens the first that exists, with its status. The status is resolveMissing when all are.
+func (r *assetResolver) firstCandidate(cands []string) (string, resolveStatus, error) {
+	for _, c := range cands {
+		if st, err := r.resolve(c); st != resolveMissing {
+			return c, st, err
+		}
+	}
+	return "", resolveMissing, nil
 }
 
 // quoteList renders names as a comma-separated list of quoted strings.

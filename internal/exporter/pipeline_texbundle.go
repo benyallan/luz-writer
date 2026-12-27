@@ -68,7 +68,8 @@ type texBundlePipeline struct {
 //     main-<nodeSlug>.tex for split_per_node), the preamble file it \inputs
 //     (preamble.generated.tex, or the base name of the custom preamble) and exactly the assets
 //     its own nodes reference, at their project-relative paths below assets/ (each checked
-//     with fsutil.CheckAssetPath). A unit with nothing to print (blankUnit) would compile
+//     with fsutil.CheckAssetPath), plus the project files a custom preamble reads, also at
+//     their project-relative paths. A unit with nothing to print (blankUnit) would compile
 //     to no pages, so it is skipped with a PF-RUN-000 warning;
 //  3. the output path of every unit is resolved (ResolveOutputPath) and checked
 //     (checkOutputTarget) before anything is written. A path ending in .zip (any case) is a
@@ -362,8 +363,8 @@ func unitAssets(u wsvc.ResolvedUnit, docs map[string]ast.NodeDocument) []string 
 	return out
 }
 
-// bundleFiles lists the files of the bundle of unit u: its body, the preamble and its assets,
-// sorted by name. Every name is checked so that a bundle can never hold an absolute name or a
+// bundleFiles lists the files of the bundle of unit u: its body, the preamble, its assets and
+// the project files a custom preamble reads, sorted by name. Every name is checked so that a bundle can never hold an absolute name or a
 // ".." segment: the body and the preamble are single path segments (fsutil.CheckSegment) and
 // every asset passes fsutil.CheckAssetPath and is one AssembleTex reported. No file may also be
 // a directory of another (a top-level file named assets, in any case).
@@ -388,6 +389,16 @@ func bundleFiles(u TexUnit, asm *TexAssembly, assets []string) ([]bundleFile, er
 			return nil, fmt.Errorf("%w: asset %q is not in the assembly", ErrInvalidAssembly, a)
 		}
 		files = append(files, bundleFile{name: a, asset: a})
+	}
+	for _, in := range asm.extraInputs(assets) {
+		if g := preflight.InputNameClash(in.Path, []string{u.FileName, asm.PreambleFile}); g != "" {
+			return nil, fmt.Errorf("%w: preamble input %q has the name of the bundle file %q", ErrInvalidAssembly, in.Path, g)
+		}
+		if in.TeX {
+			files = append(files, bundleFile{name: in.Path, data: []byte(in.Source)})
+		} else {
+			files = append(files, bundleFile{name: in.Path, asset: in.Path})
+		}
 	}
 	slices.SortFunc(files, func(a, b bundleFile) int { return strings.Compare(a.name, b.name) })
 	return files, nil
