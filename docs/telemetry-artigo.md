@@ -28,6 +28,20 @@ with SCAD. Newest batch first. Update it at the end of every batch, in a few lin
 
 ## Batches
 
+### Batch 27: 2026-12-27 (17:57 to 18:48), wrong or empty chapter titles are found before the export
+- **PRs:** #262 (1 code; +215 / -43); #261 and #263 (contract)
+- **Cards closed:** LW-146
+- **Decisions:** none new; D-50 already gave the code
+- **Challenges and reviews:** 1 of 1 approved first time.
+  - A trial through the real pipelines showed that the check alone would not be enough: the TeX assembler failed first and the report was
+    lost. The runner now stops before it.
+  - The trial also showed that the EPUB has the same two problems, so the checks are for every format.
+  - The contract PR was merged before its review ended, and a wording finding needed a second one (#263). Next time: ask for the merge after
+    the verdict.
+  - The macOS job had no machine three times; this took most of the batch.
+- **Effort:** about 51 min of wall-clock time, about 45 of them waiting for a Mac; 3 human prompts; 42 API calls; output 36 k / cache write 0.75 M / cache read 10.0 M
+- **Not verified:** the findings in the app window
+
 ### Batch 26: 2026-12-27 (17:46 to 17:55), lists too deep for LaTeX are found before the export
 - **PRs:** #259 (1 code; +386 / -5); #258 (contract, D-50)
 - **Cards closed:** LW-151
