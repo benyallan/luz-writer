@@ -20,7 +20,6 @@ import (
 	"github.com/benyallan/luz-writer/internal/compiler/solver"
 	"github.com/benyallan/luz-writer/internal/domain/workspace"
 	"github.com/benyallan/luz-writer/internal/platform/fsutil"
-	"github.com/benyallan/luz-writer/internal/platform/ids"
 	"github.com/benyallan/luz-writer/internal/preflight"
 	wsvc "github.com/benyallan/luz-writer/internal/workspace"
 )
@@ -80,7 +79,7 @@ type texBundlePipeline struct {
 //  4. every bundle is staged next to its output, as <output>.tmp.<ulid>, through the project
 //     root, synced, and only once all of them are staged is each renamed into place and its
 //     parent directory synced. A failure removes the staged bundles and takes back the ones
-//     already in place (placeBundles), so a failed profile changes no export. Only a crash
+//     already in place (placeOutputs), so a failed profile changes no export. Only a crash
 //     between two of those renames can leave some units new and others old.
 //
 // It uses no build directory, and the progress stages tex and metrics are skipped.
@@ -98,17 +97,10 @@ type bundleFile struct {
 
 // bundleUnit is one bundle being produced.
 type bundleUnit struct {
+	stagedOutput
 	file     string // unit body file name
 	nodeSlug string
-	output   string // absolute output path
-	rel      string // output path relative to the project root, OS separators
-	zip      bool
 	files    []bundleFile // sorted by name
-	tmp      string       // staged name relative to the project root; "" until staged
-	staged   fs.FileInfo  // the staged bundle, to know it again once in place
-	prevDir  fs.FileInfo  // the empty directory at the output before placing, if any
-	prevFile string       // where the file replaced at the output is kept until every unit is placed
-	duration time.Duration
 }
 
 // recordingLoader is the DocLoader AssembleTex gets: it keeps every document it loaded, so the
@@ -226,9 +218,10 @@ func (bp *texBundlePipeline) Run(ctx context.Context, p workspace.ExportProfile,
 		if err != nil {
 			return fail(err)
 		}
-		bu := &bundleUnit{file: u.FileName, nodeSlug: u.NodeSlug, output: out, zip: strings.EqualFold(filepath.Ext(out), zipExt)}
+		bu := &bundleUnit{file: u.FileName, nodeSlug: u.NodeSlug}
+		bu.name, bu.output, bu.dir = u.FileName, out, !strings.EqualFold(filepath.Ext(out), zipExt)
 		want := outputKind{dir: true}
-		if bu.zip {
+		if !bu.dir {
 			want = outputKind{ext: zipExt}
 		}
 		if err := checkOutputTarget(projRoot, rootDir, out, want); err != nil {
@@ -253,13 +246,11 @@ func (bp *texBundlePipeline) Run(ctx context.Context, p workspace.ExportProfile,
 
 	// 4. Stage every bundle, then move them all into place.
 	report(StageBody, pctBody)
-	defer func() {
-		for _, u := range units {
-			if u.tmp != "" {
-				_ = projRoot.RemoveAll(u.tmp)
-			}
-		}
-	}()
+	outs := make([]*stagedOutput, len(units))
+	for i, u := range units {
+		outs[i] = &u.stagedOutput
+	}
+	defer removeStaged(projRoot, outs)
 	for _, u := range units {
 		if err := ctx.Err(); err != nil {
 			return fail(err)
@@ -275,7 +266,7 @@ func (bp *texBundlePipeline) Run(ctx context.Context, p workspace.ExportProfile,
 		return fail(err)
 	}
 	report(StageCopy, pctCopy)
-	if err := placeBundles(projRoot, units); err != nil {
+	if err := placeOutputs(projRoot, outs); err != nil {
 		return fail(err)
 	}
 	for _, u := range units {
@@ -443,31 +434,12 @@ func relToRoot(rootDir, out string) (string, error) {
 // stageBundle writes the bundle of u to <u.rel>.tmp.<ulid> next to its output, through the
 // project root, and records the name in u.tmp once something exists to remove.
 func stageBundle(ctx context.Context, projRoot *os.Root, u *bundleUnit) error {
-	if dir := filepath.Dir(u.rel); dir != "." {
-		if err := projRoot.MkdirAll(dir, buildDirPerm); err != nil {
-			return fmt.Errorf("exporter: create output directory %s: %w", dir, err)
-		}
+	if !u.dir {
+		return stageFile(projRoot, &u.stagedOutput, func(w io.Writer) error { return writeZip(ctx, projRoot, w, u.files) })
 	}
-	removeStaleTemps(projRoot, u.rel, !u.zip)
-	// <name>.tmp.<ulid>, the atomic-write temp name (fsutil.SweepTempFiles, removeStaleTemps).
-	tmp := u.rel + ".tmp." + ids.New()
-	if u.zip {
-		f, err := projRoot.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, outputFilePerm)
-		if err != nil {
-			return fmt.Errorf("exporter: write %s: %w", u.output, err)
-		}
-		u.tmp = tmp
-		werr := writeZip(ctx, projRoot, f, u.files)
-		if werr == nil {
-			werr = f.Sync()
-		}
-		if cerr := f.Close(); werr == nil {
-			werr = cerr
-		}
-		if werr != nil {
-			return fmt.Errorf("exporter: write %s: %w", u.output, werr)
-		}
-		return nil
+	tmp, err := stagedName(projRoot, &u.stagedOutput)
+	if err != nil {
+		return err
 	}
 	if err := projRoot.Mkdir(tmp, bundleDirPerm); err != nil {
 		return fmt.Errorf("exporter: write %s: %w", u.output, err)
@@ -593,150 +565,4 @@ func validEntryName(name string) bool {
 		}
 	}
 	return filepath.IsLocal(filepath.FromSlash(name))
-}
-
-// placeBundles puts every staged bundle in place, or none: when one fails, the outputs of the
-// units before it go back to what they were. What a bundle left behind at u.tmp is the
-// caller's to remove.
-func placeBundles(projRoot *os.Root, units []*bundleUnit) error {
-	for i, u := range units {
-		start := time.Now()
-		// Nothing can fail after the last unit, so the file it replaces is not kept.
-		err := recordPrevious(projRoot, u, i < len(units)-1)
-		if err == nil {
-			err = placeBundle(projRoot, u)
-		}
-		if err != nil {
-			err = fmt.Errorf("unit %s: %w", u.file, err)
-			for _, p := range slices.Backward(units[:i+1]) {
-				if uerr := takeBackBundle(projRoot, p); uerr != nil {
-					err = fmt.Errorf("%w; %w", err, uerr)
-				}
-			}
-			return err
-		}
-		u.duration += time.Since(start)
-	}
-	for _, u := range units {
-		if u.prevFile != "" {
-			_ = projRoot.Remove(u.prevFile)
-		}
-	}
-	return nil
-}
-
-// recordPrevious notes what is at the output of u, for takeBackBundle. With keep, the file a zip
-// is about to replace gets a second name (a hard link, so the output is never missing); a file
-// system without links moves it there instead.
-func recordPrevious(projRoot *os.Root, u *bundleUnit, keep bool) error {
-	var err error
-	if u.staged, err = projRoot.Lstat(u.tmp); err != nil {
-		return fmt.Errorf("exporter: write %s: %w", u.output, err)
-	}
-	prev, err := projRoot.Lstat(u.rel)
-	switch {
-	case errors.Is(err, fs.ErrNotExist):
-		return nil
-	case err != nil:
-		return fmt.Errorf("exporter: write %s: %w", u.output, err)
-	case !u.zip:
-		if prev.IsDir() {
-			u.prevDir = prev
-		}
-		return nil // placeBundle refuses anything but an empty directory
-	case !prev.Mode().IsRegular():
-		return fmt.Errorf("exporter: write %s: the output is not a regular file (mode %s)", u.output, prev.Mode().Type())
-	case !keep:
-		return nil
-	}
-	name := u.rel + ".tmp." + ids.New()
-	if projRoot.Link(u.rel, name) != nil {
-		if err := placeOutput(projRoot, u.rel, name); err != nil {
-			return err
-		}
-	}
-	u.prevFile = name
-	return nil
-}
-
-// takeBackBundle returns the output of u to what recordPrevious found. It moves the bundle back
-// to u.tmp and never touches an entry that is not the bundle this export staged.
-func takeBackBundle(projRoot *os.Root, u *bundleUnit) error {
-	if u.staged == nil {
-		return nil
-	}
-	failed := func(err error) error {
-		if u.prevFile != "" {
-			return fmt.Errorf("%q could not be put back, its previous version is %q: %w", filepath.ToSlash(u.rel), filepath.ToSlash(u.prevFile), err)
-		}
-		return fmt.Errorf("%q could not be put back as it was: %w", filepath.ToSlash(u.rel), err)
-	}
-	cur, err := projRoot.Lstat(u.rel)
-	switch {
-	case err != nil && !errors.Is(err, fs.ErrNotExist):
-		return failed(err)
-	case err == nil && !os.SameFile(cur, u.staged):
-		// Never replaced, or replaced by someone else since.
-		if u.prevFile != "" {
-			_ = projRoot.Remove(u.prevFile)
-		}
-		return nil
-	case u.prevFile != "":
-		if err := fsutil.RenameInRoot(projRoot, u.prevFile, u.rel); err != nil {
-			return failed(err)
-		}
-	default:
-		if err == nil {
-			if err := fsutil.RenameInRoot(projRoot, u.rel, u.tmp); err != nil {
-				return failed(err)
-			}
-		}
-		if u.prevDir != nil {
-			if err := projRoot.Mkdir(u.rel, u.prevDir.Mode().Perm()); err != nil {
-				return failed(err)
-			}
-		}
-	}
-	syncDirInRoot(projRoot, filepath.Dir(u.rel))
-	return nil
-}
-
-// placeBundle renames the staged bundle of u into place and syncs the parent directory. A zip
-// replaces an existing regular file. A directory bundle replaces only a missing entry or an
-// empty real directory: rename(2) itself refuses a non-empty directory, a file and a symlink
-// there; where the OS cannot rename over an empty directory (Windows), that directory is
-// removed first, which also fails if it is no longer empty. The output is then missing until the
-// rename right after it; if that fails, takeBackBundle creates the directory again.
-func placeBundle(projRoot *os.Root, u *bundleUnit) error {
-	var err error
-	if u.zip {
-		err = placeOutput(projRoot, u.tmp, u.rel)
-	} else {
-		err = placeBundleDir(projRoot, u.tmp, u.rel)
-	}
-	if err != nil {
-		return err
-	}
-	syncDirInRoot(projRoot, filepath.Dir(u.rel))
-	return nil
-}
-
-// placeBundleDir tries once before it retries: Windows refuses to rename over any directory with
-// the error it gives for a file in use, and waiting does not help there.
-func placeBundleDir(projRoot *os.Root, tmp, rel string) error {
-	err := projRoot.Rename(tmp, rel)
-	if err == nil {
-		return nil
-	}
-	info, lerr := projRoot.Lstat(rel)
-	switch {
-	case errors.Is(lerr, fs.ErrNotExist): // only a file of the staged directory can be in use
-		return placeOutput(projRoot, tmp, rel)
-	case lerr == nil && info.IsDir():
-		if rerr := projRoot.Remove(rel); rerr != nil {
-			return outputError(rel, rerr, fsutil.IsInUse)
-		}
-		return placeOutput(projRoot, tmp, rel)
-	}
-	return fmt.Errorf("exporter: write %s: rename: %w", rel, err)
 }

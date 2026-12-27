@@ -8,7 +8,6 @@ import (
 	"errors"
 	"io"
 	"io/fs"
-	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -434,95 +433,19 @@ func TestTexBundle_PlaceRefusesANonEmptyDirectoryThatAppearedAfterTheCheck(t *te
 		t.Fatal(err)
 	}
 	defer root.Close()
-	u := &bundleUnit{file: "main.tex", output: filepath.Join(dir, "exports", "print"), rel: filepath.Join("exports", "print"),
+	u := &bundleUnit{stagedOutput: stagedOutput{output: filepath.Join(dir, "exports", "print"), rel: filepath.Join("exports", "print"), dir: true},
 		files: []bundleFile{{name: "main.tex", data: []byte("x")}}}
 	if err := stageBundle(context.Background(), root, u); err != nil {
 		t.Fatal(err)
 	}
 	plWrite(t, dir, "exports/print/keep.txt", "mine")
-	if err := placeBundle(root, u); err == nil {
-		t.Fatal("placeBundle merged into a non-empty directory")
+	if err := placeStaged(root, &u.stagedOutput); err == nil {
+		t.Fatal("placeStaged merged into a non-empty directory")
 	}
 	if got := treeFiles(t, filepath.Join(dir, "exports", "print")); !slices.Equal(got, []string{"keep.txt"}) {
 		t.Errorf("destination = %v", got)
 	}
 	_ = root.RemoveAll(u.tmp)
-}
-
-// tbSnapshot describes every entry below dir: its kind and, for a file, its content.
-func tbSnapshot(t *testing.T, dir string) map[string]string {
-	t.Helper()
-	got := map[string]string{}
-	err := filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		got[p] = d.Type().String()
-		if d.Type().IsRegular() {
-			got[p] += readFile(t, p)
-		}
-		return nil
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	return got
-}
-
-// The second unit cannot be placed, because something appears at its output after the check: the
-// first one is taken back (LW-182).
-func TestTexBundle_AFailedPlacementTakesBackTheUnitsAlreadyPlaced(t *testing.T) {
-	cases := []struct {
-		name, ext, blocker string
-		setup              func(t *testing.T, dir string)
-	}{
-		{name: "new directories", blocker: "two/keep.txt"},
-		{name: "empty directory", blocker: "two/keep.txt", setup: func(t *testing.T, dir string) {
-			if err := os.Mkdir(filepath.Join(dir, "one"), 0o755); err != nil {
-				t.Fatal(err)
-			}
-		}},
-		{name: "new zips", ext: ".zip", blocker: "two.zip/keep.txt"},
-		{name: "previous zip", ext: ".zip", blocker: "two.zip/keep.txt", setup: func(t *testing.T, dir string) {
-			plWrite(t, dir, "one.zip", "old")
-		}},
-	}
-	for _, c := range cases {
-		t.Run(c.name, func(t *testing.T) {
-			s, dir := tbProject(t, nil)
-			out := filepath.Join(dir, "exports", "print")
-			plWrite(t, out, "mine.txt", "mine")
-			if c.setup != nil {
-				c.setup(t, out)
-			}
-			first := filepath.Join(out, "one"+c.ext)
-			prev, _ := os.Lstat(first)
-			var before map[string]string
-			progress := func(stage string, _ int) {
-				if stage == StageCopy && before == nil {
-					plWrite(t, out, c.blocker, "mine")
-					before = map[string]string{}
-					for p, v := range tbSnapshot(t, out) {
-						if !strings.Contains(p, ".tmp.") {
-							before[p] = v
-						}
-					}
-				}
-			}
-			res := tbPipeline(t, s).Run(context.Background(), tbProfile(plCompSplit, "exports/{profileSlug}/{nodeSlug}"+c.ext), progress)
-			if res.Err == nil || !strings.Contains(res.Err.Error(), "main-two.tex") || len(res.Artifacts) != 0 {
-				t.Fatalf("Err = %v, artifacts %+v, want a failure of the second unit", res.Err, res.Artifacts)
-			}
-			if after := tbSnapshot(t, out); !maps.Equal(before, after) {
-				t.Errorf("output directory changed:\n%v\nwant\n%v", after, before)
-			}
-			if c.ext != "" && prev != nil {
-				if now, err := os.Lstat(first); err != nil || !os.SameFile(prev, now) {
-					t.Errorf("%s is not the file that was there (%v)", first, err)
-				}
-			}
-		})
-	}
 }
 
 func TestTexBundle_ReplacedZipsLeaveNothingBehind(t *testing.T) {
@@ -540,76 +463,6 @@ func TestTexBundle_ReplacedZipsLeaveNothingBehind(t *testing.T) {
 	if got := treeFiles(t, out); !slices.Equal(got, []string{"one.zip", "two.zip"}) {
 		t.Errorf("output directory = %v", got)
 	}
-}
-
-func TestTexBundle_TakeBack(t *testing.T) {
-	setup := func(t *testing.T) (*os.Root, string, *bundleUnit) {
-		dir := t.TempDir()
-		root, err := os.OpenRoot(dir)
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() { _ = root.Close() })
-		writeTestFile(t, filepath.Join(dir, "a.zip"), "old")
-		writeTestFile(t, filepath.Join(dir, "staged"), "new")
-		u := &bundleUnit{file: "main.tex", output: filepath.Join(dir, "a.zip"), rel: "a.zip", zip: true, tmp: "staged"}
-		if err := recordPrevious(root, u, true); err != nil {
-			t.Fatal(err)
-		}
-		return root, dir, u
-	}
-	want := func(t *testing.T, dir, content string, names ...string) {
-		t.Helper()
-		if got := readFile(t, filepath.Join(dir, "a.zip")); got != content {
-			t.Errorf("a.zip = %q, want %q", got, content)
-		}
-		if got := treeFiles(t, dir); !slices.Equal(got, names) {
-			t.Errorf("files = %v, want %v", got, names)
-		}
-	}
-	t.Run("not placed", func(t *testing.T) {
-		root, dir, u := setup(t)
-		if err := takeBackBundle(root, u); err != nil {
-			t.Fatal(err)
-		}
-		want(t, dir, "old", "a.zip", "staged")
-	})
-	t.Run("moved away, as without hard links", func(t *testing.T) {
-		root, dir, u := setup(t)
-		if err := root.Remove("a.zip"); err != nil {
-			t.Fatal(err)
-		}
-		if err := takeBackBundle(root, u); err != nil {
-			t.Fatal(err)
-		}
-		want(t, dir, "old", "a.zip", "staged")
-	})
-	t.Run("replaced by someone else", func(t *testing.T) {
-		root, dir, u := setup(t)
-		if err := placeBundle(root, u); err != nil {
-			t.Fatal(err)
-		}
-		writeTestFile(t, filepath.Join(dir, "other"), "theirs")
-		if err := root.Rename("other", "a.zip"); err != nil {
-			t.Fatal(err)
-		}
-		if err := takeBackBundle(root, u); err != nil {
-			t.Fatal(err)
-		}
-		want(t, dir, "theirs", "a.zip")
-	})
-	t.Run("previous file lost", func(t *testing.T) {
-		root, _, u := setup(t)
-		if err := placeBundle(root, u); err != nil {
-			t.Fatal(err)
-		}
-		if err := root.Remove(u.prevFile); err != nil {
-			t.Fatal(err)
-		}
-		if err := takeBackBundle(root, u); err == nil || !strings.Contains(err.Error(), u.prevFile) {
-			t.Errorf("err = %v, want one naming %s", err, u.prevFile)
-		}
-	})
 }
 
 func TestCheckOutputTarget_DirectoryRefusesTheProjectRootAndReservedNames(t *testing.T) {
@@ -631,16 +484,16 @@ func TestCheckOutputTarget_DirectoryRefusesTheProjectRootAndReservedNames(t *tes
 }
 
 func TestTexBundle_OverlappingOutputsAreRefused(t *testing.T) {
-	a := &bundleUnit{file: "main-one.tex", output: filepath.FromSlash("/p/exports/one")}
-	b := &bundleUnit{file: "main-two.tex", output: filepath.FromSlash("/p/exports/one/two.zip")}
-	c := &bundleUnit{file: "main-three.tex", output: filepath.FromSlash("/p/exports/ONE")}
+	a := &bundleUnit{file: "main-one.tex", stagedOutput: stagedOutput{output: filepath.FromSlash("/p/exports/one")}}
+	b := &bundleUnit{file: "main-two.tex", stagedOutput: stagedOutput{output: filepath.FromSlash("/p/exports/one/two.zip")}}
+	c := &bundleUnit{file: "main-three.tex", stagedOutput: stagedOutput{output: filepath.FromSlash("/p/exports/ONE")}}
 	if err := checkDistinctBundles([]*bundleUnit{a, b}); !errors.Is(err, ErrInvalidProfile) {
 		t.Errorf("nested: %v", err)
 	}
 	if err := checkDistinctBundles([]*bundleUnit{a, c}); !errors.Is(err, ErrInvalidProfile) {
 		t.Errorf("same name in another case: %v", err)
 	}
-	d := &bundleUnit{file: "main-four.tex", output: filepath.FromSlash("/p/exports/one-two")}
+	d := &bundleUnit{file: "main-four.tex", stagedOutput: stagedOutput{output: filepath.FromSlash("/p/exports/one-two")}}
 	if err := checkDistinctBundles([]*bundleUnit{a, d}); err != nil {
 		t.Errorf("siblings sharing a prefix: %v", err)
 	}
