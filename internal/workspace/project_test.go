@@ -50,8 +50,8 @@ func listTree(t *testing.T, dir string) []string {
 func createProject(t *testing.T) (*Service, string, *workspace.ProjectManifest) {
 	t.Helper()
 	s := NewService(nil, nil)
-	t.Cleanup(func() { _ = s.Close() })
 	dir := filepath.Join(t.TempDir(), "book")
+	t.Cleanup(func() { _ = s.Close() }) // after TempDir, so it runs first: Windows keeps a folder in use
 	m, err := s.Create(dir, "My Book", "")
 	if err != nil {
 		t.Fatalf("Create: %v", err)
@@ -168,8 +168,8 @@ func TestService_CreateWritesExactLayout(t *testing.T) {
 func TestService_CreateUsesGivenLanguageAndEmptyDir(t *testing.T) {
 	t.Parallel()
 	s := NewService(nil, nil)
-	t.Cleanup(func() { _ = s.Close() })
-	dir := t.TempDir() // exists and is empty
+	dir := t.TempDir()                  // exists and is empty
+	t.Cleanup(func() { _ = s.Close() }) // after TempDir, so it runs first: Windows keeps a folder in use
 	m, err := s.Create(dir, "Livro", "en-US")
 	if err != nil {
 		t.Fatalf("Create in empty dir: %v", err)
@@ -373,6 +373,7 @@ func TestService_OpeningSecondProjectClosesFirst(t *testing.T) {
 
 	other := NewService(nil, nil)
 	dirB := filepath.Join(t.TempDir(), "b")
+	t.Cleanup(func() { _ = s.Close() }) // after TempDir, so it runs first: Windows keeps a folder in use
 	b, err := other.Create(dirB, "B", "")
 	if err != nil {
 		t.Fatal(err)

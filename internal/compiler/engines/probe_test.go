@@ -112,10 +112,18 @@ func (f *fakeRunner) runsOf(name string) int {
 	return f.runCalls[name]
 }
 
-const (
-	luaPath = "/usr/bin/lualatex"
-	xePath  = "/usr/bin/xelatex"
-	pdfPath = "/usr/bin/pdflatex"
+// absPath gives the absolute path p ("/a/b") the form of this OS.
+func absPath(p string) string {
+	if runtime.GOOS == "windows" {
+		return "C:" + filepath.FromSlash(p)
+	}
+	return p
+}
+
+var (
+	luaPath = absPath("/usr/bin/lualatex")
+	xePath  = absPath("/usr/bin/xelatex")
+	pdfPath = absPath("/usr/bin/pdflatex")
 )
 
 // allFound returns a runner where every engine is installed and works.
@@ -522,8 +530,8 @@ func TestEngineProbe_ExtraDirsOnlyRegularExecutables(t *testing.T) {
 
 func TestEngineProbe_RelativeExtraDirsIgnored(t *testing.T) {
 	t.Parallel()
-	p := NewEngineProbe(allFound(), "", ".", "bin", "relative/dir", "/abs/dir/../dir")
-	if want := []string{"/abs/dir"}; !slices.Equal(p.extraDirs, want) {
+	p := NewEngineProbe(allFound(), "", ".", "bin", "relative/dir", absPath("/abs/dir/../dir"))
+	if want := []string{absPath("/abs/dir")}; !slices.Equal(p.extraDirs, want) {
 		t.Fatalf("extraDirs = %v, want %v", p.extraDirs, want)
 	}
 }
@@ -563,8 +571,9 @@ func TestEngineStatus_JSONShape(t *testing.T) {
 	}
 
 	full, _ := json.Marshal(byID(t, NewEngineProbe(allFound()).ProbeAll(context.Background()), "pdflatex"))
+	path, _ := json.Marshal(pdfPath)
 	want := `{"engineId":"pdflatex","displayName":"pdfLaTeX","isDefault":false,"available":true,` +
-		`"binaryPath":"/usr/bin/pdflatex","version":"pdfTeX 3.141592653-2.6-1.40.25 (TeX Live 2023)",` +
+		`"binaryPath":` + string(path) + `,"version":"pdfTeX 3.141592653-2.6-1.40.25 (TeX Live 2023)",` +
 		`"capabilities":["margin_protrusion","font_expansion"]}`
 	if string(full) != want {
 		t.Errorf("JSON =\n%s\nwant\n%s", full, want)

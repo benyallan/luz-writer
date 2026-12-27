@@ -2,7 +2,6 @@ package fsutil
 
 import (
 	"errors"
-	"runtime"
 	"testing"
 )
 
@@ -18,7 +17,6 @@ var assetPathCases = []struct {
 	{"assets/deep/er/a b.png", true},
 	{"assets/.hidden.png", true},
 	{"assets/a..b.png", true},
-	{"assets/...", true},
 	{"assets/ä ç.png", true},
 
 	// Refused: not below assets/.
@@ -46,7 +44,15 @@ var assetPathCases = []struct {
 	{`assets\a.png`, false},
 	{`assets/fig\a.png`, false},
 	{"assets/a\x00.png", false},
-	{"assets/C:/a.png", runtime.GOOS != "windows"},
+	{"assets/C:/a.png", false},
+
+	// Refused: Win32 maps them to another file, so SafeJoin refuses them on every OS too.
+	{"assets/...", false},
+	{"assets/a.png ", false},
+	{"assets/fig./a.png", false},
+	{"assets/NUL", false},
+	{"assets/com1.png", false},
+	{"assets/fig/CON", false},
 }
 
 func TestCheckAssetPath(t *testing.T) {
@@ -61,17 +67,6 @@ func TestCheckAssetPath(t *testing.T) {
 	}
 }
 
-func TestCheckAssetPath_WindowsReservedNames(t *testing.T) {
-	if runtime.GOOS != "windows" {
-		t.Skip("filepath.IsLocal refuses reserved device names only on Windows")
-	}
-	for _, rel := range []string{"assets/NUL", "assets/com1.png", "assets/fig/CON"} {
-		if err := CheckAssetPath(rel); !errors.Is(err, ErrPathTraversal) {
-			t.Errorf("CheckAssetPath(%q) = %v, want ErrPathTraversal", rel, err)
-		}
-	}
-}
-
 func TestCheckSegment(t *testing.T) {
 	cases := []struct {
 		s  string
@@ -80,7 +75,6 @@ func TestCheckSegment(t *testing.T) {
 		{"a", true},
 		{"a.png", true},
 		{".a", true},
-		{"...", true},
 		{"lualatex", true},
 		{"", false},
 		{".", false},
@@ -89,6 +83,10 @@ func TestCheckSegment(t *testing.T) {
 		{"/a", false},
 		{`a\b`, false},
 		{"a\x00", false},
+		{"...", false},
+		{"a.", false},
+		{"a:b", false},
+		{"nul.txt", false},
 	}
 	for _, c := range cases {
 		err := CheckSegment(c.s)

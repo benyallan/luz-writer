@@ -12,6 +12,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 // newRoot creates a "project" dir and a sibling "outside" dir holding secret.txt. It mirrors
@@ -262,11 +263,22 @@ func TestAtomicWriteFileInRoot_RaceDirSwappedForSymlink(t *testing.T) {
 	var stop atomic.Bool
 	var swaps atomic.Int64
 	swapDone := make(chan struct{})
+	// Windows refuses to rename or remove what a writer holds open: try again there.
+	step := func(op func() error) error {
+		err := op()
+		for err != nil && runtime.GOOS == "windows" && !stop.Load() {
+			runtime.Gosched()
+			err = op()
+		}
+		return err
+	}
 	go func() {
 		defer close(swapDone)
 		for !stop.Load() {
-			if err := os.Rename(sub, stash); err != nil {
-				t.Errorf("rename sub->stash: %v", err)
+			if err := step(func() error { return os.Rename(sub, stash) }); err != nil {
+				if !stop.Load() {
+					t.Errorf("rename sub->stash: %v", err)
+				}
 				return
 			}
 			if err := os.Symlink(outside, sub); err != nil {
@@ -274,12 +286,16 @@ func TestAtomicWriteFileInRoot_RaceDirSwappedForSymlink(t *testing.T) {
 				return
 			}
 			runtime.Gosched()
-			if err := os.Remove(sub); err != nil {
-				t.Errorf("remove link: %v", err)
+			if err := step(func() error { return os.Remove(sub) }); err != nil {
+				if !stop.Load() {
+					t.Errorf("remove link: %v", err)
+				}
 				return
 			}
-			if err := os.Rename(stash, sub); err != nil {
-				t.Errorf("rename stash->sub: %v", err)
+			if err := step(func() error { return os.Rename(stash, sub) }); err != nil {
+				if !stop.Load() {
+					t.Errorf("rename stash->sub: %v", err)
+				}
 				return
 			}
 			swaps.Add(1)
@@ -299,6 +315,9 @@ func TestAtomicWriteFileInRoot_RaceDirSwappedForSymlink(t *testing.T) {
 					successes.Add(1)
 				case errors.Is(err, ErrPathTraversal):
 					traversals.Add(1)
+				}
+				if runtime.GOOS == "windows" {
+					time.Sleep(time.Millisecond) // give the swapper a moment with no open file
 				}
 			}
 		}()

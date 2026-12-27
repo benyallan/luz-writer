@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/benyallan/luz-writer/internal/platform/ids"
 )
@@ -363,5 +364,35 @@ func TestWriteJSONAtomic_EncodeErrorWritesNothing(t *testing.T) {
 	}
 	if left := tempFiles(t, path); len(left) != 0 {
 		t.Fatalf("temp files left behind: %v", left)
+	}
+}
+
+// LW-291: Windows refuses to rename over a file in use, for a moment.
+func TestRetryRename(t *testing.T) {
+	t.Parallel()
+	busy, denied := errors.New("busy"), errors.New("denied")
+	transient := func(err error) bool { return errors.Is(err, busy) }
+
+	calls := 0
+	err := retryRename(func(string, string) error {
+		if calls++; calls < 4 {
+			return busy
+		}
+		return nil
+	}, transient)("a", "b")
+	if err != nil || calls != 4 {
+		t.Errorf("busy three times: err = %v after %d calls, want success on call 4", err, calls)
+	}
+
+	calls = 0
+	err = retryRename(func(string, string) error { calls++; return denied }, transient)("a", "b")
+	if !errors.Is(err, denied) || calls != 1 {
+		t.Errorf("lasting error: err = %v after %d calls, want it at once", err, calls)
+	}
+
+	start := time.Now()
+	err = retryRename(func(string, string) error { return busy }, transient)("a", "b")
+	if d := time.Since(start); !errors.Is(err, busy) || d < renameRetryTime/2 || d > 5*renameRetryTime {
+		t.Errorf("always busy: err = %v after %v, want the error after about %v", err, d, renameRetryTime)
 	}
 }

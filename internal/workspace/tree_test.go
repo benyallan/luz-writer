@@ -248,8 +248,9 @@ func TestService_CreateNode_Errors(t *testing.T) {
 	t.Run("plugin role from the service catalog", func(t *testing.T) {
 		t.Parallel()
 		s := NewService(nil, customRoles{})
-		t.Cleanup(func() { _ = s.Close() })
-		if _, err := s.Create(filepath.Join(t.TempDir(), "book"), "Book", ""); err != nil {
+		dir := filepath.Join(t.TempDir(), "book")
+		t.Cleanup(func() { _ = s.Close() }) // after TempDir, so it runs first: Windows keeps a folder in use
+		if _, err := s.Create(dir, "Book", ""); err != nil {
 			t.Fatal(err)
 		}
 		if _, _, err := s.CreateNode(CreateNodeRequest{Title: "X", Role: "org.example.poem"}); err != nil {
@@ -261,8 +262,8 @@ func TestService_CreateNode_Errors(t *testing.T) {
 		t.Parallel()
 		gen := &presetIDs{real: ids.NewGenerator(nil)}
 		s := NewService(gen, nil)
-		t.Cleanup(func() { _ = s.Close() })
 		dir := filepath.Join(t.TempDir(), "book")
+		t.Cleanup(func() { _ = s.Close() }) // after TempDir, so it runs first: Windows keeps a folder in use
 		if _, err := s.Create(dir, "Book", ""); err != nil {
 			t.Fatal(err)
 		}

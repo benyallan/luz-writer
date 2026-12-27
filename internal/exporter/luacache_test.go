@@ -346,7 +346,7 @@ func TestRunTex_LuaCacheIgnoredForOtherEngines(t *testing.T) {
 	cache := newTestLuaCache(t)
 	f := &fakeTexRunner{pass: okPass(t)}
 	ws := texWS(t)
-	if _, err := RunTex(context.Background(), f, "/opt/texlive/bin/xelatex", ws, "main.tex",
+	if _, err := RunTex(context.Background(), f, absPath("/opt/texlive/bin/xelatex"), ws, "main.tex",
 		TexRunOptions{LuaCache: cache, FontSet: LuaFontSet{Names: []string{"X"}}}); err != nil {
 		t.Fatal(err)
 	}

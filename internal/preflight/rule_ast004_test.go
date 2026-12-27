@@ -462,7 +462,7 @@ func TestAssetRule_BookImageUncleanPath(t *testing.T) {
 // absolute path, so it is reported before TeX runs (LW-157, PR #67 review).
 func TestAssetRule_IncludePDF(t *testing.T) {
 	root := astProject(t, "docs/a.pdf", "docs/b.pdf", "docs/plain", "x.png")
-	secret := astOutsideFile(t)
+	secret := filepath.ToSlash(astOutsideFile(t)) // a backslash starts a macro in TeX
 	astSymlink(t, root, "docs/link.pdf", secret)
 	astSymlink(t, root, "first.pdf", secret)
 	if err := os.WriteFile(filepath.Join(root, "first"), []byte("x"), 0o644); err != nil {
@@ -514,7 +514,7 @@ func TestAssetRule_IncludePDFMerge(t *testing.T) {
 // The edge cases of the \includepdfmerge list.
 func TestAssetRule_IncludePDFMergeEntries(t *testing.T) {
 	root := astProject(t, "assets/a.pdf", "assets/{b}.pdf", "3.pdf", "docs/c")
-	secret := astOutsideFile(t)
+	secret := filepath.ToSlash(astOutsideFile(t)) // a backslash starts a macro in TeX
 
 	src := strings.Join([]string{
 		`\includepdfmerge {  assets/a , 2 ,  ../p.pdf , 1-2}`, // 1: spaces trimmed

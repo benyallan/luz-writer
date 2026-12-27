@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"time"
 
 	"github.com/benyallan/luz-writer/internal/platform/ids"
 )
@@ -23,6 +24,8 @@ const jsonPerm fs.FileMode = 0o644
 //
 // perm is applied (subject to the umask) to the new file, like os.WriteFile. Concurrent
 // calls for the same path are safe: each uses its own temp file and the last rename wins.
+// On Windows a rename that finds path in use is
+// tried again for up to renameRetryTime.
 // After the rename the parent directory is synced on a best-effort basis (not on Windows).
 func AtomicWriteFile(path string, data []byte, perm fs.FileMode) error {
 	return osAtomicFS().writeFile(path, data, perm)
@@ -75,9 +78,29 @@ func osAtomicFS() atomicFS {
 		openFile: func(name string, flag int, perm fs.FileMode) (tempFile, error) {
 			return os.OpenFile(name, flag, perm)
 		},
-		rename:  os.Rename,
+		rename:  retryRename(os.Rename, isTransientRename),
 		remove:  os.Remove,
 		syncDir: syncDir,
+	}
+}
+
+// renameRetryTime bounds how long retryRename keeps trying.
+const renameRetryTime = 2 * time.Second
+
+// retryRename returns rename, repeated with growing pauses while it fails with an error that
+// transient accepts, for renameRetryTime in all. The last error is returned.
+func retryRename(rename func(oldpath, newpath string) error, transient func(error) bool) func(oldpath, newpath string) error {
+	return func(oldpath, newpath string) error {
+		deadline := time.Now().Add(renameRetryTime)
+		pause := time.Millisecond
+		for {
+			err := rename(oldpath, newpath)
+			if err == nil || !transient(err) || !time.Now().Add(pause).Before(deadline) {
+				return err
+			}
+			time.Sleep(pause)
+			pause = min(2*pause, 50*time.Millisecond)
+		}
 	}
 }
 

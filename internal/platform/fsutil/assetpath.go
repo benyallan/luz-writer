@@ -11,12 +11,16 @@ import (
 const AssetsDir = "assets"
 
 // CheckSegment rejects anything that is not a single, plain path segment: the empty string,
-// "." and "..", anything holding a slash, a backslash or a NUL byte, and anything
-// filepath.IsLocal refuses (a reserved Windows name such as NUL or COM1, for example). The
-// error wraps ErrPathTraversal.
+// "." and "..", anything holding a slash, a backslash or a NUL byte, anything Win32 would map to
+// another file (see SafeJoin; "com1.png" or "a.", for example, on every OS, so that a project
+// moves between systems), and anything filepath.IsLocal refuses. The error wraps
+// ErrPathTraversal.
 func CheckSegment(s string) error {
 	if s == "" || s == "." || s == ".." || strings.ContainsAny(s, "/\\\x00") || !filepath.IsLocal(s) {
 		return fmt.Errorf("%q is not a single path segment: %w", s, ErrPathTraversal)
+	}
+	if reason := windowsAlias(s); reason != "" {
+		return fmt.Errorf("%q %s: %w", s, reason, ErrPathTraversal)
 	}
 	return nil
 }

@@ -138,8 +138,8 @@ func TestService_UpdateNodeMetadata_RoleCatalog(t *testing.T) {
 	t.Run("plugin role from the service catalog", func(t *testing.T) {
 		t.Parallel()
 		s := NewService(nil, customRoles{})
-		t.Cleanup(func() { _ = s.Close() })
 		dir := filepath.Join(t.TempDir(), "book")
+		t.Cleanup(func() { _ = s.Close() }) // after TempDir, so it runs first: Windows keeps a folder in use
 		m, err := s.Create(dir, "Book", "")
 		if err != nil {
 			t.Fatal(err)

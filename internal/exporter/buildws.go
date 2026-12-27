@@ -282,6 +282,11 @@ func (b *BuildWorkspace) WriteFile(name string, data []byte) error {
 	if b.root == nil {
 		return ErrWorkspaceClosed
 	}
+	// The whole name first: path.Dir sees no directory in `C:\x.tex`, but filepath.Dir does on
+	// Windows.
+	if err := fsutil.CheckRelPath(name); err != nil {
+		return fmt.Errorf("exporter: write build file: %w", err)
+	}
 	// SafeJoin checks the parent directory; the final component is checked by
 	// AtomicWriteFileInRoot, which replaces a symlink instead of following it.
 	// SafeJoin takes slash-separated paths (it rejects `\`), so check the slash form.
@@ -293,10 +298,23 @@ func (b *BuildWorkspace) WriteFile(name string, data []byte) error {
 			return fmt.Errorf("exporter: write build file %q: %w", name, err)
 		}
 	}
+	if err := b.makeReplaceable(filepath.FromSlash(name)); err != nil {
+		return fmt.Errorf("exporter: write build file %q: %w", name, err)
+	}
 	if err := fsutil.AtomicWriteFileInRoot(b.root, name, data, buildFilePerm); err != nil {
 		return fmt.Errorf("exporter: write build file: %w", err)
 	}
 	return nil
+}
+
+// makeReplaceable makes the regular file name of the workspace writable when it is read-only, like
+// an asset copy: Windows does not rename over a read-only file.
+func (b *BuildWorkspace) makeReplaceable(name string) error {
+	info, err := b.root.Lstat(name)
+	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0o200 != 0 {
+		return nil // nothing to do here; the write reports its own problems
+	}
+	return b.root.Chmod(name, buildFilePerm)
 }
 
 // Close releases the handles of the workspace and keeps its directory and files, for a failed

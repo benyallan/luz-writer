@@ -79,8 +79,8 @@ type fixture struct {
 func newFixture(t *testing.T, open bool, catalog CatalogProvider) *fixture {
 	t.Helper()
 	ws := wsvc.NewService(nil, nil)
-	t.Cleanup(func() { _ = ws.Close() })
 	dir := filepath.Join(t.TempDir(), "book")
+	t.Cleanup(func() { _ = ws.Close() }) // after TempDir, so it runs first: Windows keeps a folder in use
 	if open {
 		if _, err := ws.Create(dir, "Book", ""); err != nil {
 			t.Fatalf("Create: %v", err)
@@ -199,6 +199,7 @@ func TestListEngines(t *testing.T) {
 // installRunner finds the engines only once they are "installed".
 type installRunner struct {
 	failingRunner
+	dir       string
 	installed atomic.Bool
 }
 
@@ -206,13 +207,13 @@ func (r *installRunner) LookPath(name string) (string, error) {
 	if !r.installed.Load() {
 		return r.failingRunner.LookPath(name)
 	}
-	return "/opt/tex/" + name, nil
+	return filepath.Join(r.dir, name), nil
 }
 
 // LW-189: TeX installed while the app runs shows up after RefreshEngines, and only then.
 func TestRefreshEngines(t *testing.T) {
 	t.Parallel()
-	r := &installRunner{}
+	r := &installRunner{dir: t.TempDir()}
 	b, err := NewTypographyBridge(TypographyDeps{Workspace: wsvc.NewService(nil, nil), Events: events.NewHub(), Probe: engines.NewEngineProbe(r)})
 	if err != nil {
 		t.Fatal(err)
@@ -713,15 +714,15 @@ func TestSaveEngineConfig_UnresolvableCustomPreambleIsAFieldProblem(t *testing.T
 // cannot be read) is not the field's fault: it stays an internal error, with no path in it.
 func TestSaveEngineConfig_UnreadablePreambleFolderIsInternal(t *testing.T) {
 	t.Parallel()
-	if os.Geteuid() == 0 {
-		t.Skip("root reads every folder")
-	}
 	f := newFixture(t, true, nil)
 	locked := filepath.Join(f.dir, "locked")
 	if err := os.Mkdir(locked, 0o000); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = os.Chmod(locked, 0o755) })
+	if _, err := os.ReadDir(locked); err == nil {
+		t.Skip("permissions are not enforced here (root, or Windows)")
+	}
 	cfg := validConfig()
 	p := "locked/inner/x.tex"
 	cfg.CustomPreambleFile = &p
@@ -735,7 +736,8 @@ func TestSaveEngineConfig_UnreadablePreambleFolderIsInternal(t *testing.T) {
 func TestSolvePreamble_ProjectLanguage(t *testing.T) {
 	t.Parallel()
 	ws := wsvc.NewService(nil, nil)
-	t.Cleanup(func() { _ = ws.Close() })
+	dir := filepath.Join(t.TempDir(), "book")
+	t.Cleanup(func() { _ = ws.Close() }) // after TempDir, so it runs first
 	b, err := NewTypographyBridge(TypographyDeps{Workspace: ws, Events: events.NewHub(), Probe: fakeProbe{}})
 	if err != nil {
 		t.Fatal(err)
@@ -757,7 +759,7 @@ func TestSolvePreamble_ProjectLanguage(t *testing.T) {
 	if got := babel(); got != "brazilian" {
 		t.Errorf("no project: babel = %q, want the catalog default", got)
 	}
-	if _, err := ws.Create(filepath.Join(t.TempDir(), "book"), "Book", "en"); err != nil {
+	if _, err := ws.Create(dir, "Book", "en"); err != nil {
 		t.Fatal(err)
 	}
 	if got := babel(); got != "english" {
