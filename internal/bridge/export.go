@@ -191,7 +191,8 @@ func MapExportError(err error) error {
 	if errors.As(mapped, &be) && be.Code == ErrInternal && errors.As(err, &te) {
 		msg := "the TeX run failed"
 		if te.Diagnostic != "" {
-			msg += ": " + sanitizeMessage(te.Diagnostic)
+			// It may quote the log, where file names with spaces are not quoted.
+			msg += ": " + sanitizeMessage(redactLog(te.Diagnostic))
 		}
 		details := map[string]any{"pass": te.Pass}
 		if te.LogTail != "" {
