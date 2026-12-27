@@ -28,6 +28,16 @@ with SCAD. Newest batch first. Update it at the end of every batch, in a few lin
 
 ## Batches
 
+### Batch 25: 2026-12-27 (17:35 to 17:45), TeX errors with accents are whole
+- **PRs:** #256 (1 code; +50 / -60)
+- **Cards closed:** LW-297
+- **Decisions:** none new
+- **Challenges and reviews:** 1 of 1 approved first time.
+  - The defect came from writing, in batch 24, a second copy of a rule that the code already had, with one case missing. Now there is one copy.
+  - The reviewer compared the old and new code on 400,000 random logs: the only differences were the accent case that the card asked for.
+- **Effort:** about 10 min of wall-clock time; 1 human prompt; 13 API calls; output 12 k / cache write 0.03 M / cache read 3.0 M
+- **Not verified:** the log section in the app window
+
 ### Batch 24: 2026-12-27 (17:23 to 17:34), the export says why TeX failed
 - **PRs:** #254 (1 code; +203 / -2)
 - **Cards closed:** LW-296
