@@ -165,7 +165,11 @@ func TestValidateOption_SelectChoices(t *testing.T) {
 		{"repeated value", "a", []string{"a", "b", "a"}, `choice value "a" is repeated`},
 		{"default not a choice", "z", []string{"a", "b"}, `default value "z" is not one`},
 		{"empty default not a choice", "", []string{"a"}, `default value "" is not one`},
-		{"number for a choice written as text", 1, []string{"1"}, "default value 1 is not one"},
+		// The solver takes a number for the choice of its decimal string (D-26).
+		{"number for a choice written as text", 2, []string{"1", "2"}, ""},
+		{"JSON number for a choice written as text", 1.5, []string{"1", "1.5"}, ""},
+		{"number not a choice", 3, []string{"1", "2"}, "default value 3 is not one"},
+		{"bool for a choice written as text", false, []string{"false"}, "default value false is not one"},
 	} {
 		o := opt("core", "class", 100)
 		o.Control, o.DefaultValue = solver.ControlSelect, tc.def

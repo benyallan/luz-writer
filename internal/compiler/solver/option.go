@@ -94,7 +94,7 @@ func (o PreambleOption) clone() PreambleOption {
 //   - Control is one of toggle|select|text|number|dimension|font-picker;
 //   - DefaultValue is nil or a scalar (bool, string, number), so that a copy shares nothing;
 //   - a select control has at least one choice, no two with the same value, and a DefaultValue
-//     that is nil or one of those values;
+//     that is nil or names one of those values, as a string or a number;
 //   - Requires, ConflictsWith, Before and After name no option twice and never o itself;
 //   - Weight is within 100..999;
 //   - EmitByEngine has at least one entry;
@@ -124,15 +124,18 @@ func ValidateOption(o PreambleOption) error {
 		return invalid("default value of type %T is not a scalar", o.DefaultValue)
 	}
 	if o.Control == ControlSelect {
-		values := make(map[any]bool, len(o.Choices))
+		values := make(map[string]bool, len(o.Choices))
 		for _, c := range o.Choices {
 			if values[c.Value] {
 				return invalid("choice value %q is repeated", c.Value)
 			}
 			values[c.Value] = true
 		}
-		if o.DefaultValue != nil && !values[o.DefaultValue] {
-			return invalid("default value %#v is not one of the choices", o.DefaultValue)
+		if o.DefaultValue != nil {
+			// As in NormalizeValue: a number names the choice of its decimal string (D-26).
+			if s, ok := selectString(o.DefaultValue); !ok || !values[s] {
+				return invalid("default value %#v is not one of the choices", o.DefaultValue)
+			}
 		}
 	}
 	for _, l := range []struct {
