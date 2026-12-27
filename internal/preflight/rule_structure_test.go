@@ -1,13 +1,17 @@
 package preflight
 
 import (
+	"context"
+	"errors"
 	"fmt"
+	"maps"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/benyallan/luz-writer/internal/compiler/ast"
 	domain "github.com/benyallan/luz-writer/internal/domain/workspace"
+	"github.com/benyallan/luz-writer/internal/workspace"
 )
 
 const strNode = "01J0000000000000000000STR1"
@@ -39,7 +43,7 @@ func strNest(core ast.Node, blocks ...string) ast.Node {
 }
 
 func strCheck(custom bool, blocks ...ast.Node) []PreFlightDiagnostic {
-	return StructureRule{}.Check(Input{Docs: []ast.Document{refDoc(strNode, blocks...)}, CustomPreamble: custom})
+	return StructureRule{}.Check(Input{Docs: []ast.Document{refDoc(strNode, blocks...)}, TeX: true, CustomPreamble: custom})
 }
 
 func TestStructureRule_Limits(t *testing.T) {
@@ -52,6 +56,13 @@ func TestStructureRule_Limits(t *testing.T) {
 	verse := refPara("", refText("x"))
 	verse.Attrs = map[string]any{ast.AttrRole: ast.RoleVerse}
 	emptyVerse := ast.Node{Type: ast.NodeParagraph, Attrs: map[string]any{ast.AttrRole: ast.RoleVerse}}
+	noteVerse := emptyVerse
+	noteVerse.Content = []ast.Node{{Type: ast.NodeAnnotationAnchor, Attrs: map[string]any{"id": "n"}}}
+	with := func(n ast.Node, key string, v any) ast.Node {
+		n.Attrs = maps.Clone(n.Attrs)
+		n.Attrs[key] = v
+		return n
+	}
 	cases := []struct {
 		name   string
 		core   ast.Node
@@ -71,6 +82,9 @@ func TestStructureRule_Limits(t *testing.T) {
 		{"verse container", refPara(""), in("c:verse"), "is level 7"},
 		{"verse paragraph", verse, six, "paragraph at"},
 		{"empty verse paragraph", emptyVerse, six, ""},
+		{"empty verse paragraph with an anchor", with(emptyVerse, ast.AttrAnchorID, "a"), six, "is level 7"},
+		{"empty verse paragraph in the contents", with(emptyVerse, ast.AttrIncludeInToc, true), six, "is level 7"},
+		{"verse paragraph with only a note anchor", noteVerse, six, ""},
 		{"epigraph quote", refPara(""), in("q:epigraph"), ""},
 		{"plugin role quote", refPara(""), in("q:com.example.note"), ""},
 		{"plain container", refPara(""), in("c"), ""},
@@ -153,6 +167,96 @@ func TestRunner_Structure(t *testing.T) {
 		}
 		if got != c.want || rep.Blocked != (c.want == SeverityError) {
 			t.Errorf("%s: severity %q blocked %v, want %q (%+v)", c.name, got, rep.Blocked, c.want, rep.Diagnostics)
+		}
+	}
+}
+
+func TestStructureRule_SectioningRoleOnAContainer(t *testing.T) {
+	t.Parallel()
+	for _, typ := range []string{ast.NodeBlockquote, ast.NodeSemanticContainer} {
+		for role, bad := range map[string]bool{
+			ast.RoleChapter: true, ast.RoleSection: true, ast.RoleSubsection: true,
+			ast.RoleNone: false, ast.RoleEpigraph: false, ast.RoleVerse: false, "com.example.note": false,
+		} {
+			n := ast.Node{Type: typ, Attrs: map[string]any{ast.AttrRole: role}, Content: []ast.Node{refPara("", refText("x"))}}
+			for _, tex := range []bool{true, false} {
+				got := StructureRule{}.Check(Input{Docs: []ast.Document{refDoc(strNode, n)}, TeX: tex})
+				if !bad {
+					if got != nil {
+						t.Errorf("%s with role %s: got %+v, want none", typ, role, got)
+					}
+					continue
+				}
+				want := typ + " at doc.content[0] in node " + strNode + " has the role " + role
+				if len(got) != 1 || got[0].Severity != SeverityError || !strings.HasPrefix(got[0].Message, want) {
+					t.Errorf("%s with role %s, tex %v: got %+v, want one error", typ, role, tex, got)
+				}
+			}
+		}
+	}
+}
+
+func TestStructureRule_EmptyTitle(t *testing.T) {
+	t.Parallel()
+	brk := ast.Node{Type: ast.NodeHardBreak}
+	note := ast.Node{Type: ast.NodeFootnote, Content: []ast.Node{refText("a note")}}
+	block := func(typ string, attrs map[string]any, c ...ast.Node) ast.Node {
+		return ast.Node{Type: typ, Attrs: attrs, Content: c}
+	}
+	chapter := map[string]any{ast.AttrRole: ast.RoleChapter}
+	toc := func(title any) map[string]any {
+		return map[string]any{ast.AttrRole: ast.RoleSection, ast.AttrIncludeInToc: true, ast.AttrTocTitle: title}
+	}
+	cases := []struct {
+		name       string
+		n          ast.Node
+		warn, line bool // line: the message names the blank line in the contents
+	}{
+		{"chapter", block(ast.NodeParagraph, chapter), true, false},
+		{"heading", block(ast.NodeHeading, nil), true, false},
+		{"heading with a role", block(ast.NodeHeading, chapter), true, false},
+		{"breaks and spaces", block(ast.NodeParagraph, chapter, refText(" \u00a0"), brk), true, false},
+		{"only a footnote", block(ast.NodeParagraph, chapter, note), true, false},
+		{"in the contents", block(ast.NodeParagraph, toc(nil)), true, true},
+		{"in the contents, blank tocTitle", block(ast.NodeParagraph, toc(" ")), true, true},
+		{"in the contents, with tocTitle", block(ast.NodeParagraph, toc("Part")), true, false},
+		{"with text", block(ast.NodeParagraph, toc(nil), brk, refText("One")), false, false},
+		{"empty paragraph", block(ast.NodeParagraph, nil), false, false},
+		{"empty epigraph heading", block(ast.NodeHeading, map[string]any{ast.AttrRole: ast.RoleEpigraph}), false, false},
+	}
+	for _, c := range cases {
+		for _, tex := range []bool{true, false} {
+			got := StructureRule{}.Check(Input{Docs: []ast.Document{refDoc(strNode, c.n)}, TeX: tex})
+			if !c.warn {
+				if got != nil {
+					t.Errorf("%s: got %+v, want none", c.name, got)
+				}
+				continue
+			}
+			if len(got) != 1 || got[0].Severity != SeverityWarning || !strings.Contains(got[0].Message, "title with no text") ||
+				strings.Contains(got[0].Message, "blank line in the table of contents") != c.line {
+				t.Errorf("%s, tex %v: got %+v", c.name, tex, got)
+			}
+		}
+	}
+}
+
+// The assembler refuses a chapter role on a quote: the report must still say where it is.
+func TestRunner_StructureErrorSkipsTheAssembler(t *testing.T) {
+	t.Parallel()
+	s, _ := openRunFixture(t, func(dir string) {
+		writeFile(t, filepath.Join(dir, "nodes", runNodeOne+".ast.json"),
+			fmt.Sprintf(`{"schemaVersion":%q,"nodeId":%q,"doc":{"type":"doc","content":[{"type":"blockquote","attrs":{"role":"chapter"},"content":[{"type":"paragraph"}]}]},"annotations":[]}`, ast.SchemaVersion, runNodeOne))
+	})
+	r := NewRunner(s, nil, WithTexAssembler(func(context.Context, domain.ExportProfile, []workspace.ResolvedUnit) (GeneratedFile, []GeneratedFile, error) {
+		return GeneratedFile{}, nil, errors.New("the emitter refuses it")
+	}))
+	for _, format := range []string{domain.FormatPDF, domain.FormatEPUB} {
+		p := runProfile(domain.PreambleSourceSolver, runCompOnlyOne, "lualatex", "")
+		p.TargetFormat = format
+		rep := mustRun(t, r, p)
+		if !rep.Blocked || len(rep.Diagnostics) != 1 || rep.Diagnostics[0].RuleCode != strRuleCode {
+			t.Errorf("%s: %+v, want one PF-STR-008 error", format, rep)
 		}
 	}
 }
