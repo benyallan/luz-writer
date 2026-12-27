@@ -411,14 +411,20 @@ func bundleFiles(u TexUnit, asm *TexAssembly, assets []string) ([]bundleFile, er
 func checkDistinctBundles(units []*bundleUnit) error {
 	for i, a := range units {
 		for _, b := range units[i+1:] {
-			pa, pb := strings.ToLower(a.output), strings.ToLower(b.output)
-			sep := string(filepath.Separator)
-			if pa == pb || strings.HasPrefix(pb, pa+sep) || strings.HasPrefix(pa, pb+sep) {
+			if overlappingOutputs(a.output, b.output) {
 				return fmt.Errorf("%w: outputPattern: units %s and %s resolve to overlapping outputs %s and %s", ErrInvalidProfile, a.file, b.file, a.output, b.output)
 			}
 		}
 	}
 	return nil
+}
+
+// overlappingOutputs reports whether the absolute paths a and b are the same output or one is
+// inside the other, comparing without case.
+func overlappingOutputs(a, b string) bool {
+	a, b = strings.ToLower(a), strings.ToLower(b)
+	sep := string(filepath.Separator)
+	return a == b || strings.HasPrefix(b, a+sep) || strings.HasPrefix(a, b+sep)
 }
 
 // relToRoot returns out relative to rootDir.

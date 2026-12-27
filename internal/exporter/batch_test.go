@@ -710,3 +710,80 @@ func TestRunBatch_OutputPathIsProjectRelative(t *testing.T) {
 		t.Errorf("published %v, hooked %v, want %v", published, hooked, want)
 	}
 }
+
+// Profiles of one batch that would write to the same output are refused, and only they (LW-303).
+func TestRunBatch_RefusesProfilesWithTheSameOutput(t *testing.T) {
+	s, _ := plProject(t, nil)
+	m, err := s.Active()
+	if err != nil {
+		t.Fatal(err)
+	}
+	type prof struct{ id, format, comp, pattern string }
+	cases := []struct {
+		name    string
+		profs   []prof
+		refused map[string]string // profile id -> the output its error names
+	}{
+		{"same file", []prof{
+			{"A", "pdf", plCompMerged, "exports/book.pdf"}, {"B", "pdf", plCompMerged, "exports/book.pdf"}, {"C", "pdf", plCompMerged, "exports/other.pdf"},
+		}, map[string]string{"A": "exports/book.pdf", "B": "exports/book.pdf"}},
+		{"three of them", []prof{
+			{"A", "pdf", plCompMerged, "exports/book.pdf"}, {"B", "pdf", plCompMerged, "exports/book.pdf"}, {"C", "pdf", plCompMerged, "exports/book.pdf"},
+		}, map[string]string{"A": "exports/book.pdf", "B": "exports/book.pdf", "C": "exports/book.pdf"}},
+		{"other case", []prof{
+			{"A", "pdf", plCompMerged, "exports/Book.pdf"}, {"B", "pdf", plCompMerged, "exports/book.pdf"},
+		}, map[string]string{"A": "exports/Book.pdf", "B": "exports/book.pdf"}},
+		{"file inside a bundle directory", []prof{
+			{"A", "tex-bundle", plCompMerged, "exports/tex"}, {"B", "pdf", plCompMerged, "exports/tex/book.pdf"},
+		}, map[string]string{"A": "exports/tex", "B": "exports/tex/book.pdf"}},
+		{"one unit of a split composition", []prof{
+			{"A", "pdf", plCompSplit, "exports/{nodeSlug}.pdf"}, {"B", "pdf", plCompMerged, "exports/two.pdf"},
+		}, map[string]string{"A": "exports/two.pdf", "B": "exports/two.pdf"}},
+		{"tokens tell them apart", []prof{
+			{"A", "pdf", plCompMerged, "exports/{profileSlug}.pdf"}, {"B", "pdf", plCompMerged, "exports/{profileSlug}.pdf"},
+		}, nil},
+		{"same name, other extension", []prof{
+			{"A", "pdf", plCompMerged, "exports/book.pdf"}, {"B", "epub", plCompMerged, "exports/book.epub"},
+		}, nil},
+		{"outputs that cannot be told", []prof{
+			{"A", "pdf", plCompMerged, "exports/{nope}.pdf"}, {"B", "pdf", "unknown", "exports/{nope}.pdf"},
+		}, nil},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			mm := *m
+			mm.ExportProfiles = nil
+			var ids []string
+			for _, p := range c.profs {
+				ep := profile(p.id, p.format, true)
+				ep.CompositionID, ep.OutputPattern = p.comp, p.pattern
+				mm.ExportProfiles = append(mm.ExportProfiles, ep)
+				ids = append(ids, p.id)
+			}
+			var ran sync.Map
+			pl := funcPipeline(func(_ context.Context, p workspace.ExportProfile, _ func(string, int)) ProfileResult {
+				ran.Store(p.ID, true)
+				return okResult(p, 1)
+			})
+			hub := &recordingHub{}
+			b := newTestBatch(t, fakeManifest{m: &mm}, hub, 4, map[string]Pipeline{"pdf": pl, "epub": pl, "tex-bundle": pl})
+			_, rs := b.RunBatch(context.Background(), ids)
+			for _, r := range rs {
+				_, started := ran.Load(r.ProfileID)
+				out, refused := c.refused[r.ProfileID]
+				if started == refused || errors.Is(r.Err, ErrOutputConflict) != refused {
+					t.Errorf("profile %s: started %t, err %v, want refused %t", r.ProfileID, started, r.Err, refused)
+				}
+				if !refused {
+					continue
+				}
+				if msg := r.Err.Error(); !strings.Contains(msg, fmt.Sprintf("%q", out)) || strings.Count(msg, `"Profile `) != 2 {
+					t.Errorf("profile %s: message %s", r.ProfileID, msg)
+				}
+				if got := hub.topicsFor(r.ProfileID); !slices.Equal(got, []string{events.TopicExportFailed}) {
+					t.Errorf("profile %s: events %v", r.ProfileID, got)
+				}
+			}
+		})
+	}
+}
