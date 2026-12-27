@@ -28,6 +28,16 @@ with SCAD. Newest batch first. Update it at the end of every batch, in a few lin
 
 ## Batches
 
+### Batch 32: 2026-12-27 (20:21 to 20:32), drag highlights end with the drag and cover the right place
+- **PRs:** #274 (1 code; +128 / -33)
+- **Cards closed:** LW-219, LW-231; new: LW-301 (an older small flaw in the project tree)
+- **Decisions:** none new
+- **Challenges and reviews:** 1 of 1 approved first time, no findings.
+  - The place of the highlight cannot be tested in Vitest, which has no layout. The author checked it in headless Firefox, and the reviewer in
+    WebKitGTK, the engine of the Linux app, for 48 tab groups.
+- **Effort:** about 11 min of wall-clock time; 2 human prompts; 29 API calls; output 25 k / cache write 0.28 M / cache read 7.7 M
+- **Not verified:** a real drag in the app window
+
 ### Batch 31: 2026-12-27 (20:02 to 20:20), closing the window always waits for the last edits
 - **PRs:** #272 (1 code; +74 / -8); #271 (contract)
 - **Cards closed:** LW-225
