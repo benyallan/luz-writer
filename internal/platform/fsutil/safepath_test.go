@@ -286,9 +286,12 @@ func TestSafeJoin_FileUsedAsDirectoryIsNotTraversal(t *testing.T) {
 	if errors.Is(err, fsutil.ErrPathTraversal) {
 		t.Fatalf("file-as-directory reported as traversal: %v", err)
 	}
+	if !errors.Is(err, syscall.ENOTDIR) {
+		t.Fatalf("err = %v, want ENOTDIR", err)
+	}
 }
 
-// LW-229: every symlink loop wraps ErrTooManySymlinks or is ELOOP, so callers can tell a path
+// LW-229: every symlink loop wraps ErrTooManySymlinks, so callers can tell a path
 // problem from an I/O failure; neither is a traversal.
 func TestSafeJoin_SymlinkLoopsAreTyped(t *testing.T) {
 	t.Parallel()
@@ -303,8 +306,8 @@ func TestSafeJoin_SymlinkLoopsAreTyped(t *testing.T) {
 		if err == nil {
 			t.Fatalf("%s: no error", rel)
 		}
-		if !errors.Is(err, fsutil.ErrTooManySymlinks) && !errors.Is(err, syscall.ELOOP) {
-			t.Errorf("%s: %v, want ErrTooManySymlinks or ELOOP", rel, err)
+		if !errors.Is(err, fsutil.ErrTooManySymlinks) {
+			t.Errorf("%s: %v, want ErrTooManySymlinks", rel, err)
 		}
 		if errors.Is(err, fsutil.ErrPathTraversal) {
 			t.Errorf("%s: a loop is not a traversal: %v", rel, err)

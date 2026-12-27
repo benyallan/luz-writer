@@ -47,8 +47,8 @@ type docFixture struct {
 func newDocFixture(t *testing.T, open bool) *docFixture {
 	t.Helper()
 	ws := wsvc.NewService(nil, nil)
-	t.Cleanup(func() { _ = ws.Close() })
 	f := &docFixture{ws: ws, hub: events.NewHub(), dir: filepath.Join(t.TempDir(), "book"), rec: &docRecorder{}}
+	t.Cleanup(func() { _ = ws.Close() }) // after TempDir, so it runs first: Windows keeps a folder in use
 	if open {
 		m, err := ws.Create(f.dir, "Book", "")
 		if err != nil {

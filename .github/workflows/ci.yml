@@ -92,12 +92,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # known: Go packages whose tests fail there today. They run without blocking; every other
-        # package blocks. Shorten the list as they are fixed: never add to it for a new failure.
-        include:
-          - os: windows-latest # LW-291
-            known: internal/(bridge|compiler/engines|exporter|platform/fsutil|preflight|workspace)$
-          - os: macos-latest
+        os: [windows-latest, macos-latest]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 40
     defaults:
@@ -119,27 +114,8 @@ jobs:
           cache-dependency-path: frontend/package-lock.json
       - run: go vet ./...
       # The next steps run even when an earlier one fails, so one run shows everything.
-      - name: Go tests
+      - run: go test -race ./...
         if: ${{ !cancelled() }}
-        env:
-          KNOWN: ${{ matrix.known }}
-        run: |
-          packages=$(go list ./...)
-          # An empty list blocks on every package; no package left is an error.
-          blocking=$(grep -vE "${KNOWN:-^$}" <<< "$packages")
-          go test -race $blocking
-      - name: Go tests with known failures (not blocking)
-        if: ${{ !cancelled() && matrix.known != '' }}
-        env:
-          KNOWN: ${{ matrix.known }}
-        run: |
-          packages=$(go list ./...)
-          known=$(grep -E "$KNOWN" <<< "$packages")
-          if go test -race $known; then
-            echo "::warning::The packages with known failures pass now: take them off the list in ci.yml"
-          else
-            echo "::warning::Known failures in the Go tests of this system: see the log, and the card named in ci.yml"
-          fi
       - run: npm ci
         if: ${{ !cancelled() }}
         working-directory: frontend

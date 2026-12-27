@@ -69,8 +69,17 @@ func (f *fakeTexRunner) count() int {
 // envOnlyRunner is a CommandRunner that cannot pass an environment.
 type envOnlyRunner struct{ engines.CommandRunner }
 
+// absPath gives the absolute path p ("/a/b") the form of this OS.
+func absPath(p string) string {
+	if runtime.GOOS == "windows" {
+		return "C:" + filepath.FromSlash(p)
+	}
+	return p
+}
+
+var fakeBinary = absPath("/opt/texlive/bin/lualatex")
+
 const (
-	fakeBinary  = "/opt/texlive/bin/lualatex"
 	fakePDF     = "%PDF-1.5\n1 0 obj\n<<>>\nendobj\ntrailer\n<<>>\n%%EOF\n"
 	fakeLogDone = "This is LuaHBTeX\nOutput written on main.pdf (1 page).\n"
 )
@@ -199,7 +208,7 @@ func TestRunTex_EnvIsTheAllowlistOnly(t *testing.T) {
 	want := map[string]string{
 		"openout_any": "p", "openin_any": "p", "shell_escape": "f", "shell_escape_commands": "",
 		"MKTEXTFM": "0", "MKTEXPK": "0", "MKTEXMF": "0", "MKTEXTEX": "0", "MKTEXFMT": "0",
-		"PATH": "/opt/texlive/bin", "HOME": ws.Dir,
+		"PATH": filepath.Dir(fakeBinary), "HOME": ws.Dir,
 		"TEXMFVAR":    filepath.Join(ws.Dir, ".texmf-var"),
 		"TEXMFCACHE":  filepath.Join(ws.Dir, ".texmf-var"),
 		"TEXMFCONFIG": filepath.Join(ws.Dir, ".texmf-config"),
@@ -847,7 +856,7 @@ func TestRunTex_LuaPreparesCacheAndConfig(t *testing.T) {
 
 	// Other engines get the directories but no luaotfload.conf.
 	ws2 := texWS(t)
-	if _, err := RunTex(context.Background(), &fakeTexRunner{pass: okPass(t)}, "/usr/bin/xelatex", ws2, "main.tex", TexRunOptions{}); err != nil {
+	if _, err := RunTex(context.Background(), &fakeTexRunner{pass: okPass(t)}, absPath("/usr/bin/xelatex"), ws2, "main.tex", TexRunOptions{}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Lstat(filepath.Join(ws2.Dir, "luaotfload.conf")); !errors.Is(err, os.ErrNotExist) {

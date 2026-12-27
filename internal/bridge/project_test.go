@@ -31,7 +31,8 @@ type projFixture struct {
 func newProjFixture(t *testing.T) *projFixture {
 	t.Helper()
 	ws := wsvc.NewService(nil, nil)
-	t.Cleanup(func() { _ = ws.Close() })
+	base := t.TempDir()
+	t.Cleanup(func() { _ = ws.Close() }) // after TempDir, so it runs first: Windows keeps a folder in use
 	hub := events.NewHub()
 	rec := &recorder{}
 	hub.Subscribe(events.TopicProjectManifestUpdated, func(e events.Envelope) {
@@ -40,7 +41,7 @@ func newProjFixture(t *testing.T) *projFixture {
 		rec.envs = append(rec.envs, e)
 	})
 	pick := &fakePicker{}
-	return &projFixture{b: NewProjectBridge(ws, hub, pick), ws: ws, base: t.TempDir(), rec: rec, pick: pick}
+	return &projFixture{b: NewProjectBridge(ws, hub, pick), ws: ws, base: base, rec: rec, pick: pick}
 }
 
 // create makes a project in a new directory under the fixture base.

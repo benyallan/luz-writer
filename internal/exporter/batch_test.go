@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -98,7 +97,7 @@ func okResult(p workspace.ExportProfile, n int) ProfileResult {
 	res := ProfileResult{ProfileID: p.ID}
 	for i := range n {
 		res.Artifacts = append(res.Artifacts, ArtifactResult{
-			OutputPath: fmt.Sprintf("/proj/exports/%s-%d.pdf", p.Slug, i), PageCount: 10 + i, DurationMs: 5,
+			OutputPath: absPath(fmt.Sprintf("/proj/exports/%s-%d.pdf", p.Slug, i)), PageCount: 10 + i, DurationMs: 5,
 		})
 	}
 	return res
@@ -112,7 +111,7 @@ func newTestBatch(t *testing.T, m ManifestReader, hub Publisher, cpus int, pls m
 			t.Fatal(err)
 		}
 	}
-	b := NewBatchExporter(BatchDeps{Manifest: m, Root: func() (string, error) { return "/proj", nil }, Pipelines: reg, Hub: hub, NewID: func() string { return "01BATCH00000000000000000AA" }})
+	b := NewBatchExporter(BatchDeps{Manifest: m, Root: func() (string, error) { return absPath("/proj"), nil }, Pipelines: reg, Hub: hub, NewID: func() string { return "01BATCH00000000000000000AA" }})
 	b.numCPU = func() int { return cpus }
 	return b
 }
@@ -679,7 +678,11 @@ func TestProjectRelative(t *testing.T) {
 		{"/proj", "/project/book.pdf", "book.pdf"},
 		{"", "/proj/exports/book.pdf", "book.pdf"},
 	} {
-		if got := projectRelative(filepath.FromSlash(c.root), filepath.FromSlash(c.out)); got != c.want {
+		root := c.root
+		if root != "" {
+			root = absPath(root)
+		}
+		if got := projectRelative(root, absPath(c.out)); got != c.want {
 			t.Errorf("projectRelative(%q, %q) = %q, want %q", c.root, c.out, got, c.want)
 		}
 	}

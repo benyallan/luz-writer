@@ -190,6 +190,9 @@ func resolve(p string, hops int) (string, error) {
 		if err == nil {
 			break
 		}
+		if isSymlinkLoop(err) {
+			return "", fmt.Errorf("fsutil: resolving %q: %w: %w", existing, ErrTooManySymlinks, err)
+		}
 		if !errors.Is(err, fs.ErrNotExist) {
 			return "", err
 		}
@@ -204,8 +207,8 @@ func resolve(p string, hops int) (string, error) {
 	resolved, err := filepath.EvalSymlinks(existing)
 	if err != nil {
 		if !errors.Is(err, fs.ErrNotExist) {
-			// EvalSymlinks reports a loop with an untyped error; the OS reports it as ELOOP.
-			if _, serr := os.Stat(existing); errors.Is(serr, syscall.ELOOP) {
+			// EvalSymlinks reports a loop with an untyped error; the OS error has a type.
+			if _, serr := os.Stat(existing); isSymlinkLoop(serr) {
 				return "", fmt.Errorf("fsutil: resolving %q: %w", existing, ErrTooManySymlinks)
 			}
 			return "", err
@@ -215,6 +218,14 @@ func resolve(p string, hops int) (string, error) {
 		resolved, err = followDangling(existing, hops)
 		if err != nil {
 			return "", err
+		}
+	}
+
+	// A file used as a directory: Unix refuses it in the Lstat above, but Windows reports a
+	// missing path.
+	if len(missing) > 0 {
+		if info, err := os.Stat(resolved); err == nil && !info.IsDir() {
+			return "", &fs.PathError{Op: "resolve", Path: existing, Err: syscall.ENOTDIR}
 		}
 	}
 
