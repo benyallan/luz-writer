@@ -28,6 +28,17 @@ with SCAD. Newest batch first. Update it at the end of every batch, in a few lin
 
 ## Batches
 
+### Batch 31: 2026-12-27 (20:02 to 20:20), closing the window always waits for the last edits
+- **PRs:** #272 (1 code; +74 / -8); #271 (contract)
+- **Cards closed:** LW-225
+- **Decisions:** one new event, `app:close-guard-query`; the reset on a reload was left out, as nothing in the app reloads the window
+- **Challenges and reviews:** 1 of 1 approved first time, no findings.
+  - The bug depends on timing, so it was found and proved in the source of Wails, not in the running app. The reviewer ran all 20 orders of
+    the events against the real app object.
+  - The contract was merged after the verdict, as decided in batch 27, and needed no second PR.
+- **Effort:** about 18 min of wall-clock time; 3 human prompts; 32 API calls; output 26 k / cache write 0.30 M / cache read 7.4 M
+- **Not verified:** the fix in the app window
+
 ### Batch 30: 2026-12-27 (19:43 to 20:01), comments and encoded line ends no longer hide code from the safety check
 - **PRs:** #269 (1 code; +42 / -11)
 - **Cards closed:** LW-300, LW-299
