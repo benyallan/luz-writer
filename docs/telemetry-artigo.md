@@ -28,6 +28,21 @@ with SCAD. Newest batch first. Update it at the end of every batch, in a few lin
 
 ## Batches
 
+### Batch 19: 2026-12-27 (10:05 to 12:31), Go tests pass on Windows
+- **PRs:** #243 (1 code with a CI change; +275 / -108)
+- **Cards closed:** LW-291
+- **Decisions:** none new
+- **Challenges and reviews:** 1 of 1 approved first time, and escalated because it changes `.github/**`.
+  - The first run on the branch cut the Windows failures from 124 to 2; both were tests that depended on timing.
+  - Most causes were in the tests: Linux paths, and folders removed while the project was still open.
+  - Five faults were in the app: saving over a file in use (also with concurrent writers), symlink loops, a file used
+    as a folder, reserved names and replacing a read-only copy.
+  - The list of known failures is gone, so any test that fails on Windows now turns main red.
+  - macOS jobs were cancelled more than once because GitHub had no machine; such a run is repeated, not counted as passed.
+  - The review found one minor point and three nits, all fixed; two older points became LW-293.
+- **Effort:** about 2 h 26 min of wall-clock time, much of it waiting for the runs and the user; 2 human prompts; 53 API calls; output 54 k / cache write 0.48 M / cache read 11.3 M
+- **Not verified:** the app window on Windows, a real virus scanner or sync client that holds a file
+
 ### Batch 18: 2026-12-26 (00:28 to 01:22, UTC), PDF export works on macOS
 - **PRs:** #241 (1 code with an ADR change; +111 / -44)
 - **Cards closed:** LW-290
