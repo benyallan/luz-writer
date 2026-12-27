@@ -328,7 +328,7 @@ func (pp *pdfPipeline) Run(ctx context.Context, p workspace.ExportProfile, progr
 				res.Preflight.Diagnostics = append(res.Preflight.Diagnostics, blankUnitWarning(p, u.nodeSlug, u.file, "PDF"))
 				continue
 			}
-			return fail(fmt.Errorf("unit %s: %w", u.file, err))
+			return fail(fmt.Errorf("unit %s: %w", u.file, explainFontError(err, tr.Log, p)))
 		}
 		u.pdf = filepath.Base(tr.PDFPath)
 	}
