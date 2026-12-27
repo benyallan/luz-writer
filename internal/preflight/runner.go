@@ -97,8 +97,7 @@ type ruleSet struct {
 	refs Rule
 	// links (PF-LNK-007) runs once on the documents of the composition.
 	links Rule
-	// structure (PF-STR-008) runs once on the documents of the composition, for a profile that
-	// goes through TeX.
+	// structure (PF-STR-008) runs once on the documents of the composition.
 	structure Rule
 	// generated rules run on every generated TeX file. PF-DOC-006 is not
 	// one of them: generated files hold \documentclass and
@@ -157,8 +156,8 @@ func NewRunner(ws Reader, comp CompositionResolver, opts ...Option) *Runner {
 //   - solver and plugin_preset: only PF-AST-004 and PF-REF-005, on the
 //     composition.
 //
-// For any source, PF-LNK-007 runs on the composition, and so does PF-STR-008 when the profile
-// goes through TeX.
+// For any source, PF-LNK-007 and PF-STR-008 run on the composition. After a PF-STR-008 error the
+// generated TeX is not checked, as it may not be possible to generate it.
 //
 // PF-AST-004 runs once, on the documents of every unit. PF-REF-005 runs
 // once per unit, with Input.Docs holding every content document of the
@@ -277,10 +276,12 @@ func (r *Runner) Run(ctx context.Context, profile domain.ExportProfile) (Report,
 	in.Docs = unitDocs(live, byID)
 	out = append(out, r.rules.assets.Check(in)...)
 	out = append(out, r.rules.links.Check(in)...)
-	if profile.UsesTeX() {
-		in.CustomPreamble = custom
-		out = append(out, r.rules.structure.Check(in)...)
-	}
+	in.TeX, in.CustomPreamble = profile.UsesTeX(), custom
+	structure := r.rules.structure.Check(in)
+	out = append(out, structure...)
+	// The assembler fails on a structure the emitter refuses (D-32), and that would lose the
+	// report that says where it is.
+	refused := slices.ContainsFunc(structure, func(d PreFlightDiagnostic) bool { return d.Severity == SeverityError })
 
 	// PF-REF-005 once per unit.
 	for _, u := range live {
@@ -294,7 +295,7 @@ func (r *Runner) Run(ctx context.Context, profile domain.ExportProfile) (Report,
 	}
 
 	// Generated TeX.
-	if r.assemble != nil && profile.UsesTeX() && len(live) > 0 && (!custom || customOK) {
+	if !refused && r.assemble != nil && profile.UsesTeX() && len(live) > 0 && (!custom || customOK) {
 		pre, bodies, err := r.assemble(ctx, profile, live)
 		if err != nil {
 			return fail(fmt.Errorf("assemble tex: %w", err))

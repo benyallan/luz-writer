@@ -3,6 +3,7 @@ package exporter
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"os/exec"
 	"slices"
@@ -95,5 +96,24 @@ func TestListDepthSmoke_RuleAgreesWithLaTeX(t *testing.T) {
 				t.Errorf("PF-STR-008 reported = %v, LaTeX refused = %v", flagged, tooDeep)
 			}
 		})
+	}
+}
+
+// A chapter role on a quote used to end both exports with an emitter error and no diagnostic.
+func TestPipelines_ChapterRoleOnAQuoteIsAPreflightError(t *testing.T) {
+	quote := ast.Node{Type: ast.NodeBlockquote, Attrs: map[string]any{ast.AttrRole: ast.RoleChapter},
+		Content: []ast.Node{paraN(nil, txtN("x"))}}
+	doc, err := json.Marshal(docN(plNodeOne, nil, quote))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, _ := plProject(t, map[string]string{"nodes/" + plNodeOne + ".ast.json": string(doc)})
+	for name, res := range map[string]ProfileResult{
+		"pdf":  plPipeline(t, s, &fakeTex{}, 1).Run(context.Background(), plProfile(plCompMerged), nil),
+		"epub": epPipeline(s).Run(context.Background(), epProfile(plCompMerged, "exports/b.epub"), nil),
+	} {
+		if !errors.Is(res.Err, ErrPreflightBlocked) || !strings.Contains(res.Err.Error(), "blockquote at doc.content[0]") {
+			t.Errorf("%s: Err = %v, want a preflight error that names the block", name, res.Err)
+		}
 	}
 }
