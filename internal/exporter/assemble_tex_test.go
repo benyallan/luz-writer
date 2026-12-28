@@ -639,7 +639,7 @@ func TestFeatureOptions_ExistInCoreCatalog(t *testing.T) {
 		}
 	}
 	for _, f := range []string{texgen.FeatureXcolor, texgen.FeatureUlem, texgen.FeatureHyperref, texgen.FeatureGraphicx,
-		texgen.FeatureBooktabs, texgen.FeatureTabularx, texgen.FeatureEndnotes, texgen.FeatureMarginnote} {
+		texgen.FeatureBooktabs, texgen.FeatureTabularx, texgen.FeatureEndnotes, texgen.FeatureMarginnote, texgen.FeatureLuzMacros} {
 		if _, ok := featureOptions[f]; !ok {
 			t.Errorf("texgen feature %q missing from the table", f)
 		}

@@ -1,4 +1,4 @@
-% features: none
+% features: luz_macros
 \begin{luzverse}
 First line\\second line
 \end{luzverse}

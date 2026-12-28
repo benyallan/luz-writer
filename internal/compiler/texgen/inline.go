@@ -11,15 +11,20 @@ import (
 )
 
 // Feature names recorded in a FeatureSet by the inline emitter. Each names the
-// LaTeX package a generated macro needs:
+// LaTeX package a generated macro needs, or luz_macros for the macros of Luz itself:
 //   - FeatureXcolor: \textcolor (semanticSpan textColor);
 //   - FeatureUlem: \uline and \sout (underline, strike);
 //   - FeatureHyperref: \href, \hyperref, \nameref, \pageref-backed links and
-//     \phantomsection (externalLink, crossRef, semanticSpan anchorId).
+//     \phantomsection (externalLink, crossRef, semanticSpan anchorId), and
+//     \texorpdfstring (those links and a hardBreak in heading content);
+//   - FeatureLuzMacros: \luzspan (semanticSpan role) and, from the block
+//     emitters, luzepigraph, luzverse, luzblock (block roles) and
+//     \luzscenebreak (sceneBreak), all defined by core.luz_macros.
 const (
-	FeatureXcolor   = "xcolor"
-	FeatureUlem     = "ulem"
-	FeatureHyperref = "hyperref"
+	FeatureXcolor    = "xcolor"
+	FeatureUlem      = "ulem"
+	FeatureHyperref  = "hyperref"
+	FeatureLuzMacros = "luz_macros"
 )
 
 // FeatureSet is the set of LaTeX features used by the emitted source. The
@@ -284,6 +289,7 @@ func (e *Emitter) inlineTeX(nodes []ast.Node, heading bool) (string, FeatureSet,
 				// \texorpdfstring drops the braces of its argument, so the
 				// break carries its own {} to stop \\ from reading a
 				// following [ or * as its argument.
+				r.fs[FeatureHyperref] = true
 				add(`\texorpdfstring{`+br+`{}}{ }`, false)
 			} else {
 				add(br, true)
@@ -553,6 +559,7 @@ func (r *renderer) wrap(lv int, key, inner string, runs []run) string {
 		r.fs[FeatureUlem] = true
 		return `\sout{` + inner + `}`
 	case lvRole:
+		r.fs[FeatureLuzMacros] = true
 		return `\luzspan{` + key + `}{` + inner + `}`
 	case lvColor:
 		r.fs[FeatureXcolor] = true

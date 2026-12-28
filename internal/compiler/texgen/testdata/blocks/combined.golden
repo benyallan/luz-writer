@@ -1,4 +1,4 @@
-% features: hyperref,xcolor
+% features: hyperref,luz_macros,xcolor
 \begin{center}
 \begin{luzepigraph}
 \phantomsection\label{ep-all}\addcontentsline{toc}{section}{Opening}\textcolor[HTML]{336699}{All attrs \textbf{at once}}

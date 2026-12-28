@@ -104,18 +104,18 @@ func (h *inlineHooks) footnote(n ast.Node) (string, FeatureSet, error) {
 
 // sceneBreakTeX renders \luzscenebreak{<ornament>}. A missing or null
 // ornament is asterism (the editor default); any other value is an error.
-func sceneBreakTeX(_ *Emitter, n ast.Node) (string, FeatureSet, error) {
+func sceneBreakTeX(_ *Emitter, n ast.Node, path string) (string, FeatureSet, error) {
 	orn, ok, err := optString(n.Attrs, "ornament")
 	if err != nil {
-		return "", nil, attrErr(n, "ornament", "%v", err)
+		return "", nil, attrErr(n, path, "ornament", "%v", err)
 	}
 	if !ok {
 		orn = "asterism"
 	}
 	if !sceneOrnaments[orn] {
-		return "", nil, attrErr(n, "ornament", "must be asterism|blank|line, got %q", orn)
+		return "", nil, attrErr(n, path, "ornament", "must be asterism|blank|line, got %q", orn)
 	}
-	return `\luzscenebreak{` + orn + `}`, nil, nil
+	return `\luzscenebreak{` + orn + `}`, FeatureSet{FeatureLuzMacros: true}, nil
 }
 
 // bookImageTeX renders a figure:
@@ -134,26 +134,26 @@ func sceneBreakTeX(_ *Emitter, n ast.Node) (string, FeatureSet, error) {
 // figure counter); without one it is \phantomsection\label (hyperref), so
 // \ref and links still land on the figure. The asset path follows
 // assetPathTeX.
-func bookImageTeX(_ *Emitter, n ast.Node) (string, FeatureSet, error) {
+func bookImageTeX(_ *Emitter, n ast.Node, path string) (string, FeatureSet, error) {
 	fs := FeatureSet{FeatureGraphicx: true}
 	raw, _, err := optString(n.Attrs, "assetPath")
 	if err != nil {
-		return "", nil, attrErr(n, "assetPath", "%v", err)
+		return "", nil, attrErr(n, path, "assetPath", "%v", err)
 	}
-	path, err := assetPathTeX(raw)
+	asset, err := assetPathTeX(raw)
 	if err != nil {
-		return "", nil, &BlockError{NodeType: n.Type, Attr: "assetPath", Detail: err.Error(), Err: ErrInvalidBlockAttr}
+		return "", nil, &BlockError{Path: path, NodeType: n.Type, Attr: "assetPath", Detail: err.Error(), Err: ErrInvalidBlockAttr}
 	}
 
 	width := `\linewidth`
 	if v, present := n.Attrs["widthPercent"]; present && v != nil {
 		p, ok := floatValue(v)
 		if !ok || !(p > 0 && p <= 100) {
-			return "", nil, attrErr(n, "widthPercent", "must be a number in (0,100] or null, got %v", v)
+			return "", nil, attrErr(n, path, "widthPercent", "must be a number in (0,100] or null, got %v", v)
 		}
 		frac := math.Round(p*100) / 10000 // two decimals of the percentage
 		if frac <= 0 {
-			return "", nil, attrErr(n, "widthPercent", "rounds to 0, got %v", v)
+			return "", nil, attrErr(n, path, "widthPercent", "rounds to 0, got %v", v)
 		}
 		if frac < 1 {
 			width = strconv.FormatFloat(frac, 'f', -1, 64) + `\linewidth`
@@ -162,19 +162,19 @@ func bookImageTeX(_ *Emitter, n ast.Node) (string, FeatureSet, error) {
 
 	caption, _, err := optString(n.Attrs, "caption")
 	if err != nil {
-		return "", nil, attrErr(n, "caption", "%v", err)
+		return "", nil, attrErr(n, path, "caption", "%v", err)
 	}
 	anchor, hasAnchor, err := optString(n.Attrs, ast.AttrAnchorID)
 	if err != nil {
-		return "", nil, attrErr(n, ast.AttrAnchorID, "%v", err)
+		return "", nil, attrErr(n, path, ast.AttrAnchorID, "%v", err)
 	}
 	if hasAnchor && anchor == "" {
-		return "", nil, attrErr(n, ast.AttrAnchorID, "must not be empty")
+		return "", nil, attrErr(n, path, ast.AttrAnchorID, "must not be empty")
 	}
 
 	var b strings.Builder
 	b.WriteString("\\begin{figure}[htbp]\n\\centering\n")
-	b.WriteString(`\includegraphics[width=` + width + `]{` + path + "}\n")
+	b.WriteString(`\includegraphics[width=` + width + `]{` + asset + "}\n")
 	if caption != "" {
 		b.WriteString(`\caption{` + EscapeTeX(caption) + "}\n")
 	}
@@ -251,13 +251,13 @@ func assetPathTeX(p string) (string, error) {
 // orderedList.start (an integer, default 1) other than 1 sets the counter of
 // the current enumerate level. A list with no listItem, or a child that is
 // not a listItem, is not a list this emitter handles (ErrUnsupportedBlock).
-func listTeX(e *Emitter, n ast.Node) (string, FeatureSet, error) {
+func listTeX(e *Emitter, n ast.Node, path string) (string, FeatureSet, error) {
 	env := "itemize"
 	if n.Type == ast.NodeOrderedList {
 		env = "enumerate"
 	}
 	if len(n.Content) == 0 {
-		return "", nil, &BlockError{NodeType: n.Type, Detail: "list holds no listItem", Err: ErrUnsupportedBlock}
+		return "", nil, &BlockError{Path: path, NodeType: n.Type, Detail: "list holds no listItem", Err: ErrUnsupportedBlock}
 	}
 	fs := FeatureSet{}
 	var b strings.Builder
@@ -266,7 +266,7 @@ func listTeX(e *Emitter, n ast.Node) (string, FeatureSet, error) {
 		if v, present := n.Attrs["start"]; present && v != nil {
 			start, ok := intValue(v)
 			if !ok {
-				return "", nil, attrErr(n, "start", "must be an integer, got %v", v)
+				return "", nil, attrErr(n, path, "start", "must be an integer, got %v", v)
 			}
 			if start != 1 {
 				// \@enumctr names the counter of this enumerate level
@@ -276,11 +276,11 @@ func listTeX(e *Emitter, n ast.Node) (string, FeatureSet, error) {
 		}
 	}
 	for i, item := range n.Content {
-		path := joinPath("", i)
+		ipath := joinPath(path, i)
 		if item.Type != ast.NodeListItem {
-			return "", nil, &BlockError{Path: path, NodeType: item.Type, Detail: "list child is not a listItem", Err: ErrUnsupportedBlock}
+			return "", nil, &BlockError{Path: ipath, NodeType: item.Type, Detail: "list child is not a listItem", Err: ErrUnsupportedBlock}
 		}
-		body, err := blocksTeX(e, item, path, fs, "\n\n")
+		body, err := blocksTeX(e, item, ipath, fs, "\n\n")
 		if err != nil {
 			return "", nil, err
 		}
@@ -321,9 +321,9 @@ func listTeX(e *Emitter, n ast.Node) (string, FeatureSet, error) {
 // Rows never end in \\: cellTeX would rewrite it in a table inside a cell, and the
 // PDF would fail (LW-266). colspan and rowspan other than 1 are not supported
 // (ErrInvalidBlockAttr).
-func tableTeX(e *Emitter, n ast.Node) (string, FeatureSet, error) {
+func tableTeX(e *Emitter, n ast.Node, path string) (string, FeatureSet, error) {
 	if len(n.Content) == 0 {
-		return "", nil, &BlockError{NodeType: n.Type, Detail: "table holds no tableRow", Err: ErrUnsupportedBlock}
+		return "", nil, &BlockError{Path: path, NodeType: n.Type, Detail: "table holds no tableRow", Err: ErrUnsupportedBlock}
 	}
 	fs := FeatureSet{FeatureBooktabs: true, FeatureTabularx: true}
 	cols := 0
@@ -331,7 +331,7 @@ func tableTeX(e *Emitter, n ast.Node) (string, FeatureSet, error) {
 	headerRows := 0
 	inHeader := true
 	for i, row := range n.Content {
-		rpath := joinPath("", i)
+		rpath := joinPath(path, i)
 		if row.Type != ast.NodeTableRow {
 			return "", nil, &BlockError{Path: rpath, NodeType: row.Type, Detail: "table child is not a tableRow", Err: ErrUnsupportedBlock}
 		}
@@ -441,9 +441,9 @@ func blocksTeX(e *Emitter, n ast.Node, path string, fs FeatureSet, sep string) (
 	return strings.Join(parts, sep), nil
 }
 
-// attrErr is an ErrInvalidBlockAttr for attr key of n.
-func attrErr(n ast.Node, key, format string, args ...any) error {
-	return &BlockError{NodeType: n.Type, Attr: key, Detail: fmt.Sprintf(format, args...), Err: ErrInvalidBlockAttr}
+// attrErr is an ErrInvalidBlockAttr for attr key of n, which sits at path.
+func attrErr(n ast.Node, path, key, format string, args ...any) error {
+	return &BlockError{Path: path, NodeType: n.Type, Attr: key, Detail: fmt.Sprintf(format, args...), Err: ErrInvalidBlockAttr}
 }
 
 // floatValue accepts the number forms a decoded attr may take.

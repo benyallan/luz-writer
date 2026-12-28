@@ -1,4 +1,4 @@
-% features: hyperref
+% features: hyperref,luz_macros
 \begin{luzepigraph}
 \phantomsection\addcontentsline{toc}{section}{Listed epigraph.}Listed epigraph.
 \end{luzepigraph}

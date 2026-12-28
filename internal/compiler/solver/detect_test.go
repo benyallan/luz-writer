@@ -25,12 +25,13 @@ const (
 // dtTexgenToOption maps every texgen feature name to the hidden option that
 // provides it. A texgen feature missing here fails the consistency test.
 var dtTexgenToOption = map[string]string{
-	texgen.FeatureXcolor:   dtXcolor,
-	texgen.FeatureUlem:     dtUlem,
-	texgen.FeatureHyperref: dtHyperref,
-	texgen.FeatureGraphicx: dtGraphicx,
-	texgen.FeatureBooktabs: dtBooktabs,
-	texgen.FeatureTabularx: dtTabularx,
+	texgen.FeatureXcolor:    dtXcolor,
+	texgen.FeatureUlem:      dtUlem,
+	texgen.FeatureHyperref:  dtHyperref,
+	texgen.FeatureGraphicx:  dtGraphicx,
+	texgen.FeatureBooktabs:  dtBooktabs,
+	texgen.FeatureTabularx:  dtTabularx,
+	texgen.FeatureLuzMacros: dtLuzMacros,
 }
 
 type dtAttrs = map[string]any
@@ -189,6 +190,11 @@ func dtCases() []dtCase {
 			return dtDoc(dtNode(ast.NodeHeading, nil, dtText("a", dtLink())))
 		}, dtSet(dtHyperref)},
 
+		{"hardBreak in a heading footnote", func() ast.Document {
+			return dtDoc(dtNode(ast.NodeHeading, nil, dtText("a"),
+				dtFootnote(dtText("n"), dtNode(ast.NodeHardBreak, nil), dtText("m"))))
+		}, dtSet()},
+
 		// luz_macros.
 		{"span role", func() ast.Document {
 			return dtDoc(dtPara(dtText("x", dtSpan(dtAttrs{ast.AttrRole: "com.example.name"}))))
@@ -326,13 +332,17 @@ func TestSolver_DetectFeatures_SupersetOfTexgen(t *testing.T) {
 			checked++
 			dtAssertCovered(t, tc.name, e.Features(), detected)
 		}
-		// Inline content of top-level paragraphs, in both body and heading
-		// mode, also goes through EmitInline/EmitHeadingInline directly.
+		// Inline content of top-level paragraphs also goes through EmitInline
+		// and, for a sectioning block, EmitHeadingInline directly.
 		for _, block := range doc.Doc.Content {
 			if block.Type != ast.NodeParagraph && block.Type != ast.NodeHeading {
 				continue
 			}
+			_, sectioning := texgen.TopHeadingLevel(dtDoc(block))
 			for _, heading := range []bool{false, true} {
+				if heading && !sectioning {
+					continue // never emitted as a heading, where a hardBreak needs hyperref
+				}
 				var e texgen.Emitter
 				emit := e.EmitInline
 				if heading {
@@ -351,6 +361,24 @@ func TestSolver_DetectFeatures_SupersetOfTexgen(t *testing.T) {
 	}
 	if checked == 0 {
 		t.Fatal("no case was emitted by texgen")
+	}
+}
+
+// The two sides agree on every case: with the hooks of EmitDocument, which also writes footnotes,
+// texgen records luz_macros exactly when DetectFeatures reports core.luz_macros (LW-145).
+func TestSolver_DetectFeatures_LuzMacrosMatchTexgen(t *testing.T) {
+	t.Parallel()
+	for _, tc := range dtCases() {
+		doc := tc.build()
+		_, fs, err := texgen.EmitDocument(doc, texgen.EmitOptions{})
+		if err != nil {
+			t.Fatalf("%s: EmitDocument: %v", tc.name, err)
+		}
+		detected := solver.DetectFeatures([]ast.Document{doc})
+		dtAssertCovered(t, tc.name, fs, detected)
+		if fs[texgen.FeatureLuzMacros] != detected[dtLuzMacros] {
+			t.Errorf("%s: texgen luz_macros = %v, detected = %v", tc.name, fs[texgen.FeatureLuzMacros], detected[dtLuzMacros])
+		}
 	}
 }
 
