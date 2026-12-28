@@ -152,7 +152,7 @@ func ParseManifest(b []byte) (PluginManifest, error) {
 // preamble options: nothing in b is run or checked here.
 func decodeManifest(b []byte) (PluginManifest, error) {
 	// The raw value is read first: it is then known to be well formed and nested no deeper than
-	// encoding/json allows, which bounds the recursion of checkKeys.
+	// encoding/json allows, which bounds the recursion of keyChecker.
 	var raw json.RawMessage
 	dec := json.NewDecoder(bytes.NewReader(b))
 	if err := dec.Decode(&raw); err != nil {
@@ -162,7 +162,7 @@ func decodeManifest(b []byte) (PluginManifest, error) {
 		return PluginManifest{}, fmt.Errorf("%w: unexpected data after the manifest object", ErrInvalidManifest)
 	}
 	var m PluginManifest
-	if err := checkKeys(json.NewDecoder(bytes.NewReader(raw)), reflect.TypeOf(m), nil); err != nil {
+	if err := checkKeys(raw, reflect.TypeOf(m)); err != nil {
 		return PluginManifest{}, fmt.Errorf("%w: %w", ErrInvalidManifest, err)
 	}
 	dec = json.NewDecoder(bytes.NewReader(raw))
@@ -176,16 +176,37 @@ func decodeManifest(b []byte) (PluginManifest, error) {
 	return m, nil
 }
 
-// checkKeys reads one JSON value from dec and fails on an object key that has more than one
-// reading: encoding/json lets the last duplicate win and matches field names without regard to
-// case, JSON.parse only does the former. t is the Go type the value is decoded into, nil when
-// it has no fields to compare with (free-form data, an unknown field); duplicates are rejected
-// there too. at holds the steps of the JSON path of the value (".key", "[0]"); they are joined
-// only for an error, since a hostile manifest can hold a long key above thousands of levels.
-func checkKeys(dec *json.Decoder, t reflect.Type, at []string) error {
-	tok, err := dec.Token()
+// checkKeys reads the JSON value b and fails on an object key that has more than one reading:
+// encoding/json lets the last duplicate win and matches field names without regard to case,
+// JSON.parse only does the former. t is the Go type the value is decoded into.
+func checkKeys(b []byte, t reflect.Type) error {
+	c := keyChecker{dec: json.NewDecoder(bytes.NewReader(b))}
+	return c.value(t)
+}
+
+// keyChecker walks one JSON value. at is the JSON path of the current value, one stack for the
+// whole walk: a hostile manifest can hold a long key above thousands of levels, or thousands of
+// values below them, so the path is neither copied per value nor written out before an error.
+type keyChecker struct {
+	dec *json.Decoder
+	at  []pathStep
+}
+
+// pathStep is an object key, or a list index when key is nil.
+type pathStep struct {
+	key   *string
+	index int
+}
+
+// value reads the next value. t is nil when it has no fields to compare with (free-form data, an
+// unknown field); duplicates are rejected there too.
+func (c *keyChecker) value(t reflect.Type) error {
+	tok, err := c.dec.Token()
 	if err != nil {
 		return err
+	}
+	if tok != json.Delim('[') && tok != json.Delim('{') {
+		return nil
 	}
 	for t != nil && t.Kind() == reflect.Pointer {
 		t = t.Elem()
@@ -194,58 +215,70 @@ func checkKeys(dec *json.Decoder, t reflect.Type, at []string) error {
 	if t != nil {
 		kind = t.Kind()
 	}
-	switch tok {
-	case json.Delim('['):
+	top := len(c.at)
+	c.at = append(c.at, pathStep{})
+	if tok == json.Delim('[') {
 		var elem reflect.Type
 		if kind == reflect.Slice {
 			elem = t.Elem()
 		}
-		for i := 0; dec.More(); i++ {
-			if err := checkKeys(dec, elem, append(at, fmt.Sprintf("[%d]", i))); err != nil {
+		for i := 0; c.dec.More(); i++ {
+			c.at[top] = pathStep{index: i}
+			if err := c.value(elem); err != nil {
 				return err
 			}
 		}
-	case json.Delim('{'):
+	} else {
 		var fields map[string]reflect.Type
 		if kind == reflect.Struct {
 			fields = jsonFields(t)
 		}
 		seen := map[string]bool{}
-		for dec.More() {
-			tok, err := dec.Token()
+		for c.dec.More() {
+			tok, err := c.dec.Token()
 			if err != nil {
 				return err
 			}
 			key, _ := tok.(string) // an object key is always a string
-			steps := append(at, "."+key)
+			c.at[top] = pathStep{key: &key}
 			if seen[key] {
-				return fmt.Errorf("%s: duplicate key", joinSteps(steps))
+				return fmt.Errorf("%s: duplicate key", c.path())
 			}
 			seen[key] = true
 			child, known := fields[key]
 			if !known {
 				for name := range fields {
 					if strings.EqualFold(name, key) {
-						return fmt.Errorf("%s: key must be written %q", joinSteps(steps), name)
+						return fmt.Errorf("%s: key must be written %q", c.path(), name)
 					}
 				}
 			}
 			if kind == reflect.Map {
 				child = t.Elem()
 			}
-			if err := checkKeys(dec, child, steps); err != nil {
+			if err := c.value(child); err != nil {
 				return err
 			}
 		}
-	default:
-		return nil // a scalar has no closing token
 	}
-	_, err = dec.Token()
+	c.at = c.at[:top]
+	_, err = c.dec.Token() // the closing bracket
 	return err
 }
 
-func joinSteps(steps []string) string {
-	return strings.TrimPrefix(strings.Join(steps, ""), ".")
+func (c *keyChecker) path() string {
+	var b strings.Builder
+	for i, s := range c.at {
+		switch {
+		case s.key == nil:
+			fmt.Fprintf(&b, "[%d]", s.index)
+		case i == 0:
+			b.WriteString(*s.key)
+		default:
+			b.WriteString("." + *s.key)
+		}
+	}
+	return b.String()
 }
 
 // jsonFields maps the JSON name of each field of the struct type t to its type.
