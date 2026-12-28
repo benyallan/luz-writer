@@ -1,7 +1,6 @@
 package bridge
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
 	"sync"
@@ -195,7 +194,7 @@ const OverwriteRevision int64 = -1
 // their version over another one names the revision they were told about, so a later write is
 // never lost (LW-272).
 //
-// The write is a DocStore replace of a private copy of doc (LW-193): it takes the node's
+// The write is a DocStore replace, which copies doc first (LW-193): it takes the node's
 // exclusive lock, so it serializes with every other writer of the node (concurrent saves,
 // ProposalService); it does not decode the stored file, so the editor can overwrite a corrupt
 // one; and it never creates a file, so a save that races with DeleteNode cannot resurrect the
@@ -218,17 +217,12 @@ func (b *DocumentBridge) SaveNodeDocument(doc ast.NodeDocument, baseRevision int
 	if baseRevision < OverwriteRevision {
 		return 0, &BridgeError{Code: ErrValidationFailed, Message: fmt.Sprintf("invalid base revision %d", baseRevision)}
 	}
-	next, err := cloneNodeDocument(doc)
-	if err != nil {
-		return 0, MapError(fmt.Errorf("bridge: save node %s: %w", doc.NodeID, errors.Join(ast.ErrValidationFailed, err)))
-	}
 
-	nodeID := doc.NodeID
 	var revision uint64
 	if baseRevision == OverwriteRevision {
-		revision, err = docs.Replace(next)
+		revision, err = docs.Replace(doc)
 	} else {
-		revision, err = docs.ReplaceIfRevision(next, uint64(baseRevision))
+		revision, err = docs.ReplaceIfRevision(doc, uint64(baseRevision))
 	}
 	if errors.Is(err, workspace.ErrRevisionConflict) {
 		return 0, &BridgeError{
@@ -241,7 +235,7 @@ func (b *DocumentBridge) SaveNodeDocument(doc ast.NodeDocument, baseRevision int
 		return 0, MapError(err)
 	}
 	b.hub.Publish(events.TopicDocumentUpdated, originWindowID, workspace.DocumentUpdatedPayload{
-		NodeID:         nodeID,
+		NodeID:         doc.NodeID,
 		OriginWindowID: originWindowID,
 		Revision:       revision,
 	})
@@ -328,18 +322,4 @@ func (b *DocumentBridge) ResolveAnnotationProposal(nodeID, proposalID string, ac
 		return nil, MapError(err)
 	}
 	return &LoadedNodeDocument{Document: *doc, Revision: rev}, nil
-}
-
-// cloneNodeDocument returns a deep copy of doc that shares no map or slice with it, through the
-// document's own JSON round trip (numbers in attrs stay json.Number).
-func cloneNodeDocument(doc ast.NodeDocument) (ast.NodeDocument, error) {
-	data, err := json.Marshal(doc)
-	if err != nil {
-		return ast.NodeDocument{}, err
-	}
-	var out ast.NodeDocument
-	if err := json.Unmarshal(data, &out); err != nil {
-		return ast.NodeDocument{}, err
-	}
-	return out, nil
 }
