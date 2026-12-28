@@ -1,0 +1,73 @@
+# Known vulnerabilities in the libraries (LW-326). It is apart from ci.yml because a new advisory
+# can fail it on any day: it must not block a pull request that leaves the dependencies alone.
+# When the daily run fails, GitHub sends an e-mail to whoever last changed the schedule below.
+name: Vulnerabilities
+
+on:
+  schedule:
+    - cron: '17 9 * * *'
+  workflow_dispatch:
+  pull_request:
+    branches: [main]
+    paths:
+      - go.mod
+      - go.sum
+      - frontend/package.json
+      - frontend/package-lock.json
+      - tools/vulncheck.sh
+      - .github/workflows/vulnerabilities.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: vulnerabilities-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
+env:
+  GOVULNCHECK_VERSION: v1.11.0
+
+jobs:
+  # tools/vulncheck.sh says what fails. The answer depends on the system, because some files are
+  # compiled for one system only.
+  go:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        goos: [linux, windows, darwin]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod # its toolchain line: the version that builds the app
+      - name: Libraries of the window (GTK, WebKit)
+        if: matrix.goos == 'linux'
+        run: sudo apt-get update -q && sudo apt-get install -yq --no-install-recommends libgtk-3-dev libwebkit2gtk-4.1-dev
+      - run: go install golang.org/x/vuln/cmd/govulncheck@$GOVULNCHECK_VERSION
+      - run: make vulncheck
+        env:
+          GOOS: ${{ matrix.goos }}
+
+  npm:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: lts/*
+      # It reads package-lock.json only. The build tools count too, from "high" on.
+      - name: Libraries in the app
+        run: npm audit --omit=dev
+      - name: Build tools
+        if: ${{ !cancelled() }}
+        run: npm audit --audit-level=high

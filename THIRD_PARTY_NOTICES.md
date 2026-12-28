@@ -8,7 +8,7 @@ This file is generated: run `make notices` after a change in the dependencies, a
 
 | Name | Version | License | Texts |
 |---|---|---|---|
-| Go standard library | go1.26.0 | BSD-1-Clause AND BSD-3-Clause AND LicenseRef-Cephes AND MIT AND SunPro | [1](#text-1), [2](#text-2), [3](#text-3), [4](#text-4), [5](#text-5), [6](#text-6) |
+| Go standard library | go1.26.12 | BSD-1-Clause AND BSD-3-Clause AND LicenseRef-Cephes AND MIT AND SunPro | [1](#text-1), [2](#text-2), [3](#text-3), [4](#text-4), [5](#text-5), [6](#text-6) |
 | github.com/bep/debounce | v1.2.1 | MIT | [7](#text-7) |
 | github.com/go-ole/go-ole | v1.3.0 | MIT | [8](#text-8) |
 | github.com/godbus/dbus/v5 | v5.1.0 | BSD-2-Clause | [9](#text-9) |
@@ -25,8 +25,8 @@ This file is generated: run `make notices` after a change in the dependencies, a
 | github.com/wailsapp/go-webview2 | v1.0.22 | ISC AND MIT | [21](#text-21), [22](#text-22), [8](#text-8) |
 | github.com/wailsapp/mimetype | v1.4.1 | BSD-3-Clause AND MIT | [23](#text-23), [1](#text-1) |
 | github.com/wailsapp/wails/v2 | v2.11.0 | Apache-2.0 AND BSD-3-Clause AND MIT | [24](#text-24), [25](#text-25), [26](#text-26), [27](#text-27), [28](#text-28), [29](#text-29), [30](#text-30), [31](#text-31), [32](#text-32) |
-| golang.org/x/net | v0.47.0 | BSD-3-Clause | [1](#text-1), [2](#text-2) |
-| golang.org/x/sys | v0.39.0 | BSD-3-Clause | [1](#text-1), [2](#text-2) |
+| golang.org/x/net | v0.65.0 | BSD-3-Clause | [1](#text-1), [2](#text-2) |
+| golang.org/x/sys | v0.51.0 | BSD-3-Clause | [1](#text-1), [2](#text-2) |
 | golang.org/x/text | v0.45.0 | BSD-3-Clause | [1](#text-1), [2](#text-2) |
 
 ## npm packages
@@ -152,7 +152,7 @@ This file is generated: run `make notices` after a change in the dependencies, a
 
 ### Text 1
 
-For: Go standard library go1.26.0, github.com/samber/lo v1.49.1, github.com/wailsapp/mimetype v1.4.1, golang.org/x/net v0.47.0, golang.org/x/sys v0.39.0, golang.org/x/text v0.45.0
+For: Go standard library go1.26.12, github.com/samber/lo v1.49.1, github.com/wailsapp/mimetype v1.4.1, golang.org/x/net v0.65.0, golang.org/x/sys v0.51.0, golang.org/x/text v0.45.0
 
 ~~~~text
 Copyright 2009 The Go Authors.
@@ -186,7 +186,7 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ### Text 2
 
-For: Go standard library go1.26.0, golang.org/x/net v0.47.0, golang.org/x/sys v0.39.0, golang.org/x/text v0.45.0
+For: Go standard library go1.26.12, golang.org/x/net v0.65.0, golang.org/x/sys v0.51.0, golang.org/x/text v0.45.0
 
 ~~~~text
 Additional IP Rights Grant (Patents)
@@ -215,7 +215,7 @@ shall terminate as of the date such litigation is filed.
 
 ### Text 3
 
-For: Go standard library go1.26.0
+For: Go standard library go1.26.12
 
 ~~~~text
 Copyright © 1994-1999 Lucent Technologies Inc. All rights reserved.
@@ -243,7 +243,7 @@ THE SOFTWARE.
 
 ### Text 4
 
-For: Go standard library go1.26.0
+For: Go standard library go1.26.12
 
 ~~~~text
 Cephes Math Library Release 2.8:  June, 2000
@@ -267,7 +267,7 @@ integral.
 
 ### Text 5
 
-For: Go standard library go1.26.0
+For: Go standard library go1.26.12
 
 ~~~~text
 Copyright (C) 1993 by Sun Microsystems, Inc. All rights reserved.
@@ -280,7 +280,7 @@ is preserved.
 
 ### Text 6
 
-For: Go standard library go1.26.0
+For: Go standard library go1.26.12
 
 ~~~~text
 Copyright (c) 2015-2020 The fiat-crypto Authors. All rights reserved.
