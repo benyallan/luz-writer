@@ -103,7 +103,7 @@ func coreARender(t *testing.T, opts []PreambleOption, engineID string, user map[
 	for _, o := range opts {
 		cat[o.ID] = o
 	}
-	for _, is := range resolveRequires(cat, st) {
+	for _, is := range resolveRequires(engines.EngineXeLaTeX, cat, st) {
 		if is.Severity == SeverityError {
 			t.Fatalf("stage 2 error issue: %+v", is)
 		}

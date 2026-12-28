@@ -146,7 +146,7 @@ func (s *Solver) solve(in SolveInput, geometry *string) (SolveResult, error) {
 	st := filterByEngine(eng, opts, user)
 	applyForced(cat, st, in.Forced)
 
-	issues = append(issues, resolveRequires(cat, st)...)
+	issues = append(issues, resolveRequires(eng.ID, cat, st)...)
 	conflicts := detectConflicts(cat, st)
 	issues = append(issues, conflicts...)
 

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"reflect"
 	"slices"
+	"strings"
 )
 
 // ValidationIssue is a diagnostic produced by the solver stages and returned
@@ -33,6 +34,10 @@ const (
 	// (possibly transitive) requirement is disabled by the engine. OptionA is
 	// the disabled option, OptionB the unavailable requirement.
 	IssueRequirementUnavailable = "REQUIREMENT_UNAVAILABLE"
+	// IssueRequirementNoValue: an active option was switched off because a
+	// (possibly transitive) requirement has no value and no default to take.
+	// OptionA is the option switched off, OptionB the one with no value.
+	IssueRequirementNoValue = "REQUIREMENT_NO_VALUE"
 )
 
 // resolveRequires is solver stage 2 (specs/03 §4). It updates st in place:
@@ -42,21 +47,27 @@ const (
 //     "requires <D> (unavailable)"). This repeats until nothing changes, so
 //     it is transitive. When the cascaded option was active, a warning issue
 //     IssueRequirementUnavailable is reported.
-//  2. Activation: starting from the active options, every inactive,
+//  2. No value: an option is switched off (Active=false) when it requires,
+//     directly or not, an inactive option that has nothing to render on
+//     engineID until the author gives it a value (needsValue). A warning
+//     issue IssueRequirementNoValue is reported. The option is not
+//     DisabledByEngine and keeps its value: it is on again once the other
+//     option has one.
+//  3. Activation: starting from the active options, every inactive,
 //     available requirement D is activated with Active=true, Value=a copy of
 //     D's DefaultValue and AutoActivatedBy=the requirer. Requirements are
 //     walked breadth-first, so AutoActivatedBy names the requirer closest to
 //     a user-active option; among requirers at the same depth the lowest ID
 //     wins. Each option is activated at most once, so cyclic Requires
 //     terminate (stage 4 reports the cycle).
-//  3. Unknown requirements: every requirement of a final active option that
+//  4. Unknown requirements: every requirement of a final active option that
 //     is not in cat (or has no state) yields an error issue
 //     IssueUnknownRequirement. Unknown IDs are otherwise ignored.
 //
 // Options are visited in sorted ID order and the returned issues are sorted
 // by (OptionA, Code, OptionB), so the result depends only on the inputs.
 // Options in st that are missing from cat are treated as requiring nothing.
-func resolveRequires(cat map[string]PreambleOption, st map[string]*OptionState) []ValidationIssue {
+func resolveRequires(engineID string, cat map[string]PreambleOption, st map[string]*OptionState) []ValidationIssue {
 	ids := make([]string, 0, len(st))
 	for id := range st {
 		ids = append(ids, id)
@@ -102,7 +113,42 @@ func resolveRequires(cat map[string]PreambleOption, st map[string]*OptionState) 
 		}
 	}
 
-	// 2. Activate requirements breadth-first from the active options.
+	// 2. Switch off the options that need a value nobody gave.
+	missing := make(map[string]string) // option that cannot be on -> the option with no value
+	for _, id := range ids {
+		if s := st[id]; known(id) && !s.Active && !s.DisabledByEngine && needsValue(cat[id], engineID) {
+			missing[id] = id
+		}
+	}
+	for changed := len(missing) > 0; changed; {
+		changed = false
+		for _, id := range ids {
+			if missing[id] != "" {
+				continue
+			}
+			for _, dep := range cat[id].Requires {
+				root := missing[dep]
+				if root == "" {
+					continue
+				}
+				if st[id].Active {
+					st[id].Active = false
+					issues = append(issues, ValidationIssue{
+						Severity: SeverityWarning,
+						Code:     IssueRequirementNoValue,
+						Message:  fmt.Sprintf("option %q switched off: it requires %q, which has no value", id, root),
+						OptionA:  id,
+						OptionB:  root,
+					})
+				}
+				missing[id] = root
+				changed = true
+				break
+			}
+		}
+	}
+
+	// 3. Activate requirements breadth-first from the active options.
 	var frontier []string
 	for _, id := range ids {
 		if st[id].Active && !st[id].DisabledByEngine {
@@ -136,7 +182,7 @@ func resolveRequires(cat map[string]PreambleOption, st map[string]*OptionState) 
 		slices.Sort(frontier)
 	}
 
-	// 3. Report unknown requirements of the final active options.
+	// 4. Report unknown requirements of the final active options.
 	for _, id := range ids {
 		if !st[id].Active {
 			continue
@@ -163,6 +209,13 @@ func resolveRequires(cat map[string]PreambleOption, st map[string]*OptionState) 
 		)
 	})
 	return issues
+}
+
+// needsValue reports whether o renders on engineID only once the author gives it a value: its
+// DefaultValue means "no value" and its template takes the value.
+func needsValue(o PreambleOption, engineID string) bool {
+	src, ok := emitTemplate(o, engineID)
+	return ok && strings.Contains(src, "{{") && noDefault(o)
 }
 
 // copyValue returns a deep copy of an option value so an auto-activated

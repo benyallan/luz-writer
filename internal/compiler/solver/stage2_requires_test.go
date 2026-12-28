@@ -61,7 +61,7 @@ func TestSolver_Stage2_ChainActivatesTransitively(t *testing.T) {
 		s2Opt("c", "x"),
 	}, map[string]any{"a": true, "c": ""})
 
-	if issues := resolveRequires(cat, st); len(issues) != 0 {
+	if issues := resolveRequires(engines.EngineXeLaTeX, cat, st); len(issues) != 0 {
 		t.Fatalf("issues = %+v, want none", issues)
 	}
 	s2Want(t, st, "core.a", OptionState{Active: true, Value: true})
@@ -78,7 +78,7 @@ func TestSolver_Stage2_TwoRequirersLowestIDWins(t *testing.T) {
 		s2Opt("dep", false),
 	}, nil)
 
-	resolveRequires(cat, st)
+	resolveRequires(engines.EngineXeLaTeX, cat, st)
 	if got := st["core.dep"].AutoActivatedBy; got != "core.alpha" {
 		t.Fatalf("AutoActivatedBy = %q, want core.alpha", got)
 	}
@@ -94,7 +94,7 @@ func TestSolver_Stage2_AttributionIsClosestToActiveRoot(t *testing.T) {
 		s2Opt("dep", false, "b"),
 	}, nil)
 
-	resolveRequires(cat, st)
+	resolveRequires(engines.EngineXeLaTeX, cat, st)
 	s2Want(t, st, "core.b", OptionState{Active: true, Value: false, AutoActivatedBy: "core.root"})
 	s2Want(t, st, "core.dep", OptionState{Active: true, Value: false, AutoActivatedBy: "core.root"})
 }
@@ -106,7 +106,7 @@ func TestSolver_Stage2_AlreadyActiveDependencyUntouched(t *testing.T) {
 		s2Opt("b", "default"),
 	}, map[string]any{"b": "user"})
 
-	resolveRequires(cat, st)
+	resolveRequires(engines.EngineXeLaTeX, cat, st)
 	s2Want(t, st, "core.b", OptionState{Active: true, Value: "user"})
 }
 
@@ -117,7 +117,7 @@ func TestSolver_Stage2_InactiveUserValueReplacedByDefault(t *testing.T) {
 		s2Opt("b", true),
 	}, map[string]any{"b": false})
 
-	resolveRequires(cat, st)
+	resolveRequires(engines.EngineXeLaTeX, cat, st)
 	s2Want(t, st, "core.b", OptionState{Active: true, Value: true, AutoActivatedBy: "core.a"})
 }
 
@@ -128,7 +128,7 @@ func TestSolver_Stage2_InactiveOptionsActivateNothing(t *testing.T) {
 		s2Opt("b", false),
 	}, nil)
 
-	if issues := resolveRequires(cat, st); len(issues) != 0 {
+	if issues := resolveRequires(engines.EngineXeLaTeX, cat, st); len(issues) != 0 {
 		t.Fatalf("issues = %+v, want none", issues)
 	}
 	s2Want(t, st, "core.b", OptionState{Active: false, Value: false})
@@ -140,7 +140,7 @@ func TestSolver_Stage2_AutoActivatedValueIsACopyOfDefault(t *testing.T) {
 	b.DefaultValue = []any{"x", map[string]any{"k": []any{"v"}}}
 	cat, st := s2Setup([]PreambleOption{s2Opt("a", true, "b"), b}, map[string]any{"b": nil})
 
-	resolveRequires(cat, st)
+	resolveRequires(engines.EngineXeLaTeX, cat, st)
 	got, ok := st["core.b"].Value.([]any)
 	if !ok || !reflect.DeepEqual(got, cat["core.b"].DefaultValue) {
 		t.Fatalf("Value = %#v, want copy of %#v", st["core.b"].Value, cat["core.b"].DefaultValue)
@@ -189,7 +189,7 @@ func TestSolver_Stage2_DisabledDependencyCascades(t *testing.T) {
 	}, nil)
 	s2Disable(st, "core.d")
 
-	issues := resolveRequires(cat, st)
+	issues := resolveRequires(engines.EngineXeLaTeX, cat, st)
 
 	want := []ValidationIssue{{
 		Severity: SeverityWarning, Code: IssueRequirementUnavailable,
@@ -214,7 +214,7 @@ func TestSolver_Stage2_DirectDisabledDependencyWarns(t *testing.T) {
 	}, nil)
 	s2Disable(st, "core.d")
 
-	issues := resolveRequires(cat, st)
+	issues := resolveRequires(engines.EngineXeLaTeX, cat, st)
 	if len(issues) != 1 || issues[0].Severity != SeverityWarning || issues[0].OptionB != "core.d" {
 		t.Fatalf("issues = %+v, want one warning about core.d", issues)
 	}
@@ -230,7 +230,7 @@ func TestSolver_Stage2_UnknownRequirement(t *testing.T) {
 		s2Opt("idle", false, "nowhere"),
 	}, nil)
 
-	issues := resolveRequires(cat, st)
+	issues := resolveRequires(engines.EngineXeLaTeX, cat, st)
 	want := []ValidationIssue{
 		{Severity: SeverityError, Code: IssueUnknownRequirement, Message: `option "core.a" requires unknown option "core.missing"`, OptionA: "core.a", OptionB: "core.missing"},
 		{Severity: SeverityError, Code: IssueUnknownRequirement, Message: `option "core.b" requires unknown option "core.ghost"`, OptionA: "core.b", OptionB: "core.ghost"},
@@ -255,7 +255,7 @@ func TestSolver_Stage2_CyclicRequiresTerminate(t *testing.T) {
 	}, nil)
 	s2Disable(st, "core.d")
 
-	issues := resolveRequires(cat, st)
+	issues := resolveRequires(engines.EngineXeLaTeX, cat, st)
 	if len(issues) != 0 {
 		t.Fatalf("issues = %+v, want none (x, y were inactive)", issues)
 	}
@@ -272,7 +272,7 @@ func TestSolver_Stage2_StateWithoutCatalogEntry(t *testing.T) {
 	cat, st := s2Setup([]PreambleOption{s2Opt("a", true, "orphan")}, nil)
 	st["core.orphan"] = &OptionState{ID: "core.orphan", Value: true, Active: true}
 
-	issues := resolveRequires(cat, st)
+	issues := resolveRequires(engines.EngineXeLaTeX, cat, st)
 	if len(issues) != 1 || issues[0].Code != IssueUnknownRequirement || issues[0].OptionB != "core.orphan" {
 		t.Fatalf("issues = %+v, want UNKNOWN_REQUIREMENT for core.orphan", issues)
 	}
@@ -280,10 +280,10 @@ func TestSolver_Stage2_StateWithoutCatalogEntry(t *testing.T) {
 
 func TestSolver_Stage2_EmptyInputs(t *testing.T) {
 	t.Parallel()
-	if issues := resolveRequires(nil, nil); issues != nil {
+	if issues := resolveRequires("", nil, nil); issues != nil {
 		t.Fatalf("issues = %+v, want nil", issues)
 	}
-	if issues := resolveRequires(map[string]PreambleOption{}, map[string]*OptionState{}); issues != nil {
+	if issues := resolveRequires("", map[string]PreambleOption{}, map[string]*OptionState{}); issues != nil {
 		t.Fatalf("issues = %+v, want nil", issues)
 	}
 }
@@ -302,7 +302,7 @@ func TestSolver_Stage2_Deterministic(t *testing.T) {
 	run := func() ([]ValidationIssue, map[string]OptionState) {
 		cat, st := s2Setup(opts, nil)
 		s2Disable(st, "core.dis")
-		issues := resolveRequires(cat, st)
+		issues := resolveRequires(engines.EngineXeLaTeX, cat, st)
 		out := make(map[string]OptionState, len(st))
 		for id, s := range st {
 			out[id] = *s
@@ -333,7 +333,7 @@ func TestSolver_Stage2_WithStage1(t *testing.T) {
 	for _, o := range opts {
 		cat[o.ID] = o
 	}
-	issues := resolveRequires(cat, st)
+	issues := resolveRequires(engines.EngineXeLaTeX, cat, st)
 	if len(issues) != 1 || issues[0].Code != IssueRequirementUnavailable {
 		t.Fatalf("issues = %+v, want one REQUIREMENT_UNAVAILABLE", issues)
 	}

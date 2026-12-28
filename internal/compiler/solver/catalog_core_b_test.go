@@ -446,7 +446,7 @@ func TestCoreOptionsB_BookmarkAutoActivatesHyperref(t *testing.T) {
 	if st[CoreHyperref].Active {
 		t.Fatal("hyperref active before stage 2")
 	}
-	if issues := resolveRequires(cat, st); len(issues) != 0 {
+	if issues := resolveRequires(engines.EngineXeLaTeX, cat, st); len(issues) != 0 {
 		t.Fatalf("issues: %v", issues)
 	}
 	if h := st[CoreHyperref]; !h.Active || h.AutoActivatedBy != CoreBookmark {
