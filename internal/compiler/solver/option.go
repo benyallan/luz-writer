@@ -98,6 +98,9 @@ func (o PreambleOption) clone() PreambleOption {
 //   - Requires, ConflictsWith, Before and After name no option twice and never o itself;
 //   - Weight is within 100..999;
 //   - EmitByEngine has at least one entry;
+//   - every EmitByEngine template parses, and renders for DefaultValue and for every choice
+//     (D-33); a DefaultValue that means "no value" (nil, or "" where the control takes no empty
+//     string) is not rendered, as the option is then off;
 //   - every RequiredCapabilities entry is a known engine capability.
 //
 // Every failure wraps ErrInvalidOption. Plugin namespace ownership is not
@@ -164,7 +167,36 @@ func ValidateOption(o PreambleOption) error {
 			return invalid("unknown required capability %q", c)
 		}
 	}
+	if engine, err := checkTemplates(o); err != nil {
+		return invalid("emitByEngine[%q]: %v", engine, err)
+	}
 	return nil
+}
+
+// checkTemplates parses every EmitByEngine template of o and renders it for the values the
+// solver can give it without the author's choice: DefaultValue and each choice. It returns the
+// first failure, in the order of the engine IDs, with its engine.
+func checkTemplates(o PreambleOption) (engine string, err error) {
+	var values []any
+	if _, err := NormalizeValue(o, o.DefaultValue); err == nil || isActiveValue(o.DefaultValue) {
+		values = append(values, o.DefaultValue)
+	}
+	if o.Control == ControlSelect {
+		for _, c := range o.Choices {
+			values = append(values, c.Value)
+		}
+	}
+	for _, engine := range slices.Sorted(maps.Keys(o.EmitByEngine)) {
+		if _, err := parseTemplate(o, o.EmitByEngine[engine]); err != nil {
+			return engine, err
+		}
+		for _, v := range values {
+			if _, _, err := RenderOption(o, engine, v); err != nil {
+				return engine, err
+			}
+		}
+	}
+	return "", nil
 }
 
 // scalar reports whether v is nil, a bool, a string (json.Number too) or a number.

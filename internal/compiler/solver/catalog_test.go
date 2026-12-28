@@ -224,6 +224,47 @@ func TestValidateOption_Relations(t *testing.T) {
 	wantOptionError(t, "the same option in different lists", all, "")
 }
 
+// LW-147, D-33: every template parses, and renders for the default and for every choice.
+func TestValidateOption_Templates(t *testing.T) {
+	t.Parallel()
+	const value = `\x{ {{- .Value -}} }`
+	for _, tc := range []struct {
+		name    string
+		control string
+		def     any
+		choices []string
+		emit    map[string]string
+		want    string // in the error; "" when valid
+	}{
+		{"renders", solver.ControlToggle, false, nil, map[string]string{"*": value}, ""},
+		{"no template marks", solver.ControlDimension, "wide", nil, map[string]string{"*": `\x{}}`}, ""},
+		{"does not parse", solver.ControlToggle, false, nil, map[string]string{"*": `{{.Value`}, `emitByEngine["*"]`},
+		{"unknown function", solver.ControlToggle, false, nil, map[string]string{"*": `{{upper .Value}}`}, `"upper" not defined`},
+		{"unknown field", solver.ControlToggle, false, nil, map[string]string{"*": `{{.Nope}}`}, "Nope"},
+		{"one engine only", solver.ControlToggle, false, nil, map[string]string{"*": value, "lualatex": `{{.Nope}}`}, `emitByEngine["lualatex"]`},
+		{"one choice only", solver.ControlSelect, "a", []string{"a", "b"}, map[string]string{"*": `{{if eq .Value "b"}}{{.Nope}}{{end}}`}, "Nope"},
+		{"a choice, no default", solver.ControlSelect, nil, []string{"a"}, map[string]string{"*": `{{.Nope}}`}, "Nope"},
+		{"number for a choice", solver.ControlSelect, 2, []string{"1", "2"}, map[string]string{"*": value}, ""},
+		{"text default is escaped", solver.ControlText, "a & b", nil, map[string]string{"*": value}, ""},
+		{"empty text", solver.ControlText, "", nil, map[string]string{"*": value}, ""},
+		{"empty text, unknown field", solver.ControlText, "", nil, map[string]string{"*": `{{.Nope}}`}, "Nope"},
+		{"default of the wrong kind", solver.ControlNumber, "three", nil, map[string]string{"*": value}, "is not a finite number"},
+		{"default that is no dimension", solver.ControlDimension, "wide", nil, map[string]string{"*": value}, "is not a TeX dimension"},
+		{"choices of another control", solver.ControlNumber, 1, []string{"a"}, map[string]string{"*": value}, ""},
+		// No value: the option is off until the author gives one.
+		{"no dimension", solver.ControlDimension, "", nil, map[string]string{"*": value}, ""},
+		{"no number", solver.ControlNumber, nil, nil, map[string]string{"*": value}, ""},
+		{"no value, does not parse", solver.ControlNumber, nil, nil, map[string]string{"*": `{{.Value`}, `emitByEngine["*"]`},
+	} {
+		o := opt("core", "x", 100)
+		o.Control, o.DefaultValue, o.EmitByEngine = tc.control, tc.def, tc.emit
+		for _, v := range tc.choices {
+			o.Choices = append(o.Choices, solver.OptionChoice{Value: v, Label: v})
+		}
+		wantOptionError(t, tc.name, o, tc.want)
+	}
+}
+
 // wantOptionError checks that ValidateOption accepts o (want "") or refuses it with an
 // ErrInvalidOption that names o and holds want.
 func wantOptionError(t *testing.T, name string, o solver.PreambleOption, want string) {
