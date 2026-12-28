@@ -47,8 +47,9 @@ const BeforeCloseEvent = "app:before-close"
 // author chose to quit without saving.
 const CloseReadyEvent = "app:close-ready"
 
-// CloseHeldEvent is the window's answer that some text could not be saved: it asks the author,
-// and the app stays open. The next close request asks the window again.
+// CloseHeldEvent is the window's answer that text could not be saved or project settings have
+// unsaved changes: it asks the author, and the app stays open. The next close request asks the
+// window again.
 const CloseHeldEvent = "app:close-held"
 
 // CloseGuardReadyEvent is the Wails runtime event (not an EventHub topic) the main window emits
