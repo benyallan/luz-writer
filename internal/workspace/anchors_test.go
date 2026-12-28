@@ -124,6 +124,50 @@ func TestAnchorIndex_AllInDFSAndDocumentOrder(t *testing.T) {
 	}
 }
 
+// LW-144: the anchors of a footnote come where the footnote is, between those of the text around it.
+func TestAnchorIndex_FootnoteAnchorsInDocumentOrder(t *testing.T) {
+	docs, _, root := newTestDocStore(t, nil)
+	id := ids.New()
+	footnote := func(content ...ast.Node) ast.Node {
+		return ast.Node{Type: ast.NodeFootnote, Attrs: map[string]any{"id": ids.New()}, Content: content}
+	}
+	writeNodeDoc(t, root, docOf(id,
+		ast.Node{Type: ast.NodeBlockquote, Attrs: map[string]any{ast.AttrAnchorID: "q"}, Content: []ast.Node{
+			para(map[string]any{ast.AttrAnchorID: "p"},
+				txt("a", spanMark("s1")), footnote(txt("n", spanMark("f1")), txt(" "), txt("m", spanMark("f2"))),
+				txt("b", spanMark("s2")), footnote(txt("o", spanMark("f3"))), txt("c", spanMark("s3"))),
+		}},
+		para(nil, txt("d", spanMark("last"))),
+	))
+	idx, err := BuildAnchorIndex(workspace.ProjectManifest{Tree: []workspace.NodeItem{item(id, "N", true)}}, docs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, a := range idx.All() {
+		got = append(got, a.AnchorID+"="+a.PreviewText)
+	}
+	want := []string{"q=abc", "p=abc", "s1=abc", "f1=n m", "f2=n m", "s2=abc", "f3=o", "s3=abc", "last=d"}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("All() = %v, want %v", got, want)
+	}
+}
+
+func TestPlainText_Spaces(t *testing.T) {
+	t.Parallel()
+	for in, want := range map[string]string{
+		"  a \t\n b\u2003\u2009c ": "a b c",
+		"p.\u00a012":               "p.\u00a012",
+		"quoi\u202f? 10\u00a0%":    "quoi\u202f? 10\u00a0%",
+		"\u00a0a\u202f":            "a",
+		"\u00a0 \u202f":            "",
+	} {
+		if got := plainText(para(nil, txt(in))); got != want {
+			t.Errorf("plainText(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
 func TestAnchorIndex_SplitSpanIsOneAnchor(t *testing.T) {
 	docs, _, root := newTestDocStore(t, nil)
 	id := ids.New()
