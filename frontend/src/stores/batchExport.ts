@@ -410,8 +410,8 @@ export const useBatchExportStore = defineStore('batchExport', () => {
   workspace.onBeforeProjectSwitch(() =>
     running.value ? 'An export is running: wait for it to finish or cancel it before switching project.' : null, 'batchExport')
 
-  // Another project: the old one's diagnostics and batch results mean nothing there.
-  workspace.onProjectChange(() => {
+  /** Forgets the diagnostics and the last batch. */
+  function clear(): void {
     clearFinished()
     clearCancelGrace()
     checkSeq += 1
@@ -425,6 +425,17 @@ export const useBatchExportStore = defineStore('batchExport', () => {
     startError.value = null
     cancelRequested.value = false
     diagnostics.value = {}
+  }
+
+  // Another project: the old one's diagnostics and batch results mean nothing there.
+  workspace.onProjectChange(clear, 'batchExport')
+
+  // The same project opened again (LW-288): its files may have changed, or it may be a copy in
+  // another folder. What was checked is checked again; the reopen does not wait for it.
+  workspace.onProjectReopened(async () => {
+    const checked = checking.value || checkError.value !== null || Object.keys(diagnostics.value).length > 0
+    clear()
+    if (checked) void check()
   }, 'batchExport')
 
   return {

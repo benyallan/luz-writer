@@ -3,7 +3,7 @@ import { createPinia, setActivePinia } from 'pinia'
 import { setTransport, type Transport } from '../../bridge'
 import { RELOAD_WAIT_MS, SAVE_DELAY_MS, docOf, useDocumentsStore, type DocJSON } from '../documents'
 import type { ProjectManifest } from '../../types/manifest'
-import { useWorkspaceStore } from '../workspace'
+import { REOPEN_WAIT_MS, useWorkspaceStore } from '../workspace'
 
 function para(text: string): DocJSON {
   return { type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text }] }] }
@@ -1185,6 +1185,42 @@ describe('useDocumentsStore: the same project is opened again (LW-282)', () => {
     end()
     await opening
     expect(ws.busy).toBe(false)
+  })
+
+  it('a chapter that never loads does not hold the window for ever, and its new text is not saved over the file (LW-288)', async () => {
+    vi.useFakeTimers()
+    const go = fakeGo()
+    const s = useDocumentsStore()
+    const stuck = s.acquire('n1')
+    const other = s.acquire('n2')
+    await settle()
+    const load = t.handlers[LOAD]!
+    let end = (): void => {}
+    t.handlers[LOAD] = (args) => {
+      if (args[0] !== 'n1') return load(args)
+      return new Promise((resolve) => { end = () => resolve(nodeDoc('n1', 'on disk', go.revision)) })
+    }
+    const ws = useWorkspaceStore()
+    const opening = ws.openProject()
+    await vi.advanceTimersByTimeAsync(REOPEN_WAIT_MS - 1)
+    expect(ws.busy).toBe(true)
+    await vi.advanceTimersByTimeAsync(1)
+    await opening
+    expect(ws.busy).toBe(false)
+    expect(ws.lastError).toBeNull()
+
+    s.update('n2', para('typed'), 'p')
+    s.update('n1', para('mine'), 'p')
+    await vi.advanceTimersByTimeAsync(SAVE_DELAY_MS)
+    expect(go.text).toBe('typed') // n2 was saved, n1 waits
+    expect(other.dirty).toBe(false)
+    expect(stuck.dirty).toBe(true)
+
+    end()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(stuck.conflict).toBe(true)
+    expect(docOf(stuck.document!)).toEqual(para('mine'))
+    expect(go.text).toBe('typed')
   })
 
   it('loads again nothing when the dialog is cancelled or the open fails', async () => {

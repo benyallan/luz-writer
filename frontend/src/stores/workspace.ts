@@ -14,7 +14,7 @@
 //   Go is therefore asked what is open now, instead of applying the manifest of that event.
 // - Same project opened again (LW-282): nothing is dropped, but Go read the files again and counts
 //   revisions anew, so `onProjectReopened` hooks load their state again, while `busy`
-//   still holds the editors.
+//   still holds the editors, for at most REOPEN_WAIT_MS (LW-288).
 // - Removed nodes (LW-188): when a manifest of the same project no longer holds some nodes (a
 //   delete, here or in another window), `onNodesRemoved` hooks drop their state, then every
 //   node-editor tab showing one of them is closed.
@@ -30,6 +30,13 @@ import {
 } from '../types/manifest'
 import { DEFAULT_GROUP_ID, useLayoutStore } from './layout'
 import { allGroups } from '../layout/ops'
+
+/**
+ * How long a reopened project holds the editors and the project buttons while its state is loaded
+ * again. What is still loading then goes on by itself: a text edited meanwhile is not saved over
+ * the file, but asked about once it is read (LW-288).
+ */
+export const REOPEN_WAIT_MS = 5000
 
 /** The ids of every node in `tree`. */
 function treeIds(tree: readonly NodeItem[] | undefined, out = new Set<string>()): Set<string> {
@@ -234,8 +241,21 @@ export const useWorkspaceStore = defineStore('workspace', () => {
       if (!m) return
       switched(m)
       // Still busy, so the editors take no input until their text is the one in the files.
-      if (m.projectId === previousId) await Promise.all([...reopenedHooks.values()].map((hook) => hook()))
+      if (m.projectId === previousId) await reopened()
     })
+  }
+
+  /** Runs the onProjectReopened hooks and waits for them, at most REOPEN_WAIT_MS. */
+  async function reopened(): Promise<void> {
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const timeout = new Promise<void>((resolve) => {
+      timer = setTimeout(resolve, REOPEN_WAIT_MS)
+    })
+    try {
+      await Promise.race([Promise.all([...reopenedHooks.values()].map((hook) => hook())), timeout])
+    } finally {
+      clearTimeout(timer)
+    }
   }
 
   function closeProject(): Promise<void> {
