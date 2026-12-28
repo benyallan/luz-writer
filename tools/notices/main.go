@@ -6,7 +6,8 @@
 //
 // It covers:
 //   - the Go modules linked in the main package on Linux, Windows and macOS,
-//     and the Go standard library;
+//     and the Go standard library, with the notices that stand only in the
+//     header of a linked file (headers.go);
 //   - the npm packages of frontend/package-lock.json that are not only for
 //     development, which is what `npm ls --omit=dev --all` lists;
 //   - the font in frontend/src/assets.
@@ -113,11 +114,12 @@ func collect(root string) ([]component, error) {
 	return append(comps, component{kindFile, "Nunito (font, Latin subset)", "v16", "OFL-1.1", []string{normalize(string(font))}}), nil
 }
 
-// goModule is a module linked in the app. Dirs are the directories of its
-// linked packages.
+// goModule is a module linked in the app. dirs are the directories of its
+// linked packages, and files their source and embedded files.
 type goModule struct {
 	path, version, dir string
 	dirs               []string
+	files              []string
 }
 
 // goModules lists the modules linked in the main package on any system,
@@ -136,24 +138,32 @@ func goModules(root string, env ...string) ([]goModule, error) {
 	std.version = "go" + strings.TrimSpace(out)
 
 	byPath := map[string]*goModule{}
-	for _, goos := range []string{"linux", "windows", "darwin"} {
-		out, err := goCommand(root, append([]string{"GOOS=" + goos, "GOARCH=amd64", "CGO_ENABLED=1"}, env...),
-			"list", "-tags", "desktop,production,webkit2_41", "-deps",
-			"-f", "{{with .Module}}{{if not .Main}}{{.Path}}\t{{.Version}}\t{{.Dir}}\t{{$.Dir}}{{end}}{{end}}", ".")
+	for _, target := range []string{"linux/amd64", "linux/arm64", "windows/amd64", "windows/arm64", "darwin/amd64", "darwin/arm64"} {
+		goos, goarch, _ := strings.Cut(target, "/")
+		out, err := goCommand(root, append([]string{"GOOS=" + goos, "GOARCH=" + goarch, "CGO_ENABLED=1"}, env...),
+			"list", "-tags", "desktop,production,webkit2_41", "-deps", "-f", listFormat, ".")
 		if err != nil {
 			return nil, err
 		}
 		for line := range strings.Lines(out) {
 			f := strings.Split(strings.TrimRight(line, "\r\n"), "\t")
-			if len(f) != 4 {
-				continue // the standard library or the app itself
+			if len(f) < 4 {
+				continue // the app itself
 			}
 			m := byPath[f[0]]
-			if m == nil {
+			switch {
+			case f[0] == "":
+				m = &std // no dirs: the license files below GOROOT/src are for code that is not linked
+			case m == nil:
 				m = &goModule{path: f[0], version: f[1], dir: f[2]}
 				byPath[f[0]] = m
+				fallthrough
+			default:
+				m.dirs = append(m.dirs, f[3])
 			}
-			m.dirs = append(m.dirs, f[3])
+			for _, name := range f[4:] {
+				m.files = append(m.files, filepath.Join(f[3], name))
+			}
 		}
 	}
 	mods := []goModule{std}
@@ -163,6 +173,15 @@ func goModules(root string, env ...string) ([]goModule, error) {
 	slices.SortFunc(mods[1:], func(a, b goModule) int { return strings.Compare(a.path, b.path) })
 	return mods, nil
 }
+
+// listFormat gives, for each package that is not of the app, the path,
+// version and directory of its module (empty for the standard library), its
+// own directory, and the files that the compiler reads.
+const listFormat = "{{with .Module}}{{if not .Main}}{{.Path}}\t{{.Version}}\t{{.Dir}}\t{{end}}{{else}}\t\t\t{{end}}" +
+	"{{if not (and .Module .Module.Main)}}{{.Dir}}" +
+	"{{range .GoFiles}}\t{{.}}{{end}}{{range .CgoFiles}}\t{{.}}{{end}}{{range .CFiles}}\t{{.}}{{end}}" +
+	"{{range .MFiles}}\t{{.}}{{end}}{{range .HFiles}}\t{{.}}{{end}}{{range .SFiles}}\t{{.}}{{end}}" +
+	"{{range .EmbedFiles}}\t{{.}}{{end}}{{end}}"
 
 func goCommand(root string, env []string, args ...string) (string, error) {
 	cmd := exec.Command("go", args...)
@@ -179,7 +198,7 @@ func goCommand(root string, env []string, args ...string) (string, error) {
 
 // component reads the license files at the root of the module and in the
 // directories from there to its linked packages: code copied into a module
-// has its own.
+// has its own. Then it adds the notices of file headers.
 func (m goModule) component() (component, error) {
 	dirs := map[string]bool{m.dir: true}
 	for _, d := range m.dirs {
@@ -201,6 +220,16 @@ func (m goModule) component() (component, error) {
 			}
 			ids = append(ids, licenseIDs(t)...)
 		}
+	}
+	more, err := m.headerNotices(c.texts)
+	if err != nil {
+		return c, err
+	}
+	for _, n := range more {
+		if t := n.text(); !slices.Contains(c.texts, t) {
+			c.texts = append(c.texts, t)
+		}
+		ids = append(ids, n.license)
 	}
 	slices.Sort(ids)
 	c.license = strings.Join(slices.Compact(ids), " AND ")

@@ -11,16 +11,24 @@ import (
 const repoRoot = "../.."
 
 // TestNotices_ListsWhatIsShipped fails when the committed file does not list
-// the dependencies of the source. It needs no node_modules, so it also runs
-// where only the Go tests do; `make notices-check` compares the texts too.
+// the dependencies of the source, or not the texts of the Go modules. It needs
+// no node_modules, so it also runs where only the Go tests do;
+// `make notices-check` compares the texts of the npm packages too.
 func TestNotices_ListsWhatIsShipped(t *testing.T) {
+	t.Parallel()
 	want := map[string]bool{}
 	mods, err := goModules(repoRoot)
 	if err != nil {
 		t.Fatal(err)
 	}
+	var goTexts []string
 	for _, m := range mods {
 		want[m.path+" "+m.version] = true
+		c, err := m.component() // fails for a license or a copyright holder that nobody has looked up
+		if err != nil {
+			t.Error(err)
+		}
+		goTexts = append(goTexts, c.texts...)
 	}
 	pkgs, err := npmPackages(repoRoot)
 	if err != nil {
@@ -34,6 +42,11 @@ func TestNotices_ListsWhatIsShipped(t *testing.T) {
 	raw, err := os.ReadFile(filepath.Join(repoRoot, outFile))
 	if err != nil {
 		t.Fatal(err)
+	}
+	for _, text := range goTexts {
+		if !strings.Contains(normalize(string(raw)), text) {
+			t.Errorf("a text is missing, run `make notices`: %.80q", text)
+		}
 	}
 	table, _, _ := strings.Cut(string(raw), "## License texts")
 	got := map[string]bool{}

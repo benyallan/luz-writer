@@ -8,23 +8,23 @@ This file is generated: run `make notices` after a change in the dependencies, a
 
 | Name | Version | License | Texts |
 |---|---|---|---|
-| Go standard library | go1.26.0 | BSD-3-Clause | [1](#text-1), [2](#text-2) |
-| github.com/bep/debounce | v1.2.1 | MIT | [3](#text-3) |
-| github.com/go-ole/go-ole | v1.3.0 | MIT | [4](#text-4) |
-| github.com/godbus/dbus/v5 | v5.1.0 | BSD-2-Clause | [5](#text-5) |
-| github.com/google/uuid | v1.6.0 | BSD-3-Clause | [6](#text-6) |
-| github.com/leaanthony/go-ansi-parser | v1.6.1 | MIT | [7](#text-7) |
-| github.com/leaanthony/slicer | v1.6.0 | MIT | [8](#text-8) |
-| github.com/leaanthony/u | v1.1.1 | MIT | [9](#text-9) |
-| github.com/oklog/ulid/v2 | v2.1.2 | Apache-2.0 | [10](#text-10) |
-| github.com/pkg/browser | v0.0.0-20240102092130-5ac0b6a4141c | BSD-2-Clause | [11](#text-11) |
-| github.com/pkg/errors | v0.9.1 | BSD-2-Clause | [12](#text-12) |
-| github.com/rivo/uniseg | v0.4.7 | MIT | [13](#text-13) |
-| github.com/samber/lo | v1.49.1 | MIT | [14](#text-14) |
-| github.com/tkrajina/go-reflector | v0.5.8 | Apache-2.0 | [15](#text-15) |
-| github.com/wailsapp/go-webview2 | v1.0.22 | ISC AND MIT | [16](#text-16), [17](#text-17) |
-| github.com/wailsapp/mimetype | v1.4.1 | MIT | [18](#text-18) |
-| github.com/wailsapp/wails/v2 | v2.11.0 | Apache-2.0 AND MIT | [19](#text-19), [20](#text-20), [21](#text-21), [22](#text-22) |
+| Go standard library | go1.26.0 | BSD-1-Clause AND BSD-3-Clause AND LicenseRef-Cephes AND MIT AND SunPro | [1](#text-1), [2](#text-2), [3](#text-3), [4](#text-4), [5](#text-5), [6](#text-6) |
+| github.com/bep/debounce | v1.2.1 | MIT | [7](#text-7) |
+| github.com/go-ole/go-ole | v1.3.0 | MIT | [8](#text-8) |
+| github.com/godbus/dbus/v5 | v5.1.0 | BSD-2-Clause | [9](#text-9) |
+| github.com/google/uuid | v1.6.0 | BSD-3-Clause | [10](#text-10) |
+| github.com/leaanthony/go-ansi-parser | v1.6.1 | MIT | [11](#text-11) |
+| github.com/leaanthony/slicer | v1.6.0 | MIT | [12](#text-12) |
+| github.com/leaanthony/u | v1.1.1 | MIT | [13](#text-13) |
+| github.com/oklog/ulid/v2 | v2.1.2 | Apache-2.0 | [14](#text-14) |
+| github.com/pkg/browser | v0.0.0-20240102092130-5ac0b6a4141c | BSD-2-Clause | [15](#text-15) |
+| github.com/pkg/errors | v0.9.1 | BSD-2-Clause | [16](#text-16) |
+| github.com/rivo/uniseg | v0.4.7 | MIT AND Unicode-3.0 | [17](#text-17), [18](#text-18) |
+| github.com/samber/lo | v1.49.1 | BSD-3-Clause AND MIT | [19](#text-19), [1](#text-1) |
+| github.com/tkrajina/go-reflector | v0.5.8 | Apache-2.0 | [20](#text-20) |
+| github.com/wailsapp/go-webview2 | v1.0.22 | ISC AND MIT | [21](#text-21), [22](#text-22), [8](#text-8) |
+| github.com/wailsapp/mimetype | v1.4.1 | BSD-3-Clause AND MIT | [23](#text-23), [1](#text-1) |
+| github.com/wailsapp/wails/v2 | v2.11.0 | Apache-2.0 AND BSD-3-Clause AND MIT | [24](#text-24), [25](#text-25), [26](#text-26), [27](#text-27), [28](#text-28), [29](#text-29), [30](#text-30), [31](#text-31), [32](#text-32) |
 | golang.org/x/net | v0.47.0 | BSD-3-Clause | [1](#text-1), [2](#text-2) |
 | golang.org/x/sys | v0.39.0 | BSD-3-Clause | [1](#text-1), [2](#text-2) |
 | golang.org/x/text | v0.45.0 | BSD-3-Clause | [1](#text-1), [2](#text-2) |
@@ -33,126 +33,126 @@ This file is generated: run `make notices` after a change in the dependencies, a
 
 | Name | Version | License | Texts |
 |---|---|---|---|
-| @babel/helper-string-parser | 7.29.17 | MIT | [23](#text-23) |
-| @babel/helper-validator-identifier | 7.29.17 | MIT | [23](#text-23) |
-| @babel/parser | 7.29.17 | MIT | [24](#text-24) |
-| @babel/types | 7.29.17 | MIT | [23](#text-23) |
-| @floating-ui/core | 1.8.0 | MIT | [25](#text-25) |
-| @floating-ui/dom | 1.8.0 | MIT | [25](#text-25) |
-| @floating-ui/utils | 0.2.12 | MIT | [25](#text-25) |
-| @floating-ui/vue | 2.0.1 | MIT | [26](#text-26) |
-| @internationalized/date | 3.12.4 | Apache-2.0 | [27](#text-27) |
-| @internationalized/number | 3.6.10 | Apache-2.0 | [27](#text-27) |
-| @jridgewell/sourcemap-codec | 1.6.0 | MIT | [28](#text-28) |
-| @popperjs/core | 2.11.8 | MIT | [29](#text-29) |
-| @remirror/core-constants | 3.0.0 | MIT | [30](#text-30) |
-| @swc/helpers | 0.5.24 | Apache-2.0 | [31](#text-31) |
-| @tanstack/virtual-core | 3.19.17 | MIT | [32](#text-32) |
-| @tanstack/vue-virtual | 3.13.58 | MIT | [32](#text-32) |
-| @tiptap/core | 2.27.3 | MIT | [33](#text-33) |
-| @tiptap/extension-blockquote | 2.27.3 | MIT | [33](#text-33) |
-| @tiptap/extension-bold | 2.27.3 | MIT | [33](#text-33) |
-| @tiptap/extension-bubble-menu | 2.27.3 | MIT | [33](#text-33) |
-| @tiptap/extension-bullet-list | 2.27.3 | MIT | [33](#text-33) |
-| @tiptap/extension-code-block | 2.27.3 | MIT | [33](#text-33) |
-| @tiptap/extension-code | 2.27.3 | MIT | [33](#text-33) |
-| @tiptap/extension-document | 2.27.3 | MIT | [33](#text-33) |
-| @tiptap/extension-dropcursor | 2.27.3 | MIT | [33](#text-33) |
-| @tiptap/extension-floating-menu | 2.27.3 | MIT | [33](#text-33) |
-| @tiptap/extension-gapcursor | 2.27.3 | MIT | [33](#text-33) |
-| @tiptap/extension-hard-break | 2.27.3 | MIT | [33](#text-33) |
-| @tiptap/extension-heading | 2.27.3 | MIT | [33](#text-33) |
-| @tiptap/extension-history | 2.27.3 | MIT | [33](#text-33) |
-| @tiptap/extension-horizontal-rule | 2.27.3 | MIT | [33](#text-33) |
-| @tiptap/extension-italic | 2.27.3 | MIT | [33](#text-33) |
-| @tiptap/extension-list-item | 2.27.3 | MIT | [33](#text-33) |
-| @tiptap/extension-ordered-list | 2.27.3 | MIT | [33](#text-33) |
-| @tiptap/extension-paragraph | 2.27.3 | MIT | [33](#text-33) |
-| @tiptap/extension-strike | 2.27.3 | MIT | [33](#text-33) |
-| @tiptap/extension-table | 2.27.3 | MIT | [33](#text-33) |
-| @tiptap/extension-text-style | 2.27.3 | MIT | [33](#text-33) |
-| @tiptap/extension-text | 2.27.3 | MIT | [33](#text-33) |
-| @tiptap/pm | 2.27.3 | MIT | [33](#text-33) |
-| @tiptap/starter-kit | 2.27.3 | MIT | [33](#text-33) |
-| @tiptap/vue-3 | 2.27.3 | MIT | [33](#text-33) |
-| @types/web-bluetooth | 0.0.21 | MIT | [34](#text-34) |
-| @vue/compiler-core | 3.5.47 | MIT | [35](#text-35) |
-| @vue/compiler-dom | 3.5.47 | MIT | [35](#text-35) |
-| @vue/compiler-sfc | 3.5.47 | MIT | [35](#text-35) |
-| @vue/compiler-ssr | 3.5.47 | MIT | [35](#text-35) |
-| @vue/devtools-api | 8.2.1 | MIT | [36](#text-36) |
-| @vue/devtools-kit | 8.2.1 | MIT | [36](#text-36) |
-| @vue/devtools-shared | 8.2.1 | MIT | [36](#text-36) |
-| @vue/reactivity | 3.5.47 | MIT | [35](#text-35) |
-| @vue/runtime-core | 3.5.47 | MIT | [35](#text-35) |
-| @vue/runtime-dom | 3.5.47 | MIT | [35](#text-35) |
-| @vue/server-renderer | 3.5.47 | MIT | [35](#text-35) |
-| @vue/shared | 3.5.47 | MIT | [35](#text-35) |
-| @vueuse/core | 14.4.0 | MIT | [37](#text-37) |
-| @vueuse/metadata | 14.4.0 | MIT | [37](#text-37) |
-| @vueuse/shared | 14.4.0 | MIT | [37](#text-37) |
-| argparse | 3.0.4 | PSF-2.0 | [38](#text-38) |
-| aria-hidden | 1.2.6 | MIT | [39](#text-39) |
-| birpc | 2.9.0 | MIT | [40](#text-40) |
-| crelt | 1.0.7 | MIT | [41](#text-41) |
-| csstype | 3.2.4 | MIT | [42](#text-42) |
-| defu | 6.1.7 | MIT | [43](#text-43) |
-| entities | 7.0.1 | BSD-2-Clause | [44](#text-44) |
-| entities | 8.1.0 | BSD-2-Clause | [44](#text-44) |
-| escape-string-regexp | 4.0.0 | MIT | [45](#text-45) |
-| estree-walker | 2.0.2 | MIT | [46](#text-46) |
-| hookable | 5.5.3 | MIT | [47](#text-47) |
-| linkify-it | 6.1.0 | MIT | [48](#text-48) |
-| magic-string | 0.30.21 | MIT | [49](#text-49) |
-| markdown-it | 15.0.3 | MIT | [50](#text-50) |
-| mdurl | 2.1.0 | MIT | [51](#text-51) |
-| nanoid | 3.3.20 | MIT | [52](#text-52) |
-| nostics | 1.4.0 | MIT | [53](#text-53) |
-| ohash | 2.0.12 | MIT | [43](#text-43) |
-| orderedmap | 2.1.1 | MIT | [54](#text-54) |
-| perfect-debounce | 2.1.0 | MIT | [43](#text-43) |
-| picocolors | 1.1.1 | ISC | [55](#text-55) |
-| pinia | 4.1.0 | MIT | [56](#text-56) |
-| postcss | 8.5.34 | MIT | [57](#text-57) |
-| prosemirror-changeset | 2.4.7 | MIT | [58](#text-58) |
-| prosemirror-collab | 1.3.1 | MIT | [59](#text-59) |
-| prosemirror-commands | 1.7.2 | MIT | [59](#text-59) |
-| prosemirror-dropcursor | 1.8.4 | MIT | [59](#text-59) |
-| prosemirror-gapcursor | 1.4.1 | MIT | [59](#text-59) |
-| prosemirror-history | 1.5.3 | MIT | [59](#text-59) |
-| prosemirror-inputrules | 1.7.0 | MIT | [59](#text-59) |
-| prosemirror-keymap | 1.2.3 | MIT | [59](#text-59) |
-| prosemirror-markdown | 1.14.1 | MIT | [59](#text-59) |
-| prosemirror-menu | 1.3.2 | MIT | [59](#text-59) |
-| prosemirror-model | 1.25.13 | MIT | [59](#text-59) |
-| prosemirror-schema-basic | 1.2.5 | MIT | [59](#text-59) |
-| prosemirror-schema-list | 1.6.1 | MIT | [59](#text-59) |
-| prosemirror-state | 1.4.4 | MIT | [59](#text-59) |
-| prosemirror-tables | 1.8.5 | MIT | [60](#text-60) |
-| prosemirror-trailing-node | 3.0.0 | MIT | [30](#text-30) |
-| prosemirror-transform | 1.12.8 | MIT | [59](#text-59) |
-| prosemirror-view | 1.44.2 | MIT | [59](#text-59) |
-| punycode.js | 2.3.1 | MIT | [61](#text-61) |
-| reka-ui | 2.12.0 | MIT | [62](#text-62), [63](#text-63) |
-| rope-sequence | 1.3.4 | MIT | [64](#text-64) |
-| source-map-js | 1.3.0 | BSD-3-Clause | [65](#text-65) |
-| tippy.js | 6.3.7 | MIT | [66](#text-66) |
-| tslib | 2.9.1 | 0BSD | [67](#text-67), [68](#text-68) |
-| uc.micro | 3.0.0 | MIT | [61](#text-61) |
-| vue | 3.5.47 | MIT | [35](#text-35) |
-| w3c-keyname | 2.2.8 | MIT | [54](#text-54) |
+| @babel/helper-string-parser | 7.29.17 | MIT | [33](#text-33) |
+| @babel/helper-validator-identifier | 7.29.17 | MIT | [33](#text-33) |
+| @babel/parser | 7.29.17 | MIT | [34](#text-34) |
+| @babel/types | 7.29.17 | MIT | [33](#text-33) |
+| @floating-ui/core | 1.8.0 | MIT | [35](#text-35) |
+| @floating-ui/dom | 1.8.0 | MIT | [35](#text-35) |
+| @floating-ui/utils | 0.2.12 | MIT | [35](#text-35) |
+| @floating-ui/vue | 2.0.1 | MIT | [36](#text-36) |
+| @internationalized/date | 3.12.4 | Apache-2.0 | [37](#text-37) |
+| @internationalized/number | 3.6.10 | Apache-2.0 | [37](#text-37) |
+| @jridgewell/sourcemap-codec | 1.6.0 | MIT | [38](#text-38) |
+| @popperjs/core | 2.11.8 | MIT | [39](#text-39) |
+| @remirror/core-constants | 3.0.0 | MIT | [40](#text-40) |
+| @swc/helpers | 0.5.24 | Apache-2.0 | [41](#text-41) |
+| @tanstack/virtual-core | 3.19.17 | MIT | [42](#text-42) |
+| @tanstack/vue-virtual | 3.13.58 | MIT | [42](#text-42) |
+| @tiptap/core | 2.27.3 | MIT | [43](#text-43) |
+| @tiptap/extension-blockquote | 2.27.3 | MIT | [43](#text-43) |
+| @tiptap/extension-bold | 2.27.3 | MIT | [43](#text-43) |
+| @tiptap/extension-bubble-menu | 2.27.3 | MIT | [43](#text-43) |
+| @tiptap/extension-bullet-list | 2.27.3 | MIT | [43](#text-43) |
+| @tiptap/extension-code-block | 2.27.3 | MIT | [43](#text-43) |
+| @tiptap/extension-code | 2.27.3 | MIT | [43](#text-43) |
+| @tiptap/extension-document | 2.27.3 | MIT | [43](#text-43) |
+| @tiptap/extension-dropcursor | 2.27.3 | MIT | [43](#text-43) |
+| @tiptap/extension-floating-menu | 2.27.3 | MIT | [43](#text-43) |
+| @tiptap/extension-gapcursor | 2.27.3 | MIT | [43](#text-43) |
+| @tiptap/extension-hard-break | 2.27.3 | MIT | [43](#text-43) |
+| @tiptap/extension-heading | 2.27.3 | MIT | [43](#text-43) |
+| @tiptap/extension-history | 2.27.3 | MIT | [43](#text-43) |
+| @tiptap/extension-horizontal-rule | 2.27.3 | MIT | [43](#text-43) |
+| @tiptap/extension-italic | 2.27.3 | MIT | [43](#text-43) |
+| @tiptap/extension-list-item | 2.27.3 | MIT | [43](#text-43) |
+| @tiptap/extension-ordered-list | 2.27.3 | MIT | [43](#text-43) |
+| @tiptap/extension-paragraph | 2.27.3 | MIT | [43](#text-43) |
+| @tiptap/extension-strike | 2.27.3 | MIT | [43](#text-43) |
+| @tiptap/extension-table | 2.27.3 | MIT | [43](#text-43) |
+| @tiptap/extension-text-style | 2.27.3 | MIT | [43](#text-43) |
+| @tiptap/extension-text | 2.27.3 | MIT | [43](#text-43) |
+| @tiptap/pm | 2.27.3 | MIT | [43](#text-43) |
+| @tiptap/starter-kit | 2.27.3 | MIT | [43](#text-43) |
+| @tiptap/vue-3 | 2.27.3 | MIT | [43](#text-43) |
+| @types/web-bluetooth | 0.0.21 | MIT | [44](#text-44) |
+| @vue/compiler-core | 3.5.47 | MIT | [45](#text-45) |
+| @vue/compiler-dom | 3.5.47 | MIT | [45](#text-45) |
+| @vue/compiler-sfc | 3.5.47 | MIT | [45](#text-45) |
+| @vue/compiler-ssr | 3.5.47 | MIT | [45](#text-45) |
+| @vue/devtools-api | 8.2.1 | MIT | [46](#text-46) |
+| @vue/devtools-kit | 8.2.1 | MIT | [46](#text-46) |
+| @vue/devtools-shared | 8.2.1 | MIT | [46](#text-46) |
+| @vue/reactivity | 3.5.47 | MIT | [45](#text-45) |
+| @vue/runtime-core | 3.5.47 | MIT | [45](#text-45) |
+| @vue/runtime-dom | 3.5.47 | MIT | [45](#text-45) |
+| @vue/server-renderer | 3.5.47 | MIT | [45](#text-45) |
+| @vue/shared | 3.5.47 | MIT | [45](#text-45) |
+| @vueuse/core | 14.4.0 | MIT | [47](#text-47) |
+| @vueuse/metadata | 14.4.0 | MIT | [47](#text-47) |
+| @vueuse/shared | 14.4.0 | MIT | [47](#text-47) |
+| argparse | 3.0.4 | PSF-2.0 | [48](#text-48) |
+| aria-hidden | 1.2.6 | MIT | [49](#text-49) |
+| birpc | 2.9.0 | MIT | [50](#text-50) |
+| crelt | 1.0.7 | MIT | [51](#text-51) |
+| csstype | 3.2.4 | MIT | [52](#text-52) |
+| defu | 6.1.7 | MIT | [53](#text-53) |
+| entities | 7.0.1 | BSD-2-Clause | [54](#text-54) |
+| entities | 8.1.0 | BSD-2-Clause | [54](#text-54) |
+| escape-string-regexp | 4.0.0 | MIT | [55](#text-55) |
+| estree-walker | 2.0.2 | MIT | [56](#text-56) |
+| hookable | 5.5.3 | MIT | [57](#text-57) |
+| linkify-it | 6.1.0 | MIT | [58](#text-58) |
+| magic-string | 0.30.21 | MIT | [59](#text-59) |
+| markdown-it | 15.0.3 | MIT | [60](#text-60) |
+| mdurl | 2.1.0 | MIT | [61](#text-61) |
+| nanoid | 3.3.20 | MIT | [62](#text-62) |
+| nostics | 1.4.0 | MIT | [63](#text-63) |
+| ohash | 2.0.12 | MIT | [53](#text-53) |
+| orderedmap | 2.1.1 | MIT | [64](#text-64) |
+| perfect-debounce | 2.1.0 | MIT | [53](#text-53) |
+| picocolors | 1.1.1 | ISC | [65](#text-65) |
+| pinia | 4.1.0 | MIT | [66](#text-66) |
+| postcss | 8.5.34 | MIT | [67](#text-67) |
+| prosemirror-changeset | 2.4.7 | MIT | [68](#text-68) |
+| prosemirror-collab | 1.3.1 | MIT | [69](#text-69) |
+| prosemirror-commands | 1.7.2 | MIT | [69](#text-69) |
+| prosemirror-dropcursor | 1.8.4 | MIT | [69](#text-69) |
+| prosemirror-gapcursor | 1.4.1 | MIT | [69](#text-69) |
+| prosemirror-history | 1.5.3 | MIT | [69](#text-69) |
+| prosemirror-inputrules | 1.7.0 | MIT | [69](#text-69) |
+| prosemirror-keymap | 1.2.3 | MIT | [69](#text-69) |
+| prosemirror-markdown | 1.14.1 | MIT | [69](#text-69) |
+| prosemirror-menu | 1.3.2 | MIT | [69](#text-69) |
+| prosemirror-model | 1.25.13 | MIT | [69](#text-69) |
+| prosemirror-schema-basic | 1.2.5 | MIT | [69](#text-69) |
+| prosemirror-schema-list | 1.6.1 | MIT | [69](#text-69) |
+| prosemirror-state | 1.4.4 | MIT | [69](#text-69) |
+| prosemirror-tables | 1.8.5 | MIT | [70](#text-70) |
+| prosemirror-trailing-node | 3.0.0 | MIT | [40](#text-40) |
+| prosemirror-transform | 1.12.8 | MIT | [69](#text-69) |
+| prosemirror-view | 1.44.2 | MIT | [69](#text-69) |
+| punycode.js | 2.3.1 | MIT | [71](#text-71) |
+| reka-ui | 2.12.0 | MIT | [72](#text-72), [73](#text-73) |
+| rope-sequence | 1.3.4 | MIT | [74](#text-74) |
+| source-map-js | 1.3.0 | BSD-3-Clause | [75](#text-75) |
+| tippy.js | 6.3.7 | MIT | [76](#text-76) |
+| tslib | 2.9.1 | 0BSD | [77](#text-77), [78](#text-78) |
+| uc.micro | 3.0.0 | MIT | [71](#text-71) |
+| vue | 3.5.47 | MIT | [45](#text-45) |
+| w3c-keyname | 2.2.8 | MIT | [64](#text-64) |
 
 ## Files
 
 | Name | Version | License | Texts |
 |---|---|---|---|
-| Nunito (font, Latin subset) | v16 | OFL-1.1 | [69](#text-69) |
+| Nunito (font, Latin subset) | v16 | OFL-1.1 | [79](#text-79) |
 
 ## License texts
 
 ### Text 1
 
-For: Go standard library go1.26.0, golang.org/x/net v0.47.0, golang.org/x/sys v0.39.0, golang.org/x/text v0.45.0
+For: Go standard library go1.26.0, github.com/samber/lo v1.49.1, github.com/wailsapp/mimetype v1.4.1, golang.org/x/net v0.47.0, golang.org/x/sys v0.39.0, golang.org/x/text v0.45.0
 
 ~~~~text
 Copyright 2009 The Go Authors.
@@ -215,6 +215,98 @@ shall terminate as of the date such litigation is filed.
 
 ### Text 3
 
+For: Go standard library go1.26.0
+
+~~~~text
+Copyright © 1994-1999 Lucent Technologies Inc. All rights reserved.
+Revisions Copyright © 2000-2007 Vita Nuova Holdings Limited (www.vitanuova.com).  All rights reserved.
+Portions Copyright 2009 The Go Authors. All rights reserved.
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.  IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+THE SOFTWARE.
+~~~~
+
+### Text 4
+
+For: Go standard library go1.26.0
+
+~~~~text
+Cephes Math Library Release 2.8:  June, 2000
+Copyright 1984, 1987, 1989, 1992, 2000 by Stephen L. Moshier
+
+The readme file at http://netlib.sandia.gov/cephes/ says:
+   Some software in this archive may be from the book _Methods and
+Programs for Mathematical Functions_ (Prentice-Hall or Simon & Schuster
+International, 1989) or from the Cephes Mathematical Library, a
+commercial product. In either event, it is copyrighted by the author.
+What you see here may be used freely but it comes with no support or
+guarantee.
+
+  The two known misprints in the book are repaired here in the
+source listings for the gamma function and the incomplete beta
+integral.
+
+  Stephen L. Moshier
+  moshier@na-net.ornl.gov
+~~~~
+
+### Text 5
+
+For: Go standard library go1.26.0
+
+~~~~text
+Copyright (C) 1993 by Sun Microsystems, Inc. All rights reserved.
+
+Developed at SunPro, a Sun Microsystems, Inc. business.
+Permission to use, copy, modify, and distribute this
+software is freely granted, provided that this notice
+is preserved.
+~~~~
+
+### Text 6
+
+For: Go standard library go1.26.0
+
+~~~~text
+Copyright (c) 2015-2020 The fiat-crypto Authors. All rights reserved.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are
+met:
+
+    1. Redistributions of source code must retain the above copyright
+    notice, this list of conditions and the following disclaimer.
+
+THIS SOFTWARE IS PROVIDED BY the fiat-crypto authors "AS IS"
+AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO,
+THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
+PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL Berkeley Software Design,
+Inc. BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
+EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
+PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
+PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF
+LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING
+NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
+SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+~~~~
+
+### Text 7
+
 For: github.com/bep/debounce v1.2.1
 
 ~~~~text
@@ -241,9 +333,9 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ~~~~
 
-### Text 4
+### Text 8
 
-For: github.com/go-ole/go-ole v1.3.0
+For: github.com/go-ole/go-ole v1.3.0, github.com/wailsapp/go-webview2 v1.0.22
 
 ~~~~text
 The MIT License (MIT)
@@ -269,7 +361,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ~~~~
 
-### Text 5
+### Text 9
 
 For: github.com/godbus/dbus/v5 v5.1.0
 
@@ -301,7 +393,7 @@ NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
 SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ~~~~
 
-### Text 6
+### Text 10
 
 For: github.com/google/uuid v1.6.0
 
@@ -335,7 +427,7 @@ THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ~~~~
 
-### Text 7
+### Text 11
 
 For: github.com/leaanthony/go-ansi-parser v1.6.1
 
@@ -363,7 +455,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ~~~~
 
-### Text 8
+### Text 12
 
 For: github.com/leaanthony/slicer v1.6.0
 
@@ -391,7 +483,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ~~~~
 
-### Text 9
+### Text 13
 
 For: github.com/leaanthony/u v1.1.1
 
@@ -419,7 +511,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ~~~~
 
-### Text 10
+### Text 14
 
 For: github.com/oklog/ulid/v2 v2.1.2
 
@@ -627,7 +719,7 @@ For: github.com/oklog/ulid/v2 v2.1.2
    limitations under the License.
 ~~~~
 
-### Text 11
+### Text 15
 
 For: github.com/pkg/browser v0.0.0-20240102092130-5ac0b6a4141c
 
@@ -657,7 +749,7 @@ OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ~~~~
 
-### Text 12
+### Text 16
 
 For: github.com/pkg/errors v0.9.1
 
@@ -687,7 +779,7 @@ OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ~~~~
 
-### Text 13
+### Text 17
 
 For: github.com/rivo/uniseg v0.4.7
 
@@ -715,7 +807,53 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ~~~~
 
-### Text 14
+### Text 18
+
+For: github.com/rivo/uniseg v0.4.7
+
+~~~~text
+UNICODE LICENSE V3
+
+COPYRIGHT AND PERMISSION NOTICE
+
+Copyright © 1991-2026 Unicode, Inc.
+
+NOTICE TO USER: Carefully read the following legal agreement. BY
+DOWNLOADING, INSTALLING, COPYING OR OTHERWISE USING DATA FILES, AND/OR
+SOFTWARE, YOU UNEQUIVOCALLY ACCEPT, AND AGREE TO BE BOUND BY, ALL OF THE
+TERMS AND CONDITIONS OF THIS AGREEMENT. IF YOU DO NOT AGREE, DO NOT
+DOWNLOAD, INSTALL, COPY, DISTRIBUTE OR USE THE DATA FILES OR SOFTWARE.
+
+Permission is hereby granted, free of charge, to any person obtaining a
+copy of data files and any associated documentation (the "Data Files") or
+software and any associated documentation (the "Software") to deal in the
+Data Files or Software without restriction, including without limitation
+the rights to use, copy, modify, merge, publish, distribute, and/or sell
+copies of the Data Files or Software, and to permit persons to whom the
+Data Files or Software are furnished to do so, provided that either (a)
+this copyright and permission notice appear with all copies of the Data
+Files or Software, or (b) this copyright and permission notice appear in
+associated Documentation.
+
+THE DATA FILES AND SOFTWARE ARE PROVIDED "AS IS", WITHOUT WARRANTY OF ANY
+KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT OF
+THIRD PARTY RIGHTS.
+
+IN NO EVENT SHALL THE COPYRIGHT HOLDER OR HOLDERS INCLUDED IN THIS NOTICE
+BE LIABLE FOR ANY CLAIM, OR ANY SPECIAL INDIRECT OR CONSEQUENTIAL DAMAGES,
+OR ANY DAMAGES WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS,
+WHETHER IN AN ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION,
+ARISING OUT OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THE DATA
+FILES OR SOFTWARE.
+
+Except as contained in this notice, the name of a copyright holder shall
+not be used in advertising or otherwise to promote the sale, use or other
+dealings in these Data Files or Software without prior written
+authorization of the copyright holder.
+~~~~
+
+### Text 19
 
 For: github.com/samber/lo v1.49.1
 
@@ -743,7 +881,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ~~~~
 
-### Text 15
+### Text 20
 
 For: github.com/tkrajina/go-reflector v0.5.8
 
@@ -951,7 +1089,7 @@ For: github.com/tkrajina/go-reflector v0.5.8
    limitations under the License.
 ~~~~
 
-### Text 16
+### Text 21
 
 For: github.com/wailsapp/go-webview2 v1.0.22
 
@@ -980,7 +1118,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ~~~~
 
-### Text 17
+### Text 22
 
 For: github.com/wailsapp/go-webview2 v1.0.22
 
@@ -1003,7 +1141,7 @@ OTHER TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE USE OR
 PERFORMANCE OF THIS SOFTWARE.
 ~~~~
 
-### Text 18
+### Text 23
 
 For: github.com/wailsapp/mimetype v1.4.1
 
@@ -1031,7 +1169,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ~~~~
 
-### Text 19
+### Text 24
 
 For: github.com/wailsapp/wails/v2 v2.11.0
 
@@ -1059,7 +1197,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ~~~~
 
-### Text 20
+### Text 25
 
 For: github.com/wailsapp/wails/v2 v2.11.0
 
@@ -1087,7 +1225,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ~~~~
 
-### Text 21
+### Text 26
 
 For: github.com/wailsapp/wails/v2 v2.11.0
 
@@ -1115,7 +1253,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ~~~~
 
-### Text 22
+### Text 27
 
 For: github.com/wailsapp/wails/v2 v2.11.0
 
@@ -1323,7 +1461,157 @@ For: github.com/wailsapp/wails/v2 v2.11.0
    limitations under the License.
 ~~~~
 
-### Text 23
+### Text 28
+
+For: github.com/wailsapp/wails/v2 v2.11.0
+
+~~~~text
+Copyright (c) 2010 The gform Authors. All rights reserved.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions
+are met:
+1. Redistributions of source code must retain the above copyright
+   notice, this list of conditions and the following disclaimer.
+2. Redistributions in binary form must reproduce the above copyright
+   notice, this list of conditions and the following disclaimer in the
+   documentation and/or other materials provided with the distribution.
+3. The names of the authors may not be used to endorse or promote products
+   derived from this software without specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE AUTHORS ``AS IS'' AND ANY EXPRESS OR
+IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES
+OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE DISCLAIMED.
+IN NO EVENT SHALL THE AUTHORS BE LIABLE FOR ANY DIRECT, INDIRECT,
+INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT
+NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
+DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
+THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+(INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF
+THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+~~~~
+
+### Text 29
+
+For: github.com/wailsapp/wails/v2 v2.11.0
+
+~~~~text
+Copyright (c) 2013 Ato Araki. All rights reserved.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are
+met:
+
+   * Redistributions of source code must retain the above copyright
+notice, this list of conditions and the following disclaimer.
+   * Redistributions in binary form must reproduce the above
+copyright notice, this list of conditions and the following disclaimer
+in the documentation and/or other materials provided with the
+distribution.
+   * Neither the name of @atotto. nor the names of its
+contributors may be used to endorse or promote products derived from
+this software without specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
+"AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
+LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR
+A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT
+OWNER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
+SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT
+LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
+DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
+THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+(INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+~~~~
+
+### Text 30
+
+For: github.com/wailsapp/wails/v2 v2.11.0
+
+~~~~text
+The MIT License (MIT)
+
+Copyright (c) 2015 Erik Dubbelboer
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+~~~~
+
+### Text 31
+
+For: github.com/wailsapp/wails/v2 v2.11.0
+
+~~~~text
+Copyright (c) Electron contributors
+Copyright (c) 2013-2020 GitHub Inc.
+
+Permission is hereby granted, free of charge, to any person obtaining
+a copy of this software and associated documentation files (the
+"Software"), to deal in the Software without restriction, including
+without limitation the rights to use, copy, modify, merge, publish,
+distribute, sublicense, and/or sell copies of the Software, and to
+permit persons to whom the Software is furnished to do so, subject to
+the following conditions:
+
+The above copyright notice and this permission notice shall be
+included in all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
+EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND
+NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE
+LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION
+WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+~~~~
+
+### Text 32
+
+For: github.com/wailsapp/wails/v2 v2.11.0
+
+~~~~text
+Copyright (c) 2010-2012 The w32 Authors. All rights reserved.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions
+are met:
+1. Redistributions of source code must retain the above copyright
+   notice, this list of conditions and the following disclaimer.
+2. Redistributions in binary form must reproduce the above copyright
+   notice, this list of conditions and the following disclaimer in the
+   documentation and/or other materials provided with the distribution.
+3. The names of the authors may not be used to endorse or promote products
+   derived from this software without specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE AUTHORS ``AS IS'' AND ANY EXPRESS OR
+IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES
+OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE DISCLAIMED.
+IN NO EVENT SHALL THE AUTHORS BE LIABLE FOR ANY DIRECT, INDIRECT,
+INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT
+NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
+DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
+THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+(INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF
+THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+~~~~
+
+### Text 33
 
 For: @babel/helper-string-parser 7.29.17, @babel/helper-validator-identifier 7.29.17, @babel/types 7.29.17
 
@@ -1352,7 +1640,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION
 WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ~~~~
 
-### Text 24
+### Text 34
 
 For: @babel/parser 7.29.17
 
@@ -1378,7 +1666,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 ~~~~
 
-### Text 25
+### Text 35
 
 For: @floating-ui/core 1.8.0, @floating-ui/dom 1.8.0, @floating-ui/utils 0.2.12
 
@@ -1405,7 +1693,7 @@ IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
 CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ~~~~
 
-### Text 26
+### Text 36
 
 For: @floating-ui/vue 2.0.1
 
@@ -1433,7 +1721,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ~~~~
 
-### Text 27
+### Text 37
 
 For: @internationalized/date 3.12.4, @internationalized/number 3.6.10
 
@@ -1641,7 +1929,7 @@ For: @internationalized/date 3.12.4, @internationalized/number 3.6.10
    limitations under the License.
 ~~~~
 
-### Text 28
+### Text 38
 
 For: @jridgewell/sourcemap-codec 1.6.0
 
@@ -1667,7 +1955,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ~~~~
 
-### Text 29
+### Text 39
 
 For: @popperjs/core 2.11.8
 
@@ -1694,7 +1982,7 @@ IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
 CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ~~~~
 
-### Text 30
+### Text 40
 
 For: @remirror/core-constants 3.0.0, prosemirror-trailing-node 3.0.0
 
@@ -1722,7 +2010,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ~~~~
 
-### Text 31
+### Text 41
 
 For: @swc/helpers 0.5.24
 
@@ -1930,7 +2218,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ~~~~
 
-### Text 32
+### Text 42
 
 For: @tanstack/virtual-core 3.19.17, @tanstack/vue-virtual 3.13.58
 
@@ -1958,7 +2246,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ~~~~
 
-### Text 33
+### Text 43
 
 For: @tiptap/core 2.27.3, @tiptap/extension-blockquote 2.27.3, @tiptap/extension-bold 2.27.3, @tiptap/extension-bubble-menu 2.27.3, @tiptap/extension-bullet-list 2.27.3, @tiptap/extension-code-block 2.27.3, @tiptap/extension-code 2.27.3, @tiptap/extension-document 2.27.3, @tiptap/extension-dropcursor 2.27.3, @tiptap/extension-floating-menu 2.27.3, @tiptap/extension-gapcursor 2.27.3, @tiptap/extension-hard-break 2.27.3, @tiptap/extension-heading 2.27.3, @tiptap/extension-history 2.27.3, @tiptap/extension-horizontal-rule 2.27.3, @tiptap/extension-italic 2.27.3, @tiptap/extension-list-item 2.27.3, @tiptap/extension-ordered-list 2.27.3, @tiptap/extension-paragraph 2.27.3, @tiptap/extension-strike 2.27.3, @tiptap/extension-table 2.27.3, @tiptap/extension-text-style 2.27.3, @tiptap/extension-text 2.27.3, @tiptap/pm 2.27.3, @tiptap/starter-kit 2.27.3, @tiptap/vue-3 2.27.3
 
@@ -1986,7 +2274,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ~~~~
 
-### Text 34
+### Text 44
 
 For: @types/web-bluetooth 0.0.21
 
@@ -2014,7 +2302,7 @@ For: @types/web-bluetooth 0.0.21
     SOFTWARE
 ~~~~
 
-### Text 35
+### Text 45
 
 For: @vue/compiler-core 3.5.47, @vue/compiler-dom 3.5.47, @vue/compiler-sfc 3.5.47, @vue/compiler-ssr 3.5.47, @vue/reactivity 3.5.47, @vue/runtime-core 3.5.47, @vue/runtime-dom 3.5.47, @vue/server-renderer 3.5.47, @vue/shared 3.5.47, vue 3.5.47
 
@@ -2042,7 +2330,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 ~~~~
 
-### Text 36
+### Text 46
 
 For: @vue/devtools-api 8.2.1, @vue/devtools-kit 8.2.1, @vue/devtools-shared 8.2.1
 
@@ -2070,7 +2358,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ~~~~
 
-### Text 37
+### Text 47
 
 For: @vueuse/core 14.4.0, @vueuse/metadata 14.4.0, @vueuse/shared 14.4.0
 
@@ -2098,7 +2386,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ~~~~
 
-### Text 38
+### Text 48
 
 For: argparse 3.0.4
 
@@ -2152,7 +2440,7 @@ agrees to be bound by the terms and conditions of this License
 Agreement.
 ~~~~
 
-### Text 39
+### Text 49
 
 For: aria-hidden 1.2.6
 
@@ -2180,7 +2468,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ~~~~
 
-### Text 40
+### Text 50
 
 For: birpc 2.9.0
 
@@ -2208,7 +2496,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ~~~~
 
-### Text 41
+### Text 51
 
 For: crelt 1.0.7
 
@@ -2234,7 +2522,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 ~~~~
 
-### Text 42
+### Text 52
 
 For: csstype 3.2.4
 
@@ -2260,7 +2548,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ~~~~
 
-### Text 43
+### Text 53
 
 For: defu 6.1.7, ohash 2.0.12, perfect-debounce 2.1.0
 
@@ -2288,7 +2576,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ~~~~
 
-### Text 44
+### Text 54
 
 For: entities 7.0.1, entities 8.1.0
 
@@ -2306,7 +2594,7 @@ THIS IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND ANY EXPRE
 EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ~~~~
 
-### Text 45
+### Text 55
 
 For: escape-string-regexp 4.0.0
 
@@ -2322,7 +2610,7 @@ The above copyright notice and this permission notice shall be included in all c
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ~~~~
 
-### Text 46
+### Text 56
 
 For: estree-walker 2.0.2
 
@@ -2336,7 +2624,7 @@ The above copyright notice and this permission notice shall be included in all c
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ~~~~
 
-### Text 47
+### Text 57
 
 For: hookable 5.5.3
 
@@ -2364,7 +2652,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ~~~~
 
-### Text 48
+### Text 58
 
 For: linkify-it 6.1.0
 
@@ -2393,7 +2681,7 @@ FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR
 OTHER DEALINGS IN THE SOFTWARE.
 ~~~~
 
-### Text 49
+### Text 59
 
 For: magic-string 0.30.21
 
@@ -2407,7 +2695,7 @@ The above copyright notice and this permission notice shall be included in all c
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ~~~~
 
-### Text 50
+### Text 60
 
 For: markdown-it 15.0.3
 
@@ -2436,7 +2724,7 @@ FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR
 OTHER DEALINGS IN THE SOFTWARE.
 ~~~~
 
-### Text 51
+### Text 61
 
 For: mdurl 2.1.0
 
@@ -2488,7 +2776,7 @@ FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS
 IN THE SOFTWARE.
 ~~~~
 
-### Text 52
+### Text 62
 
 For: nanoid 3.3.20
 
@@ -2515,7 +2803,7 @@ IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
 CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ~~~~
 
-### Text 53
+### Text 63
 
 For: nostics 1.4.0
 
@@ -2543,7 +2831,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ~~~~
 
-### Text 54
+### Text 64
 
 For: orderedmap 2.1.1, w3c-keyname 2.2.8
 
@@ -2569,7 +2857,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 ~~~~
 
-### Text 55
+### Text 65
 
 For: picocolors 1.1.1
 
@@ -2591,7 +2879,7 @@ ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
 OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 ~~~~
 
-### Text 56
+### Text 66
 
 For: pinia 4.1.0
 
@@ -2619,7 +2907,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ~~~~
 
-### Text 57
+### Text 67
 
 For: postcss 8.5.34
 
@@ -2646,7 +2934,7 @@ IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
 CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ~~~~
 
-### Text 58
+### Text 68
 
 For: prosemirror-changeset 2.4.7
 
@@ -2672,7 +2960,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 ~~~~
 
-### Text 59
+### Text 69
 
 For: prosemirror-collab 1.3.1, prosemirror-commands 1.7.2, prosemirror-dropcursor 1.8.4, prosemirror-gapcursor 1.4.1, prosemirror-history 1.5.3, prosemirror-inputrules 1.7.0, prosemirror-keymap 1.2.3, prosemirror-markdown 1.14.1, prosemirror-menu 1.3.2, prosemirror-model 1.25.13, prosemirror-schema-basic 1.2.5, prosemirror-schema-list 1.6.1, prosemirror-state 1.4.4, prosemirror-transform 1.12.8, prosemirror-view 1.44.2
 
@@ -2698,7 +2986,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 ~~~~
 
-### Text 60
+### Text 70
 
 For: prosemirror-tables 1.8.5
 
@@ -2724,7 +3012,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 ~~~~
 
-### Text 61
+### Text 71
 
 For: punycode.js 2.3.1, uc.micro 3.0.0
 
@@ -2751,7 +3039,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION
 WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ~~~~
 
-### Text 62
+### Text 72
 
 For: reka-ui 2.12.0
 
@@ -2779,7 +3067,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ~~~~
 
-### Text 63
+### Text 73
 
 For: reka-ui 2.12.0
 
@@ -2800,7 +3088,7 @@ The agent bridge's wire format (snapshot, query and act) follows the same
 project's design; the rest of src/agent is an independent implementation.
 ~~~~
 
-### Text 64
+### Text 74
 
 For: rope-sequence 1.3.4
 
@@ -2826,7 +3114,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 ~~~~
 
-### Text 65
+### Text 75
 
 For: source-map-js 1.3.0
 
@@ -2860,7 +3148,7 @@ OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ~~~~
 
-### Text 66
+### Text 76
 
 For: tippy.js 6.3.7
 
@@ -2888,7 +3176,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ~~~~
 
-### Text 67
+### Text 77
 
 For: tslib 2.9.1
 
@@ -2909,7 +3197,7 @@ PERFORMANCE OF THIS SOFTWARE.
 ***************************************************************************** */
 ~~~~
 
-### Text 68
+### Text 78
 
 For: tslib 2.9.1
 
@@ -2928,7 +3216,7 @@ OTHER TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE USE OR
 PERFORMANCE OF THIS SOFTWARE.
 ~~~~
 
-### Text 69
+### Text 79
 
 For: Nunito (font, Latin subset) v16
 
