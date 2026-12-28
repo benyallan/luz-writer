@@ -48,20 +48,28 @@ func TestSolver_SolveClassBand_RequiresOutsideBandIgnored(t *testing.T) {
 	t.Parallel()
 	cls := svOpt("t.cls", 100, `\documentclass{book}`)
 	cls.DefaultValue = true
-	cls.Requires = []string{"t.pkg"}
+	cls.Requires = []string{"t.pkg", "t.nowhere", "t.pass"}
 	pass := svOpt("t.pass", 149, `\PassOptionsToPackage{x}{y}`)
 	pkg := svOpt("t.pkg", 150, `\usepackage{pkg}`)
 	pkg.DefaultValue = true
 	s := NewSolver(svCatalog(t, []PreambleOption{cls, pass, pkg}), nil)
-	res, err := s.SolveClassBand(engines.EngineLuaLaTeX, map[string]any{"t.pass": true})
+	res, err := s.SolveClassBand(engines.EngineLuaLaTeX, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := "\\documentclass{book}\n\\PassOptionsToPackage{x}{y}\n"; res.PreambleTex != want {
+	if want := "\\PassOptionsToPackage{x}{y}\n\\documentclass{book}\n"; res.PreambleTex != want {
 		t.Errorf("PreambleTex = %q, want %q", res.PreambleTex, want)
 	}
-	if !slices.Equal(res.OrderedIDs, []string{"t.cls", "t.pass"}) {
+	// t.pass, in the band, is activated and comes first now; t.pkg is not missed.
+	if !slices.Equal(res.OrderedIDs, []string{"t.pass", "t.cls"}) {
 		t.Errorf("OrderedIDs = %v", res.OrderedIDs)
+	}
+	if len(res.Issues) != 1 || res.Issues[0].Code != IssueUnknownRequirement || res.Issues[0].OptionB != "t.nowhere" {
+		t.Errorf("Issues = %+v, want only the unknown t.nowhere", res.Issues)
+	}
+	// The catalog keeps the requirement.
+	if o, _ := s.cat.Get("t.cls"); !slices.Contains(o.Requires, "t.pkg") {
+		t.Errorf("Requires of the catalog = %v", o.Requires)
 	}
 }
 
