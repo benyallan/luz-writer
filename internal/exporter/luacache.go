@@ -413,8 +413,17 @@ func (c *LuaCache) entryFor(ctx context.Context, r engines.EnvRunner, binary str
 // a run with opts may take beyond one with the default limits (luaClaim). The claim is on the entry
 // itself, so an eviction by another process, or for a run with other limits, spares it too. The
 // owner may set the times of a read-only directory. An error (no entry yet) is ignored.
+//
+// A later time already there is the claim of a longer run, which stays (LW-318). One beyond
+// maxLuaClaim is no claim, but the mark of a clock that was wrong, and is replaced.
 func touchLuaEntry(entry string, opts TexRunOptions) {
-	used := time.Now().Add(luaClaim(opts))
+	now := time.Now()
+	used := now.Add(luaClaim(opts))
+	if info, err := os.Lstat(entry); err == nil {
+		if t := info.ModTime(); t.After(used) && !t.After(now.Add(maxLuaClaim)) {
+			return
+		}
+	}
 	_ = os.Chtimes(entry, used, used)
 }
 
