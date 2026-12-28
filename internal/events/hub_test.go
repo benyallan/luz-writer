@@ -1,8 +1,11 @@
 package events_test
 
 import (
+	"bytes"
 	"encoding/json"
+	"log/slog"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -461,6 +464,78 @@ func TestHub_Concurrent50(t *testing.T) {
 	if envs[len(envs)-1].Seq != publishers*per {
 		t.Fatalf("last Seq %d, want %d (gap or duplicate)", envs[len(envs)-1].Seq, publishers*per)
 	}
+}
+
+// A panic in Emit is logged and costs one envelope: the emitter gets the later ones in order, and
+// the others miss nothing. Not parallel: it replaces the default logger.
+func TestHub_PanickingEmitterKeepsServing(t *testing.T) {
+	var log bytes.Buffer
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&log, nil)))
+	t.Cleanup(func() { slog.SetDefault(prev) })
+
+	h := events.NewHub()
+	bad, good := newRecorder(), newRecorder()
+	h.AddEmitter("shaky", emitFunc(func(topic string, env events.Envelope) {
+		if env.Seq == 1 || env.Seq == 3 {
+			panic("socket gone")
+		}
+		bad.Emit(topic, env)
+	}))
+	h.AddEmitter("healthy", good)
+	for range 5 {
+		h.Publish(events.TopicDocumentUpdated, "", "the author's text")
+	}
+
+	var seqs []uint64
+	for _, env := range bad.waitFor(t, 3) {
+		seqs = append(seqs, env.Seq)
+	}
+	if !slices.Equal(seqs, []uint64{2, 4, 5}) {
+		t.Fatalf("after the panics the emitter got %v, want [2 4 5]", seqs)
+	}
+	if envs := good.waitFor(t, 5); len(envs) != 5 {
+		t.Fatalf("the other emitter got %d envelopes, want 5", len(envs))
+	}
+	out := log.String()
+	if n := strings.Count(out, "events: emitter panicked"); n != 2 {
+		t.Fatalf("%d panics logged, want 2:\n%s", n, out)
+	}
+	for _, want := range []string{"emitter=shaky", "topic=" + events.TopicDocumentUpdated, "seq=1 ", "seq=3 ", "socket gone", "hub_test.go"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("log lacks %q:\n%s", want, out)
+		}
+	}
+	if strings.Contains(out, "the author's text") {
+		t.Errorf("log holds the payload:\n%s", out)
+	}
+}
+
+func TestHub_EmitterQueueDepth(t *testing.T) {
+	t.Parallel()
+	h := events.NewHub()
+	depth := func(want int, wantOK bool) {
+		t.Helper()
+		if n, ok := h.EmitterQueueDepth("ws"); n != want || ok != wantOK {
+			t.Fatalf("EmitterQueueDepth = %d, %v, want %d, %v", n, ok, want, wantOK)
+		}
+	}
+	depth(0, false)
+
+	blk := newBlocker()
+	h.AddEmitter("ws", blk)
+	depth(0, true)
+	h.Publish(events.TopicDocumentUpdated, "", 0)
+	<-blk.entered // in Emit now: no longer waiting
+	depth(0, true)
+	for i := range 7 {
+		h.Publish(events.TopicDocumentUpdated, "", i)
+	}
+	depth(7, true)
+
+	h.RemoveEmitter("ws")
+	depth(0, false)
+	close(blk.release)
 }
 
 type emitFunc func(string, events.Envelope)
