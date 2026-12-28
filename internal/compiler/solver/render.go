@@ -183,7 +183,8 @@ func parseTemplate(o PreambleOption, src string) (*template.Template, error) {
 // has no template for engineID.
 //
 // Errors wrap ErrInvalidOptionValue (value does not fit the control) or
-// ErrRenderOption (the template does not parse or fails to execute).
+// ErrRenderOption (the template does not parse, fails to execute or does more
+// work than maxRenderWork).
 func RenderOption(o PreambleOption, engineID string, value any) (tex string, ok bool, err error) {
 	src, ok := emitTemplate(o, engineID)
 	if !ok {
@@ -200,11 +201,11 @@ func RenderOption(o PreambleOption, engineID string, value any) (tex string, ok 
 	if err != nil {
 		return "", true, err
 	}
-	var b strings.Builder
-	if err := t.Execute(&b, renderData{Value: v}); err != nil {
+	b := renderBudget{left: maxRenderWork}
+	if err := b.execute(t, renderData{Value: v}); err != nil {
 		return "", true, fmt.Errorf("solver: %w %q: %v", ErrRenderOption, o.ID, err)
 	}
-	return b.String(), true, nil
+	return b.out.String(), true, nil
 }
 
 // renderPreamble renders the options named by order (stage 4 output) on
