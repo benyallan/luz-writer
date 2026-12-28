@@ -28,6 +28,18 @@ with SCAD. Newest batch first. Update it at the end of every batch, in a few lin
 
 ## Batches
 
+### Batch 63: 2026-12-28 (17:54 to 18:06), third-party notices and the claim on the font cache
+- **PRs:** #357, #358 (2 code; +3692 / -3, of which 3029 lines are the generated notices)
+- **Cards closed:** LW-126, LW-318; new: LW-323, LW-324
+- **Decisions:** none new
+- **Challenges and reviews:** both approved first time; 15 mutations by the author, all caught after one test was corrected.
+  - The app ships 19 Go modules, the Go standard library, 108 npm packages and one font. All have
+    permissive licenses.
+  - The reviewer found two notices that stand only in source file headers, both in the Windows binary (LW-323).
+- **Effort:** about 12 min of wall-clock time, the first batch that did not wait for macOS; 1 human prompt; 23 API calls;
+  output 44 k / cache write 0.32 M / cache read 6.6 M
+- **Not verified:** macOS on main for #358 when this was written. It passed for #357 and for all of batch 62.
+
 ### Batch 62: 2026-12-28 (16:47 to 17:45), signed plugin licenses, and macOS no longer blocks a merge
 - **PRs:** #354, #355 (2 code; +591 / -52)
 - **Cards closed:** LW-321, LW-117; new: LW-322
