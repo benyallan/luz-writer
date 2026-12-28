@@ -376,22 +376,43 @@ func (e *nodeEntry) pluginData(m domain.PluginDataMap) domain.PluginDataMap {
 // plugin id has no "/".
 func pluginTerm(id, key string) string { return id + "/" + key }
 
+// diacriticScripts are the scripts whose nonspacing marks are diacritics or
+// optional vowel points. In others, such as Kana, Thai and Devanagari, a
+// mark makes another letter or a vowel, so fold keeps it.
+var diacriticScripts = []*unicode.RangeTable{unicode.Latin, unicode.Greek, unicode.Cyrillic, unicode.Hebrew, unicode.Arabic}
+
+// strokeLetters are Latin letters with a stroke, and the dotless i, which
+// have no Unicode decomposition.
+var strokeLetters = map[rune]rune{'ł': 'l', 'ø': 'o', 'đ': 'd', 'ħ': 'h', 'ŧ': 't', 'ı': 'i'}
+
 // fold returns s without case, diacritics and invisible format characters
 // (such as a soft hyphen), so that "Ação" and "acao" are equal.
 func fold(s string) string {
 	s = textfold.Decompose(textfold.CaselessKey(textfold.Decompose(s)))
+	strip := true // whether a mark here is a diacritic
 	return strings.Map(func(r rune) rune {
-		if unicode.In(r, unicode.Mn, unicode.Cf) {
+		switch {
+		case unicode.Is(unicode.Cf, r):
 			return -1
+		case unicode.Is(unicode.Mn, r):
+			if strip {
+				return -1
+			}
+			return r
+		}
+		strip = !unicode.IsLetter(r) || unicode.In(r, diacriticScripts...)
+		if plain, ok := strokeLetters[r]; ok {
+			return plain
 		}
 		return r
 	}, s)
 }
 
 // words returns the folded words of s: its runs of letters, digits and
-// spacing marks.
+// marks. Text written without spaces between words, as in Japanese or Thai,
+// is one long word.
 func words(s string) []string {
 	return strings.FieldsFunc(fold(s), func(r rune) bool {
-		return !unicode.In(r, unicode.L, unicode.N, unicode.Mc)
+		return !unicode.In(r, unicode.L, unicode.N, unicode.M)
 	})
 }

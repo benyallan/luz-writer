@@ -5,10 +5,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math/rand/v2"
 	"reflect"
 	"slices"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/benyallan/luz-writer/internal/compiler/ast"
 	domain "github.com/benyallan/luz-writer/internal/domain/workspace"
@@ -179,7 +181,10 @@ func TestIndex_Words(t *testing.T) {
 		"İstanbul Ǆ":               {"istanbul", "dz"},
 		"co\u00adordenar a\u200bb": {"coordenar", "ab"},
 		"Ἀθῆναι Йод":               {"αθηναι", "иод"},
-		"日本語 हिन्दी":               {"日本語", "हिनदी"},
+		"日本語 हिन्दी":               {"日本語", "हिन्दी"},
+		"が か กิน กน":               {"か\u3099", "か", "กิน", "กน"},
+		"Łódź Søren Đà ırmak":      {"lodz", "soren", "da", "irmak"},
+		"שָׁלוֹם كِتَاب":           {"שלום", "كتاب"},
 		"a_b\tc\u00a0d":            {"a", "b", "c", "d"},
 		"№ ℌ":                      {"no", "h"},
 		"\xff ok":                  {"ok"},
@@ -304,8 +309,11 @@ func TestIndex_SubscribeKeepsTheNewest(t *testing.T) {
 	version := 0
 	defer ix.Subscribe(hub, func(id string) (ast.NodeDocument, error) {
 		mu.Lock()
-		defer mu.Unlock()
-		return textDoc(id, fmt.Sprintf("v%d", version)), nil
+		doc := textDoc(id, fmt.Sprintf("v%d", version))
+		mu.Unlock()
+		// Lets another save come between the read and the update.
+		time.Sleep(rand.N(time.Millisecond))
+		return doc, nil
 	})()
 	var wg sync.WaitGroup
 	for range 200 {
