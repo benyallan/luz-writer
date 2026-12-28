@@ -3,6 +3,7 @@ package preflight_test
 import (
 	"encoding/json"
 	"reflect"
+	"regexp"
 	"strconv"
 	"strings"
 	"testing"
@@ -235,29 +236,38 @@ func sourcePositions(src string) ([][2]int, []bool) {
 	return pos, isStart
 }
 
-// decodeCarets is a reference decoder for TeX's ^^ notation: ^^^^xxxx and
-// ^^xx (lowercase hex), else ^^c for c below 128 other than a line break.
+// caretForm matches what may follow a ^: the forms of 3 to 6 carets with as many lowercase hex
+// digits, ^^xx, ^^ at the end of a line, and ^^c for c below 128.
+var caretForm = regexp.MustCompile(`^(?:\^{5}([0-9a-f]{6})|\^{4}([0-9a-f]{5})|\^{3}([0-9a-f]{4})|\^{2}([0-9a-f]{3})|` +
+	`\^([0-9a-f]{2})|\^( *[\r\n]|$)|\^([\x00-\x7f]))`)
+
+// decodeCarets is a reference decoder for TeX's ^^ notation (see caretForm).
 // A decoded ^ may start another sequence with the raw characters after it.
 func decodeCarets(s string) string {
-	isHex := func(c byte) bool { return '0' <= c && c <= '9' || 'a' <= c && c <= 'f' }
-	hex := func(h string) rune {
-		v, _ := strconv.ParseUint(h, 16, 32)
-		return rune(v)
-	}
 	var b strings.Builder
 	for i := 0; i < len(s); {
 		c, size := utf8.DecodeRuneInString(s[i:])
 		i += size
-		for c == '^' && i+1 < len(s) && s[i] == '^' {
-			if i+6 < len(s) && s[i+1] == '^' && s[i+2] == '^' && isHex(s[i+3]) && isHex(s[i+4]) && isHex(s[i+5]) && isHex(s[i+6]) {
-				c, i = hex(s[i+3:i+7]), i+7
-			} else if i+2 < len(s) && isHex(s[i+1]) && isHex(s[i+2]) {
-				c, i = hex(s[i+1:i+3]), i+3
-			} else if d := s[i+1]; d < utf8.RuneSelf && d != '\n' && d != '\r' {
-				c, i = rune(d^0x40), i+2
-			} else {
+		for c == '^' {
+			m := caretForm.FindStringSubmatchIndex(s[i:])
+			if m == nil {
 				break
 			}
+			end := m[1]
+			switch g := func(n int) string { return s[i+m[2*n] : i+m[2*n+1]] }; {
+			case m[12] >= 0: // the spaces and the line break stay
+				c, end = 'M', m[12]
+			case m[14] >= 0:
+				c = rune(g(7)[0] ^ 0x40)
+			default:
+				for n := 1; n <= 5; n++ {
+					if m[2*n] >= 0 {
+						v, _ := strconv.ParseUint(g(n), 16, 32)
+						c = rune(v)
+					}
+				}
+			}
+			i += end
 		}
 		b.WriteRune(c)
 	}
@@ -279,7 +289,7 @@ func FuzzLex(f *testing.F) {
 	for _, seed := range []string{
 		"", `\`, `\verb`, `\verb|`, `\verb*`, "\\verb\r\n", `\begin`, `\begin{`, `\begin{verbatim}`,
 		"\\begin{lstlisting}x\\end{lstlisting}", "50\\% % c\r\n{}", "é\xff\r\r\n\\€", `{\verb€x€}`,
-		`\^^77rite18`, `^^5c^^5e^77rite`, "^^^^007b^^", `\verb * |x|`, `\verb *|*\write18{c}|`, "\\verb\t*|x|", "\\verb \t\t|*\\write18{c}|", "\\begin\r\n {minted}{x}\\end{minted}",
+		`\^^77rite18`, `^^5c^^5e^77rite`, "^^^^007b^^", "\\p^^  \nx", "\\writ^^^^^^000065^^^065^^^^^00065", `\verb * |x|`, `\verb *|*\write18{c}|`, "\\verb\t*|x|", "\\verb \t\t|*\\write18{c}|", "\\begin\r\n {minted}{x}\\end{minted}",
 		`\lstinline[a]{b{c}}`, `\mintinline{tex}|x|`, `\Verb*!x!`, `\makeatletter\@x\makeatother`, "😀\\x𝄞",
 		"\\begin{Verbatim}%\n[commandchars=\\\\\\{\\}]\n\\pa\n\\end{Verbatim}", "\\begin{comment}\n\\write18{x}\n\\end{comment}",
 	} {
@@ -730,7 +740,25 @@ func TestLex_CaretNotation(t *testing.T) {
 		}},
 		{"uppercase hex is the single character form", `^^7B`, []tk{{txt, "^^7B", 1, 1}}},
 		{"control character in text", `a^^Ab`, []tk{{txt, "a^^Ab", 1, 1}}},
-		{"carets before a line break are not decoded", "^^\n}", []tk{{txt, "^^\n", 1, 1}, {eg, "}", 2, 1}}},
+		{"carets before a line break", "^^\n}", []tk{{txt, "^^\n", 1, 1}, {eg, "}", 2, 1}}},
+		// LW-119: TeX reads ^^ at the end of a line as M, and the name ends with the line.
+		{"line end in a name", "\\p^^\nrite\\x", []tk{{cmd, `\pM`, 1, 1}, {txt, "\nrite", 1, 5}, {cmd, `\x`, 2, 5}}},
+		{"line end after spaces", "\\p^^  \r\n\\x", []tk{{cmd, `\pM`, 1, 1}, {txt, "  \r\n", 1, 5}, {cmd, `\x`, 2, 1}}},
+		{"lone CR as the line end", "\\p^^\r\\x", []tk{{cmd, `\pM`, 1, 1}, {txt, "\r", 1, 5}, {cmd, `\x`, 2, 1}}},
+		{"line end after a backslash", "\\^^\n}", []tk{{cmd, `\M`, 1, 1}, {txt, "\n", 1, 4}, {eg, "}", 2, 1}}},
+		{"end of the source in a name", `\p^^`, []tk{{cmd, `\pM`, 1, 1}}},
+		{"space at the end of the source", `\p^^ `, []tk{{cmd, `\p`, 1, 1}, {txt, "^^ ", 1, 3}}},
+		{"no form with seven carets", `\p^^^^^^^0000065`, []tk{{cmd, `\p`, 1, 1}, {txt, "^^^^^^^0000065", 1, 3}}},
+		{"space inside a line", `\p^^ x`, []tk{{cmd, `\p`, 1, 1}, {txt, "^^ x", 1, 3}}},
+		{"tab before the line end", "\\p^^\t\n", []tk{{cmd, `\pI`, 1, 1}, {txt, "\n", 1, 6}}},
+		{"empty line after the line end", "\\p^^\n\n}", []tk{{cmd, `\pM`, 1, 1}, {txt, "\n\n", 1, 5}, {eg, "}", 3, 1}}},
+		{"six hex digits", `\writ^^^^^^000065x`, []tk{{cmd, `\writex`, 1, 1}}},
+		{"six hex digits beyond the BMP", `\p^^^^^^01f600`, []tk{{cmd, `\p`, 1, 1}, {txt, "^^^^^^01f600", 1, 3}}},
+		{"three hex digits, as in XeTeX", `\writ^^^065{`, []tk{{cmd, `\write`, 1, 1}, {bg, "{", 1, 12}}},
+		{"five hex digits, as in XeTeX", `\writ^^^^^00065{`, []tk{{cmd, `\write`, 1, 1}, {bg, "{", 1, 16}}},
+		{"decoded caret starts six carets", `\p^^5e^^^^^000065`, []tk{{cmd, `\pe`, 1, 1}}},
+		{"too few hex digits", `\p^^^^006g`, []tk{{cmd, `\p`, 1, 1}, {txt, "^^^^006g", 1, 3}}},
+		{"encoded backslash with six digits", `^^^^^^00005cwrite`, []tk{{cmd, `\write`, 1, 1}}},
 		{"lone carets", `^^`, []tk{{txt, "^^", 1, 1}}},
 		{"verb body is not decoded", `\verb|^^7d|`, []tk{{txt, `\verb|^^7d|`, 1, 1}}},
 		{"verbatim body is not decoded", `\begin{verbatim}^^7d\end{verbatim}`, []tk{
