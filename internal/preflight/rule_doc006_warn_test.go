@@ -51,6 +51,15 @@ func TestDocumentBoundaryRule_Warnings(t *testing.T) {
 		{"after group", `{\aftergroup\let}\afterassignment\input`, []docPos{{1, 2}, {1, 18}}, "stores a command"},
 		{"token list", `\tl_set:Nn\l_x_tl{\let}\l_x_tl\tl_gput_right:Nn \l_x_tl {\input}`, []docPos{{1, 1}, {1, 31}}, "stores a command"},
 		{"c argument", `\exp_args:Nc\x{foo\y}\cs_set:cpn{\x}{a}\exp_args:Nc\x\y`, []docPos{{1, 1}, {1, 22}, {1, 40}}, "not literal"},
+		// LW-319.
+		{"etoolbox names", `\csuse{foo}\letcs\x{foo}\csletcs{x}{y}\cslet{x}\y\csdef{x}{a}`, []docPos{{1, 1}, {1, 12}, {1, 25}, {1, 39}, {1, 50}}, "builds a command from its name"},
+		{"ExpandArgs", `\ExpandArgs{Nc}\foo\x{bar}\ExpandArgs{\x}\foo{a}`, []docPos{{1, 1}, {1, 27}}, "`\\ExpandArgs`"},
+		{"category code tables", `\cctab_select:N\x`, []docPos{{1, 1}}, "changes how TeX reads"},
+		{"case codes", "\\lccode`\\~=`\\| \\lowercase{a}\\uccode`a=`b \\uppercase{a}", []docPos{{1, 1}, {1, 29}}, "`\\lccode`"},
+		{"hooks", `\AtBeginDocument{a\let}\AddToHook{x}[y]{\let\a}\everypar={\input }\AtEndDocument\expandafter{\def\x}`,
+			[]docPos{{1, 1}, {1, 24}, {1, 48}, {1, 67}}, "ends its code"},
+		{"expl3 lists", `\seq_put_right:Nn\x{\let}\clist_put_left:Nn\x{\input}\prop_put:Nnn\x{a}{\let}`, []docPos{{1, 1}, {1, 26}, {1, 54}}, "stores a command"},
+		{"expanded register", `\toks0\expandafter{\let}\toks\expandafter1{\let}`, []docPos{{1, 1}, {1, 25}}, "stores a command"},
 		{"after carets", `\^^63atcode1=2`, []docPos{{1, 1}}, "`\\catcode`"},
 		{"comment and verbatim", "% \\catcode1=2\n\\begin{verbatim}\\scantokens{}\\end{verbatim}", []docPos{{1, 3}, {2, 17}}, "`\\catcode`"},
 		{"unclosed body", `\def\x{\input a `, []docPos{{1, 1}}, "`\\def`"},
@@ -119,6 +128,12 @@ func TestDocumentBoundaryRule_NoWarning(t *testing.T) {
 		`\toks0{a\foo}\aftergroup\foo\aftergroup{\let}`,
 		`\tl_set:Nn\l_x_tl{a\foo}\tl_set_eq:NN\l_x_tl\l_y_tl{\input{a}}`,
 		`\exp_args:Nc\x{foo}{\y}\cs_new:Npn\my_a:n#1{#1}\file_if_exist:nTF{x}{}{}`,
+		"\\lccode`a=`b \\uppercase{a}", "\\lowercase{a}\\uccode`a=`b",
+		`\ExpandArgs{Nno}\foo\x{bar}{\y}`,
+		`\AtBeginDocument{\let\a\b\input{x}\def\x{a}}\everypar{\setbox0\lastbox}\AtEndDocument{\clearpage}`,
+		`\AddToHook{begindocument}{\foo}\AtBeginEnvironment{quote}{\small}{\let}`,
+		`\AtBeginEnvironment{\let}{a}\tl_set:Nn{\let}{a}`,
+		`\seq_put_right:Nn\x{a\foo}\seq_new:N\x{\let}`,
 		`\def\x{a}{\input{b}}\let\a\b\input{c}`,
 	} {
 		if got := docWarningsOf(src); got != nil {
@@ -136,6 +151,13 @@ func TestDocumentBoundaryRule_ErrorWins(t *testing.T) {
 		`\usepackage{\romannumeral0 x}`:                   "[error 1]",
 		`\input{\the\x}`:                                  "[error 1]",
 		`\use:c{pdfobj}`:                                  "[error 1]",
+		`\csuse{write}18{\x}`:                             "[error 1]",
+		`\ExpandArgs {c} \immediate {write}18{\x}`:        "[error 1]",
+		`\letcs\x{write}`:                                 "[error 1]",
+		`\csletcs{x}{input}`:                              "[error 1]",
+		`\cslet{x}\y\csdef{write18}{a}`:                   "[warning 1 error 12]",
+		`\ExpandArgs{c}\immediate{write}18{\x}`:           "[error 1]",
+		`\ExpandArgs{Nc}\let\x{pdfobj}`:                   "[error 1 error 16]",
 		`\file_input:n\x`:                                 "[error 1]",
 		`\usepackage[\x]{a}[\y]`:                          "[error 1]",
 		`\immediate\write18{\x}`:                          "[error 1]",
@@ -161,6 +183,7 @@ func TestDocumentBoundaryRule_WarningsLargeInputs(t *testing.T) {
 	for _, unit := range []string{
 		`\def\x{`, `\let\x{`, `\write3{`, `\toks0{`, `\tl_set:Nn\x{`, `\exp_args:Ncccc{`, `\cs_set:cpn{`,
 		`\PassOptionsToPackage{`, `\usepackage{a}[`, "%\\usepackage{a}\n", `\aftergroup`, `\toks`, `\the`, `\csname`,
+		`\AtBeginDocument{`, `\AddToHook{a}[`, `\everypar{\let`, `\ExpandArgs{c}`, `\letcs\x{`, `\seq_put_right:Nn\x{`, `\let `, `{\def\x`,
 	} {
 		start := time.Now()
 		_ = docWarningsOf(strings.Repeat(unit, n))

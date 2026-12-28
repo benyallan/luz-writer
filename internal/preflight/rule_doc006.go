@@ -114,9 +114,12 @@ import (
 // Warnings (LW-118), for what no lexer can follow; at most one per command
 // and none where an error stands:
 //   - `\catcode`, `\catcodetable`, `\scantokens`, `\scantextokens` and the
-//     expl3 `\char_set_catcode*` and `\tl_*rescan` functions;
-//   - `\csname`, `\begincsname`, `\@nameuse`, `\UseName`, `\use:c` and
-//     `\cs:w` with any name, and another expl3 `c` argument whose name has
+//     expl3 `\char_set_catcode*`, `\cctab_*` and `\tl_*rescan` functions;
+//     `\lccode` with `\lowercase` in the source, and `\uccode` with
+//     `\uppercase`, which change characters;
+//   - `\csname`, `\begincsname`, `\@nameuse`, `\UseName`, `\csuse`, `\use:c`,
+//     `\cs:w` and csArgs (`\letcs`, `\csdef`, ...) with any name,
+//     `\ExpandArgs` with a `c` type, and another expl3 `c` argument whose name has
 //     a control sequence in it;
 //   - an alias or definition command (aliasCommands and the expl3 ones)
 //     whose arguments or body name `\write`, `\immediate`, `\openout`,
@@ -128,7 +131,10 @@ import (
 //   - `\PassOptionsToPackage`, `\PassOptionsToClass` and the date argument
 //     of `\usepackage` when they are not literal;
 //   - a dangerous name or one of ioNames kept for later in `\toks`,
-//     `\aftergroup`, `\afterassignment` or an expl3 token list.
+//     `\aftergroup`, `\afterassignment` or an expl3 list;
+//   - one of them left without its arguments at the end of the code given
+//     to hookCommands, such as `\AtBeginDocument{\let}` or
+//     `\everypar{\input}`.
 type DocumentBoundaryRule struct{}
 
 // docRuleCode is the code of DocumentBoundaryRule.
@@ -138,8 +144,8 @@ const docRuleCode = "PF-DOC-006"
 func (DocumentBoundaryRule) Code() string { return docRuleCode }
 
 // Check reports every construct of in.Source outside the allowlist as an
-// error, and what the allowlist cannot follow as a warning. The diagnostics are ordered by position and the result is nil
-// when the source is clean.
+// error, and what the allowlist cannot follow as a warning. The diagnostics
+// are ordered by position and the result is nil when the source is clean.
 func (DocumentBoundaryRule) Check(in Input) []PreFlightDiagnostic {
 	a := newDocAnalysis(in.Source)
 	a.check()
@@ -505,6 +511,12 @@ func (a *docAnalysis) check() {
 			a.checkExplCArgs(i, a.explNext(i, expl), expl)
 		case nameWrappers[name]:
 			a.checkCArg(i, a.skipSpace(next), name)
+		case csArgs[name] != "":
+			a.checkCArgs(i, next, name, csArgs[name])
+		case name == `\ExpandArgs`:
+			if sig, args := a.expandArgs(next); args < len(a.us) {
+				a.checkCArgs(i, args, name, sig)
+			}
 		}
 		switch {
 		case isLuaName(name):
@@ -1604,7 +1616,39 @@ var aliasCommands = map[string]aliasSpec{
 
 // nameWrappers build a control sequence from the name in their braced
 // argument, as an expl3 `c` argument does (`\UseName{pdfobj}`).
-var nameWrappers = map[string]bool{`\UseName`: true, `\@nameuse`: true}
+var nameWrappers = map[string]bool{`\UseName`: true, `\@nameuse`: true, `\csuse`: true}
+
+// csArgs are the etoolbox commands that copy or define a control sequence
+// given by name, with the types of their arguments as in an expl3 signature
+// (`c`: a name in braces).
+var csArgs = map[string]string{
+	`\letcs`: "Nc", `\csletcs`: "cc", `\cslet`: "cN",
+	`\csdef`: "c", `\csgdef`: "c", `\csedef`: "c", `\csxdef`: "c",
+}
+
+// expandArgs reads the `{types}` of the kernel's `\ExpandArgs`, which start
+// at unit i, and the command after them. It returns the types and the index
+// of the first argument they describe, or len(us) when the types are not
+// literal letters.
+func (a *docAnalysis) expandArgs(i int) (string, int) {
+	i = a.skipSpace(i)
+	end, ok := a.skipGroup(i)
+	if !ok || end-i > maxNameLen {
+		return "", len(a.us)
+	}
+	var sig strings.Builder
+	for _, u := range a.us[i+1 : end-1] {
+		if u.kind != uChar || !isASCIILetter(u.r) {
+			return "", len(a.us)
+		}
+		sig.WriteRune(u.r)
+	}
+	if end = a.skipSpace(end); end >= len(a.us) {
+		return "", len(a.us)
+	}
+	_, args, _ := a.readArg(end)
+	return sig.String(), args
+}
 
 // explAliasSpec returns the aliasSpec of an expl3 copy function
 // (`\cs_set_eq:NN`, `\cs_new_eq:Nc`, ...) or definition function
@@ -1936,6 +1980,12 @@ func (a *docAnalysis) argsComplete(names []string, next, limit int) bool {
 // (`\use:c{pdfobj}`, `\exp_args:Nc\x{file_get_hex_dump:nnnN}`).
 func (a *docAnalysis) checkExplCArgs(i, next int, expl string) {
 	_, sig, _ := strings.Cut(expl, ":")
+	a.checkCArgs(i, next, `\`+expl, sig)
+}
+
+// checkCArgs is checkExplCArgs for the command cmd, whose arguments have
+// the types sig.
+func (a *docAnalysis) checkCArgs(i, next int, cmd, sig string) {
 	j := next
 	for _, s := range sig {
 		if !strings.ContainsRune("NncVvoxefTF", s) {
@@ -1944,7 +1994,7 @@ func (a *docAnalysis) checkExplCArgs(i, next int, expl string) {
 		if j = a.skipSpace(j); j >= len(a.us) {
 			return
 		}
-		if s == 'c' && a.checkCArg(i, j, `\`+expl) {
+		if s == 'c' && a.checkCArg(i, j, cmd) {
 			return
 		}
 		_, nxt, ok := a.readArg(j)

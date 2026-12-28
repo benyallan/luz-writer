@@ -42,9 +42,24 @@ var (
 	expl3Writers = []string{
 		"iow_open:", "iow_open_stream:", "kernel_iow_open:", "iow_now:", "iow_shipout:", "iow_shipout_e:", "iow_shipout_x:",
 	}
-	expl3Catcodes = []string{"char_set_catcode", "tl_rescan", "tl_set_rescan", "tl_gset_rescan"}
-	expl3Stores   = []string{"tl_set", "tl_gset", "tl_const", "tl_put", "tl_gput"}
+	expl3Catcodes = []string{"char_set_catcode", "tl_rescan", "tl_set_rescan", "tl_gset_rescan", "cctab_"}
+	expl3Stores   = []string{
+		"tl_set", "tl_gset", "tl_const", "tl_put", "tl_gput",
+		"seq_put", "seq_gput", "clist_set", "clist_gset", "clist_const", "clist_put", "clist_gput", "prop_put", "prop_gput",
+	}
 )
+
+// hookCommands keep the code in one of their arguments to run it later:
+// the kernel and etoolbox hooks and the token parameters of TeX. The value is
+// the number of arguments, of which the last is the code.
+var hookCommands = map[string]int{
+	`\AtBeginDocument`: 1, `\AtEndDocument`: 1, `\AtBeginDvi`: 1, `\AtEndDvi`: 1,
+	`\AtEndOfPackage`: 1, `\AtEndOfClass`: 1, `\AddToHook`: 2, `\AddToHookNext`: 2,
+	`\AtEndPreamble`: 1, `\AfterEndPreamble`: 1, `\AfterEndDocument`: 1,
+	`\AtBeginEnvironment`: 2, `\AtEndEnvironment`: 2, `\BeforeBeginEnvironment`: 2, `\AfterEndEnvironment`: 2,
+	`\everypar`: 1, `\everymath`: 1, `\everydisplay`: 1, `\everyhbox`: 1, `\everyvbox`: 1,
+	`\everyjob`: 1, `\everycr`: 1, `\everyeof`: 1, `\output`: 1,
+}
 
 // docWarnings holds, for each unit, the index of the next command (at or
 // after it) of three kinds, or len(us). They answer "does this group hold
@@ -54,19 +69,37 @@ type docWarnings struct {
 	cmd    []int // any control sequence
 	io     []int // one of ioNames
 	stored []int // one of ioNames, or a dangerous name (groupOf)
+	// dangling: a stored one that the end of its group cuts off from its
+	// arguments, as in `{\let}`.
+	dangling []int
+	// lower and upper report whether the source has `\lowercase` and
+	// `\uppercase`.
+	lower, upper bool
 }
 
 // warn adds the warnings to the errors that check found: at most one per
 // command, and none where an error already stands.
 func (a *docAnalysis) warn() {
 	n := len(a.us)
-	w := docWarnings{a, make([]int, n+1), make([]int, n+1), make([]int, n+1)}
-	w.cmd[n], w.io[n], w.stored[n] = n, n, n
+	w := docWarnings{docAnalysis: a, cmd: make([]int, n+1), io: make([]int, n+1), stored: make([]int, n+1), dangling: make([]int, n+1)}
+	w.cmd[n], w.io[n], w.stored[n], w.dangling[n] = n, n, n, n
+	ends := []int{n} // the `}` of each group open at i, innermost last
 	for i := n - 1; i >= 0; i-- {
-		w.cmd[i], w.io[i], w.stored[i] = w.cmd[i+1], w.io[i+1], w.stored[i+1]
-		if a.us[i].kind != uCmd {
+		w.cmd[i], w.io[i], w.stored[i], w.dangling[i] = w.cmd[i+1], w.io[i+1], w.stored[i+1], w.dangling[i+1]
+		switch a.us[i].kind {
+		case uEnd:
+			ends = append(ends, i)
+			continue
+		case uBegin:
+			if len(ends) > 1 {
+				ends = ends[:len(ends)-1]
+			}
+			continue
+		case uChar:
 			continue
 		}
+		w.lower = w.lower || a.us[i].cmd == `\lowercase`
+		w.upper = w.upper || a.us[i].cmd == `\uppercase`
 		w.cmd[i] = i
 		names, _ := a.readings(i)
 		for _, name := range names {
@@ -76,6 +109,9 @@ func (a *docAnalysis) warn() {
 		}
 		if _, g := dangerousIn(names); g != groupNone {
 			w.stored[i] = i
+		}
+		if w.stored[i] == i && w.isDangling(i, names, ends[len(ends)-1]) {
+			w.dangling[i] = i
 		}
 	}
 	a.warning = true
@@ -104,9 +140,12 @@ func (w docWarnings) command(i int) {
 	switch {
 	case name == `\catcode` || name == `\catcodetable` || hasAnyPrefix(expl, expl3Catcodes):
 		w.report(u, shown+" changes how TeX reads the characters after it, which can hide a command from these checks", suggestCatcode)
+	case (name == `\lccode` && w.lower) || (name == `\uccode` && w.upper):
+		w.report(u, shown+" changes the characters that `\\lowercase` or `\\uppercase` makes, which can hide a command or a `|` from these checks", suggestCatcode)
 	case name == `\scantokens` || name == `\scantextokens`:
 		w.report(u, shown+" reads its text again as TeX source, which can build a command these checks do not see", suggestIndirect)
-	case name == `\csname` || name == `\begincsname` || nameWrappers[name] || expl == "use:c" || expl == "cs:w":
+	case name == `\csname` || name == `\begincsname` || nameWrappers[name] || csArgs[name] != "" ||
+		expl == "use:c" || expl == "cs:w" || (name == `\ExpandArgs` && w.expandsName(next)):
 		w.report(u, shown+" builds a command from its name, which can hide a command from these checks", suggestIndirect)
 	case expansionCommands[name]:
 		if !w.covered[i] { // an error already rejects the argument it is in
@@ -126,6 +165,8 @@ func (w docWarnings) command(i int) {
 		w.report(u, shown+" has a date argument that is not literal", suggestOptions)
 	case w.storesCommand(name, next, explNext, expl):
 		w.report(u, shown+" stores a command to run later, where the checks do not see it", suggestIndirect)
+	case hookCommands[name] > 0 && w.hooksDangling(next, hookCommands[name]):
+		w.report(u, shown+" ends its code with a command that takes its arguments from the text after it", suggestIndirect)
 	case w.buildsCArg(explNext, expl):
 		w.report(u, shown+" builds a command from a name that is not literal", suggestIndirect)
 	}
@@ -272,19 +313,68 @@ func (w docWarnings) storesCommand(name string, next, explNext int, expl string)
 			j = w.skipArg(j) // a register number held in a command
 		}
 		for j < len(w.us) && (isSpaceUnit(w.us[j]) || isChar(w.us[j], '=') ||
-			(w.us[j].kind == uChar && '0' <= w.us[j].r && w.us[j].r <= '9')) {
+			(w.us[j].kind == uCmd && w.us[j].cmd == `\expandafter`) || (w.us[j].kind == uChar && '0' <= w.us[j].r && w.us[j].r <= '9')) {
 			j++
 		}
 		return w.isGroup(j) && w.holds(w.stored, j)
 	case strings.Contains(expl, ":") && hasAnyPrefix(expl, expl3Stores):
+		_, sig, _ := strings.Cut(expl, ":")
 		j := w.skipSpace(explNext)
-		if j >= len(w.us) || w.us[j].kind == uEnd {
-			return false
+		for n := range sig { // the first argument is the variable
+			if j >= len(w.us) || w.us[j].kind == uEnd {
+				return false
+			}
+			if n > 0 && w.holds(w.stored, j) {
+				return true
+			}
+			j = w.skipSpace(w.skipArg(j))
 		}
-		j = w.skipSpace(w.skipArg(j))
-		return w.holds(w.stored, j)
 	}
 	return false
+}
+
+// isDangling reports whether the command at unit i, one of ioNames or a
+// dangerous name with the given readings, has nothing after it before unit
+// end, or is an aliasing command without all its arguments there.
+func (w docWarnings) isDangling(i int, names []string, end int) bool {
+	_, next := w.readings(i)
+	if j := w.skipArgSep(next); j >= end {
+		return true
+	}
+	_, g := dangerousIn(names)
+	return g == groupAlias && !w.argsComplete(names, next, end)
+}
+
+// hooksDangling reports whether the last of the count arguments of a
+// hookCommands command, which start at unit i, holds a dangling command.
+func (w docWarnings) hooksDangling(i, count int) bool {
+	for n := range count { // `\AddToHook{hook}[label]{code}`
+		i = w.skipArgSep(i)
+		for i < len(w.us) && w.us[i].kind == uCmd && w.us[i].cmd == `\expandafter` {
+			i = w.skipArgSep(i + 1)
+		}
+		if i < len(w.us) && isChar(w.us[i], '[') {
+			for k := 0; i < len(w.us) && k < maxNameLen*4 && !isChar(w.us[i], ']'); k++ {
+				i++
+			}
+			i = w.skipArgSep(i + 1)
+		}
+		if !w.isGroup(i) {
+			return false
+		}
+		if n == count-1 && w.holds(w.dangling, i) {
+			return true
+		}
+		i = w.skipArg(i)
+	}
+	return false
+}
+
+// expandsName reports whether the types of an `\ExpandArgs` at unit i ask
+// for a name (`c`), or are not literal.
+func (w docWarnings) expandsName(i int) bool {
+	sig, args := w.expandArgs(i)
+	return args >= len(w.us) || strings.Contains(sig, "c")
 }
 
 // buildsCArg reports whether a `c` argument of the expl3 function expl,
