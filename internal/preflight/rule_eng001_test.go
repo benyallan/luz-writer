@@ -5,6 +5,10 @@ import (
 	"strings"
 	"sync"
 	"testing"
+
+	"github.com/benyallan/luz-writer/internal/compiler/engines"
+	"github.com/benyallan/luz-writer/internal/compiler/solver"
+	"github.com/benyallan/luz-writer/internal/domain/workspace"
 )
 
 func checkEng(engine, src string) []PreFlightDiagnostic {
@@ -73,9 +77,57 @@ func TestEngineCompatRule_PDFLaTeX_FontspecFamily(t *testing.T) {
 
 func TestEngineCompatRule_UnicodeEngines_AcceptFontspec(t *testing.T) {
 	t.Parallel()
-	for _, eng := range []string{"lualatex", "xelatex", ""} {
+	for _, eng := range []string{"lualatex", ""} {
 		if got := checkEng(eng, fontspecPreamble); got != nil {
 			t.Errorf("%q: got %+v, want nil", eng, got)
+		}
+	}
+	// xelatex loads the fonts but has no Lua.
+	assertEng(t, checkEng("xelatex", fontspecPreamble), []engHit{{5, 1, `\directlua`}, {6, 1, "luacode"}})
+}
+
+// D-34: each construct is an error only on the engines that lack what it needs, and the suggestion
+// names only engines that have it.
+func TestEngineCompatRule_MissingCapability(t *testing.T) {
+	t.Parallel()
+	const fonts, lua = "use lualatex or xelatex, or remove ", "use lualatex, or remove "
+	cases := []struct{ src, what, suggestion string }{
+		{`\usepackage{fontspec}`, "fontspec", fonts},
+		{`\usepackage{unicode-math}`, "unicode-math", fonts},
+		{`\RequirePackage[math-style=ISO]{unicode-math}`, "unicode-math", fonts},
+		{`\usepackage{xcolor, polyglossia}`, "polyglossia", fonts},
+		{`\fontspec{Inter}`, `\fontspec`, fonts},
+		{`\newfontfamily\greek{GFS Didot}`, `\newfontfamily`, fonts},
+		{`\setmainfont{Inter}`, `\setmainfont`, fonts},
+		{`\usepackage{luacode}`, "luacode", lua},
+		{`\directlua{x()}`, `\directlua`, lua},
+		{"\\begin{luacode}\nx()\n\\end{luacode}", `\begin{luacode}`, lua},
+		{"\\begin{luacode*}\nx()\n\\end{luacode*}", `\begin{luacode*}`, lua},
+	}
+	for _, c := range cases {
+		for _, eng := range []string{"pdflatex", "xelatex", "lualatex"} {
+			got := checkEng(eng, c.src)
+			if eng == "lualatex" || eng == "xelatex" && c.suggestion == fonts {
+				if got != nil {
+					t.Errorf("%s / %q: got %+v, want nil", eng, c.src, got)
+				}
+				continue
+			}
+			assertEng(t, got, []engHit{{1, 1, c.what + " needs"}})
+			if len(got) == 1 && (got[0].Suggestion != c.suggestion+c.what || !strings.Contains(got[0].Message, eng)) {
+				t.Errorf("%s / %q: got %+v", eng, c.src, got[0])
+			}
+		}
+		hidden := "% " + strings.ReplaceAll(c.src, "\n", "\n% ") +
+			"\n\\begin{verbatim}\n" + c.src + "\n\\end{verbatim}\n" +
+			"\\begin{comment}\n" + c.src + "\n\\end{comment}\n"
+		if !strings.Contains(c.src, "\n") {
+			hidden += `\verb|` + c.src + `|`
+		}
+		for _, eng := range []string{"pdflatex", "xelatex"} {
+			if got := checkEng(eng, hidden); got != nil {
+				t.Errorf("%s: %q is not run, got %+v", eng, hidden, got)
+			}
 		}
 	}
 }
@@ -321,4 +373,39 @@ func TestEngineCompatRule_PDFLaTeX_CommentEnvironmentIgnored(t *testing.T) {
 		"\\begin {comment} 中\\end{comment}\n" +
 		"after 中\n"
 	assertEng(t, checkEng("pdflatex", src), []engHit{{5, 7, "U+4E2D"}})
+}
+
+// The preamble that the solver writes for an engine never uses what that engine lacks.
+func TestEngineCompatRule_SolverOutputIsClean(t *testing.T) {
+	t.Parallel()
+	cat := solver.NewCatalog()
+	if err := cat.Register(append(solver.CoreOptionsA(), solver.CoreOptionsB()...)...); err != nil {
+		t.Fatal(err)
+	}
+	reg := engines.DefaultRegistry()
+	forced := map[string]bool{}
+	for _, id := range []string{
+		solver.CoreXcolor, solver.CoreUlem, solver.CoreGraphicx, solver.CoreBooktabs,
+		solver.CoreTabularx, solver.CoreHyperref, solver.CoreLuzMacros,
+	} {
+		forced[id] = true
+	}
+	for _, eng := range reg.All() {
+		values := map[string]any{solver.CoreMicrotype: true, solver.CoreBabelID: "english"}
+		if eng.Has(engines.CapOpenTypeFonts) {
+			values[solver.CoreMainFontID] = "TeX Gyre Pagella"
+		}
+		res, err := solver.NewSolver(cat, reg).SolveWithPageGeometry(
+			solver.SolveInput{EngineID: eng.ID, UserValues: values, Forced: forced, Mode: solver.Batch},
+			workspace.NewDefaultPDFProfile("P", "PDF", "pdf", "C").PageGeometry)
+		if err != nil {
+			t.Fatalf("%s: %v", eng.ID, err)
+		}
+		if eng.Has(engines.CapOpenTypeFonts) != strings.Contains(res.PreambleTex, `\setmainfont`) {
+			t.Fatalf("%s: fonts not as expected:\n%s", eng.ID, res.PreambleTex)
+		}
+		if got := checkEng(eng.ID, res.PreambleTex); got != nil {
+			t.Errorf("%s: %+v\n%s", eng.ID, got, res.PreambleTex)
+		}
+	}
 }
