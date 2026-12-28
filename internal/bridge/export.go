@@ -225,8 +225,9 @@ func (b *ExportBridge) manifest() (*domain.ProjectManifest, error) {
 }
 
 // SaveExportProfiles replaces the export profiles of the open project. Each profile is
-// checked with exporter.ValidateProfile (outputPattern tokens included) and the manifest
-// with workspace.ValidateManifest before the atomic write; any problem is
+// checked with exporter.ValidateProfile (outputPattern tokens included), its slug with
+// workspace.CheckSlug and the manifest with workspace.ValidateManifest before the atomic
+// write; any problem is
 // ERR_VALIDATION_FAILED and nothing is saved. On success project:manifest-updated is
 // published with the saved manifest.
 func (b *ExportBridge) SaveExportProfiles(profiles []domain.ExportProfile) error {

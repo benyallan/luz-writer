@@ -16,7 +16,8 @@ import (
 // workspace.ValidationErrors are returned and neither the disk nor the
 // in-memory manifest changes. An integer of a profile's pluginData outside
 // ±(2^53-1) is refused the same way: the frontend sends every profile back, and
-// would have rounded it (D-47). The slice is deep-copied (preambleValues,
+// would have rounded it (D-47), and so is a slug that workspace.CheckSlug refuses
+// (LW-224). The slice is deep-copied (preambleValues,
 // annotationLayers and pluginData included), so the caller may reuse it
 // afterwards. It returns ErrProjectNotOpen when no project is open.
 func (s *Service) SaveExportProfiles(p []workspace.ExportProfile) error {
@@ -27,7 +28,7 @@ func (s *Service) SaveExportProfiles(p []workspace.ExportProfile) error {
 		return ErrProjectNotOpen
 	}
 
-	if errs := unsafeProfileNumbers(p); len(errs) > 0 {
+	if errs := append(badProfileSlugs(p), unsafeProfileNumbers(p)...); len(errs) > 0 {
 		return errs
 	}
 
@@ -38,6 +39,17 @@ func (s *Service) SaveExportProfiles(p []workspace.ExportProfile) error {
 	}
 	s.manifest = &next
 	return nil
+}
+
+// badProfileSlugs reports the profiles whose slug workspace.CheckSlug refuses.
+func badProfileSlugs(p []workspace.ExportProfile) workspace.ValidationErrors {
+	var errs workspace.ValidationErrors
+	for i, prof := range p {
+		if err := workspace.CheckSlug(prof.Slug); err != nil {
+			errs = append(errs, workspace.ValidationError{Path: fmt.Sprintf("exportProfiles[%d].slug", i), Message: err.Error()})
+		}
+	}
+	return errs
 }
 
 // unsafeProfileNumbers reports, per plugin namespace of each profile, the first number that

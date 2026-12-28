@@ -53,6 +53,34 @@ func TestSlugify_ParityFixture(t *testing.T) {
 		t.Fatalf("read %s (run with -update-slug-parity to create): %v", path, err)
 	}
 	if string(want) != string(data) {
-		t.Fatalf("%s is stale: run go test -run SlugParity -update-slug-parity ./internal/domain/workspace/ and review the diff", path)
+		t.Fatalf("%s is stale: run go test -run Slugify_ParityFixture -update-slug-parity ./internal/domain/workspace/ and review the diff", path)
+	}
+}
+
+// The frontend's hints are tested with the same file (LW-224).
+func TestCheckSlug_RuleFixture(t *testing.T) {
+	data, err := os.ReadFile(filepath.Join("testdata", "slug_rule.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cases []struct {
+		Slug  string `json:"slug"`
+		Valid bool   `json:"valid"`
+	}
+	if err := json.Unmarshal(data, &cases); err != nil {
+		t.Fatal(err)
+	}
+	if len(cases) < 20 {
+		t.Fatalf("%d cases, want the whole file", len(cases))
+	}
+	for _, c := range cases {
+		if err := workspace.CheckSlug(c.Slug); (err == nil) != c.Valid {
+			t.Errorf("CheckSlug(%q) = %v, want valid %v", c.Slug, err, c.Valid)
+		}
+	}
+	for _, title := range slugParityTitles {
+		if err := workspace.CheckSlug(workspace.Slugify(title)); err != nil {
+			t.Errorf("the slug of %q: %v", title, err)
+		}
 	}
 }

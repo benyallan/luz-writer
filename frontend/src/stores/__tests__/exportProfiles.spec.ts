@@ -113,6 +113,17 @@ describe('profileProblems', () => {
     expect(profileProblems(ok, [ok], modes).slug).toBeUndefined()
   })
 
+  // The cases of Go's CheckSlug, which refuses the save (LW-224):
+  // internal/domain/workspace/testdata/slug_rule.json.
+  const slugRule = JSON.parse(
+    readFileSync(resolve(import.meta.dirname, '../../../../internal/domain/workspace/testdata/slug_rule.json'), 'utf8'),
+  ) as { slug: string; valid: boolean }[]
+  it('has the Go slug rule cases', () => expect(slugRule.length).toBeGreaterThan(20))
+  it.each(slugRule.map((c) => [c.slug, c.valid]))('hints a slug as Go checks it: %j valid = %j', (slug, valid) => {
+    const p = profile({ slug })
+    expect(profileProblems(p, [p], modes).slug === undefined).toBe(valid)
+  })
+
   it('hints a duplicate slug and bad slugs', () => {
     const a = profile()
     const b = profile({ id: 'B', slug: 'print' })
