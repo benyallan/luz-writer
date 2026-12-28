@@ -20,9 +20,14 @@ import (
 // no content node.
 const RunnerCode = "PF-RUN-000"
 
-// manifestFile is the project-relative path runner findings about the
+// PreambleCode is the code of what the preamble solver has to say about a
+// profile whose export goes on: an option it switched off, a value it ignored
+// (LW-308). The exporter reports it with the generated preamble.
+const PreambleCode = "PF-PRE-009"
+
+// ManifestFile is the project-relative path runner findings about the
 // composition are reported against.
-const manifestFile = "project.luz.json"
+const ManifestFile = "project.luz.json"
 
 // Suggestions of the runner's own findings.
 const (
@@ -62,10 +67,12 @@ type Reader interface {
 type CompositionResolver func(m domain.ProjectManifest, compositionID string) ([]workspace.ResolvedUnit, error)
 
 // GeneratedFile is one TeX file the exporter would write for a profile:
-// its file name in the build directory and its content.
+// its file name in the build directory and its content. Diagnostics are the
+// findings of the step that made it; the runner adds them to its report.
 type GeneratedFile struct {
-	Name    string
-	Content string
+	Name        string
+	Content     string
+	Diagnostics []PreFlightDiagnostic
 }
 
 // TexAssembler returns the TeX the exporter writes for profile p and the
@@ -172,6 +179,7 @@ func NewRunner(ws Reader, comp CompositionResolver, opts ...Option) *Runner {
 // hold \documentclass and \begin{document} by design): every body file, and the generated preamble (a custom
 // preamble is already checked as written). Diagnostics on generated files
 // carry the file's build-directory name (main.tex, preamble.generated.tex).
+// What the assembler reports about the preamble (PreambleCode) is added.
 //
 // Identical diagnostics (the custom preamble seen by each split unit) are
 // reported once. Run returns an error, and no report, when ctx is done, no
@@ -300,6 +308,7 @@ func (r *Runner) Run(ctx context.Context, profile domain.ExportProfile) (Report,
 		if err != nil {
 			return fail(fmt.Errorf("assemble tex: %w", err))
 		}
+		out = append(out, pre.Diagnostics...)
 		if custom {
 			names := []string{pre.Name}
 			for _, b := range bodies {
@@ -408,7 +417,7 @@ func emptyUnit(compositionID string, u workspace.ResolvedUnit) PreFlightDiagnost
 	return PreFlightDiagnostic{
 		RuleCode:   RunnerCode,
 		Severity:   SeverityWarning,
-		FilePath:   manifestFile,
+		FilePath:   ManifestFile,
 		Message:    msg,
 		Suggestion: runEmptySuggestion,
 	}
@@ -421,7 +430,7 @@ func readCustomPreamble(projectRoot, rel string) (string, *PreFlightDiagnostic) 
 	diag := func(msg, sugg string) *PreFlightDiagnostic {
 		file := rel
 		if file == "" {
-			file = manifestFile
+			file = ManifestFile
 		}
 		return &PreFlightDiagnostic{
 			RuleCode:   astRuleCode,

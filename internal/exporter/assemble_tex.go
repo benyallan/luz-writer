@@ -81,13 +81,25 @@ type TexUnit struct {
 // TexAssembly is the .tex output of one profile: the preamble file every unit \inputs,
 // the unit bodies, and the project-relative asset paths (bookImage assetPath, sorted,
 // unique) to pass to BuildWorkspace.LinkAssets. Inputs are the other project files a custom
-// preamble reads (preflight.CollectTexInputs); see extraInputs.
+// preamble reads (preflight.CollectTexInputs); see extraInputs. Warnings are the issues of the
+// preamble solver, which the export does not stop for.
 type TexAssembly struct {
 	Preamble     []byte
 	PreambleFile string
 	Units        []TexUnit
 	Assets       []string
 	Inputs       []preflight.TexInput
+	Warnings     []preflight.PreFlightDiagnostic
+}
+
+// generated returns a as the preflight runner checks it: the preamble, with the warnings of the
+// solver, and the unit bodies.
+func (a *TexAssembly) generated() (preamble preflight.GeneratedFile, bodies []preflight.GeneratedFile) {
+	bodies = make([]preflight.GeneratedFile, len(a.Units))
+	for i, u := range a.Units {
+		bodies[i] = preflight.GeneratedFile{Name: u.FileName, Content: string(u.Content)}
+	}
+	return preflight.GeneratedFile{Name: a.PreambleFile, Content: string(a.Preamble), Diagnostics: a.Warnings}, bodies
 }
 
 // extraInputs returns the inputs of a that are not among assets, which are placed on their own.
@@ -195,14 +207,14 @@ func AssembleTex(ctx context.Context, p workspace.ExportProfile, projectRoot *os
 	var classTex string
 	switch p.PreambleSource {
 	case workspace.PreambleSourceSolver, workspace.PreambleSourcePluginPreset:
-		out.Preamble, err = solvePreamble(p, s, all, features, book.Language)
+		out.Preamble, out.Warnings, err = solvePreamble(p, s, all, features, book.Language)
 		out.PreambleFile = GeneratedPreambleFile
 	case workspace.PreambleSourceCustomFile:
 		out.Preamble, out.PreambleFile, err = readCustomPreamble(projectRoot, p.CustomPreamblePath)
 		if err == nil {
 			// Files that cannot be read are errors of the preflight that asked for this assembly.
 			out.Inputs, _ = preflight.CollectTexInputs(projectRoot.Name(), string(out.Preamble))
-			classTex, err = classPreamble(p, s)
+			classTex, out.Warnings, err = classPreamble(p, s)
 		}
 	default:
 		err = fmt.Errorf("%w: preambleSource: unknown %q", ErrInvalidProfile, p.PreambleSource)
@@ -368,10 +380,10 @@ func (h *headingLevels) place(depth int, doc ast.NodeDocument) int {
 }
 
 // solvePreamble renders the generated preamble of a solver or plugin_preset profile. language
-// is the project's defaultLanguage (D-43).
-func solvePreamble(p workspace.ExportProfile, s *solver.Solver, docs []ast.Document, features texgen.FeatureSet, language string) ([]byte, error) {
+// is the project's defaultLanguage (D-43). The issues of the solver are returned as warnings.
+func solvePreamble(p workspace.ExportProfile, s *solver.Solver, docs []ast.Document, features texgen.FeatureSet, language string) ([]byte, []preflight.PreFlightDiagnostic, error) {
 	if s == nil {
-		return nil, errors.New("exporter: assemble tex: nil solver for a solver preamble")
+		return nil, nil, errors.New("exporter: assemble tex: nil solver for a solver preamble")
 	}
 	forced := solver.DetectFeatures(docs)
 	names := make([]string, 0, len(features))
@@ -382,7 +394,7 @@ func solvePreamble(p workspace.ExportProfile, s *solver.Solver, docs []ast.Docum
 	for _, f := range names {
 		id, ok := featureOptions[f]
 		if !ok {
-			return nil, fmt.Errorf("%w: %q", ErrUnknownTexFeature, f)
+			return nil, nil, fmt.Errorf("%w: %q", ErrUnknownTexFeature, f)
 		}
 		forced[id] = true
 	}
@@ -394,29 +406,47 @@ func solvePreamble(p workspace.ExportProfile, s *solver.Solver, docs []ast.Docum
 		Language:   language,
 	}, p.PageGeometry)
 	if err != nil {
-		return nil, fmt.Errorf("exporter: assemble tex: preamble of profile %s: %w", p.ID, err)
+		return nil, nil, fmt.Errorf("exporter: assemble tex: preamble of profile %s: %w", p.ID, err)
 	}
-	return []byte(res.PreambleTex), nil
+	return []byte(res.PreambleTex), solverWarnings(p, res.Issues), nil
+}
+
+// solverWarnings returns the issues of a solve that succeeded as warnings of the export of p
+// (LW-308). An issue of error severity is a warning too: the preamble was rendered without the
+// part it is about.
+func solverWarnings(p workspace.ExportProfile, issues []solver.ValidationIssue) []preflight.PreFlightDiagnostic {
+	var out []preflight.PreFlightDiagnostic
+	for _, i := range issues {
+		out = append(out, preflight.PreFlightDiagnostic{
+			RuleCode:   preflight.PreambleCode,
+			Severity:   preflight.SeverityWarning,
+			FilePath:   preflight.ManifestFile,
+			Message:    fmt.Sprintf("preamble of profile %q: %s", p.Name, i.Message),
+			Suggestion: "open the profile and check its preamble options",
+		})
+	}
+	return out
 }
 
 // classPreamble renders the class lines of a custom_file profile (D-37): the solver's
 // class/global category from p.PreambleValues, with \documentclass{book} first when it
-// renders no \documentclass.
-func classPreamble(p workspace.ExportProfile, s *solver.Solver) (string, error) {
+// renders no \documentclass. The issues of the solver are returned as warnings.
+func classPreamble(p workspace.ExportProfile, s *solver.Solver) (string, []preflight.PreFlightDiagnostic, error) {
 	if s == nil {
-		return "", errors.New("exporter: assemble tex: nil solver for the class of a custom_file preamble")
+		return "", nil, errors.New("exporter: assemble tex: nil solver for the class of a custom_file preamble")
 	}
 	res, err := s.SolveClassBand(p.EngineID, p.PreambleValues)
 	if err != nil {
-		return "", fmt.Errorf("exporter: assemble tex: class of profile %s: %w", p.ID, err)
+		return "", nil, fmt.Errorf("exporter: assemble tex: class of profile %s: %w", p.ID, err)
 	}
+	warnings := solverWarnings(p, res.Issues)
 	switch n := strings.Count(res.PreambleTex, `\documentclass`); n {
 	case 0:
-		return `\documentclass{` + defaultDocumentClass + "}\n" + res.PreambleTex, nil
+		return `\documentclass{` + defaultDocumentClass + "}\n" + res.PreambleTex, warnings, nil
 	case 1:
-		return res.PreambleTex, nil
+		return res.PreambleTex, warnings, nil
 	default:
-		return "", fmt.Errorf("%w: the class/global category of profile %s renders %d \\documentclass lines", ErrInvalidAssembly, p.ID, n)
+		return "", nil, fmt.Errorf("%w: the class/global category of profile %s renders %d \\documentclass lines", ErrInvalidAssembly, p.ID, n)
 	}
 }
 

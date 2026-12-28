@@ -55,11 +55,8 @@ func (pp *ProjectPreflight) Run(ctx context.Context, p workspace.ExportProfile) 
 		if err != nil {
 			return preflight.GeneratedFile{}, nil, err
 		}
-		bodies := make([]preflight.GeneratedFile, len(asm.Units))
-		for i, u := range asm.Units {
-			bodies[i] = preflight.GeneratedFile{Name: u.FileName, Content: string(u.Content)}
-		}
-		return preflight.GeneratedFile{Name: asm.PreambleFile, Content: string(asm.Preamble)}, bodies, nil
+		preamble, bodies := asm.generated()
+		return preamble, bodies, nil
 	}
 	return preflight.NewRunner(pp.ws, pp.comp, preflight.WithTexAssembler(assemble)).Run(ctx, p)
 }
