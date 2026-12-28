@@ -19,8 +19,7 @@ var texEscapes = []struct{ seq, lit string }{
 	{`\textquotedbl{}`, `"`},
 	{`\textquotesingle{}`, `'`},
 	{`\textasciigrave{}`, "`"},
-	{`\kern0pt{}`, ""}, // D-18 break between two hyphens of a run: no text
-	{`\kern0pt`, ""},   // D-18 ligature break: no text
+	{`\kern0pt`, ""}, // D-18 ligature break: no text
 	{`\{`, `{`},
 	{`\}`, `}`},
 	{`\$`, `$`},
@@ -39,8 +38,8 @@ var ligaturePairs = []string{"--", "<<", ">>", ",,", "!`", "?`"}
 // for no text), or if any reserved character, ASCII quote, brace or control
 // character appears unescaped. The one group allowed is a hyphen run,
 // \mbox{-\kern0pt{}-…}: two or more hyphens separated by \kern0pt{}, with no
-// hyphen right before or after the box (D-18, LW-199). On success it returns
-// the literal text the output stands for.
+// hyphen right before or after the box (D-18, LW-199); \kern0pt{} is an error
+// anywhere else. On success it returns the literal text the output stands for.
 func decodeTeX(out string) (string, error) {
 	var lit strings.Builder
 	for i := 0; i < len(out); {
@@ -132,6 +131,24 @@ func normaliseText(s string) string {
 		}
 		return r
 	}, s)
+}
+
+// What the hyphen box protects from must not decode, or fuzzing would not see it lost (LW-223).
+func TestDecodeTeX_HyphenBreakOnlyInABox(t *testing.T) {
+	for _, bad := range []string{
+		`-\kern0pt{}-`, `a\kern0pt{}b`, `\kern0pt{}`, `\mbox{-\kern0pt{}-}\kern0pt{}`, `\mbox{-}`, `\mbox{a\kern0pt{}-}`,
+	} {
+		if lit, err := decodeTeX(bad); err == nil {
+			t.Errorf("decodeTeX(%q) = %q, want an error", bad, lit)
+		}
+	}
+	for out, want := range map[string]string{
+		`a\mbox{-\kern0pt{}-\kern0pt{}-}b`: "a---b", `<\kern0pt<`: "<<", `,\kern0pt,\{\}`: ",,{}",
+	} {
+		if lit, err := decodeTeX(out); err != nil || lit != want {
+			t.Errorf("decodeTeX(%q) = %q, %v, want %q", out, lit, err, want)
+		}
+	}
 }
 
 // FuzzEscapeTeX asserts that no input can produce an unescaped command start,

@@ -38,8 +38,9 @@ var texDimension = regexp.MustCompile(`^-?(\d+(\.\d*)?|\.\d+)(pt|mm|cm|in|bp|pc|
 //     fontspec, which reads it as a name and never typesets it, so EscapeTeX's
 //     quote and ligature mappings would change the name ("My_Font.otf" would
 //     become "My\_Font.otf"). A value holding a TeX special character
-//     (\ { } % # $ & ^ ~) or a control character is refused instead (D-33,
-//     amended by LW-199);
+//     (\ { } % # $ & ^ ~), a control character, a Unicode format character
+//     (such as U+200B) or invalid UTF-8 is refused instead (D-33, amended by
+//     LW-199);
 //   - number: a finite number (int, float or json.Number), returned as float64;
 //   - dimension: a TeX dimension string such as "12pt" or "-1.5mm".
 //
