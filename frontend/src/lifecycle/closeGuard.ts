@@ -1,8 +1,10 @@
 // Close guard (LW-204, LW-278): when the user closes the window or quits, Go's OnBeforeClose holds
 // the close and emits BEFORE_CLOSE_EVENT (a Wails runtime event, not an EventHub topic). The guard
-// flushes the pending document saves, waiting at most FLUSH_TIMEOUT_MS, then answers:
+// flushes the pending document saves and lets a running settings save end, waiting at most
+// FLUSH_TIMEOUT_MS, then answers:
 // - CLOSE_READY_EVENT when nothing is left unsaved: Go quits the app;
-// - CLOSE_HELD_EVENT when some text is: the app stays open and the author is asked (QuitDialog).
+// - CLOSE_HELD_EVENT when text could not be saved or project settings have unsaved changes: the
+//   app stays open and the author is asked (QuitDialog).
 //   A later close request saves and asks again.
 // If this window never answers, Go quits on its own after its grace period (internal/app closeGrace).
 // Once subscribed, the guard emits CLOSE_GUARD_READY_EVENT: until Go has it, no window can
@@ -30,7 +32,7 @@ export interface CloseGuardDeps {
   on: (name: string, cb: () => void) => () => void
   /** Emits a Wails runtime event to Go. */
   emit: (name: string) => void
-  /** Saves every pending document (documents store flushAll). */
+  /** Saves every pending document (flushAll) and waits for running settings saves (settingsSaved). */
   flush: () => Promise<void>
   /** What is still not saved (documents store unsaved, and unsavedSettings). */
   unsaved: () => UnsavedText[]
@@ -40,11 +42,11 @@ export interface CloseGuardDeps {
 export interface CloseGuard {
   /** From the close request until the app quits or the author stays: no typing meanwhile. */
   closing: Readonly<ShallowRef<boolean>>
-  /** The texts to ask the author about; empty when there is nothing to ask. */
+  /** The texts and settings to ask the author about; empty when there is nothing to ask. */
   asking: Readonly<ShallowRef<UnsavedText[]>>
   /** The author's answer: keep the app open. */
   stay: () => void
-  /** The author's answer: quit and lose those texts. */
+  /** The author's answer: quit and lose those texts and settings. */
   quitAnyway: () => void
   uninstall: () => void
 }

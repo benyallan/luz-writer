@@ -89,6 +89,46 @@ describe('App', () => {
     expect(listeners.size).toBe(0)
   })
 
+  it('lets a running settings save end before it asks or quits (LW-289)', async () => {
+    const listeners = new Map<string, () => void>()
+    const emitted: string[] = []
+    vi.stubGlobal('runtime', {
+      EventsOnMultiple: (name: string, cb: () => void) => {
+        listeners.set(name, cb)
+        return () => listeners.delete(name)
+      },
+      EventsEmit: (name: string) => emitted.push(name),
+    })
+    let saved = () => {}
+    setTransport({
+      call: (method: string) =>
+        method === 'ProjectBridge.SaveCompositions'
+          ? new Promise((resolve) => { saved = () => resolve(undefined as never) })
+          : Promise.reject({ code: 'ERR_PROJECT_NOT_OPEN', message: 'no project is open' }),
+      on: () => () => {},
+    })
+    const pinia = createPinia()
+    setActivePinia(pinia)
+    const wrapper = mount(App, { global: { plugins: [pinia] } })
+    try {
+      await flushPromises()
+      const compositions = useCompositionsStore()
+      compositions.touch()
+      void compositions.save()
+      listeners.get('app:before-close')!()
+      await flushPromises()
+      expect(emitted.at(-1)).toBe('app:close-guard-ready')
+
+      saved()
+      await flushPromises()
+      expect(emitted.at(-1)).toBe('app:close-ready')
+      expect(wrapper.find('[data-testid="luz-quit-dialog"]').exists()).toBe(false)
+    } finally {
+      wrapper.unmount()
+      vi.unstubAllGlobals()
+    }
+  })
+
   it('closes the open project and opens another one from the status bar (LW-283)', async () => {
     const manifest = (projectId: string, title: string) =>
       ({ projectId, title, tree: [], compositions: [], exportProfiles: [] }) as unknown as ProjectManifest

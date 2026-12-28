@@ -289,6 +289,28 @@ describe('CompositionsEditor', () => {
     expect(t.saves()[0]![0]!.name).toBe('Mine')
   })
 
+  it('selects another composition when a second editor deletes the selected one (LW-289)', async () => {
+    mountEditor(manifest([ALL, { ...ALL, id: '01JTWO00000000000000000000', name: 'Two' }]))
+    const other = mount(CompositionsEditor)
+    const click = (e: VueWrapper, id: string) => e.get(`[data-testid="luz-composition-${id}"]`).trigger('click')
+    const name = (e: VueWrapper) => (e.get('[data-testid="luz-composition-name"]').element as HTMLInputElement).value
+    try {
+      expect([name(w), name(other)]).toEqual(['Whole book', 'Whole book'])
+      await click(other, 'delete')
+      await click(other, 'delete')
+      expect([name(w), name(other)]).toEqual(['Two', 'Two'])
+
+      // The last one goes, and a new one comes.
+      await click(other, 'delete')
+      await click(other, 'delete')
+      expect(w.find('[data-testid="luz-composition-name"]').exists()).toBe(false)
+      await click(other, 'add')
+      expect(name(w)).toBe(name(other))
+    } finally {
+      other.unmount()
+    }
+  })
+
   it('refuses to close the project until the changes are saved or reverted (LW-285)', async () => {
     mountEditor()
     const store = useWorkspaceStore()

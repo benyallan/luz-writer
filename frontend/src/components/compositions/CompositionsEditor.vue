@@ -30,11 +30,15 @@ const selectedId = ref<string | null>(null)
 const pendingDelete = ref<string | null>(null)
 
 // The list was replaced (a revert, a new manifest, another project), not edited.
+watch(draft, () => {
+  pendingDelete.value = null
+})
+// The first composition is selected when the selected one is gone, which another editor of the
+// same draft can also cause.
 watch(
-  draft,
-  () => {
-    pendingDelete.value = null
-    if (!draft.value.some((c) => c.id === selectedId.value)) selectedId.value = draft.value[0]?.id ?? null
+  () => (draft.value.find((c) => c.id === selectedId.value) ?? draft.value[0])?.id ?? null,
+  (id) => {
+    selectedId.value = id
   },
   { immediate: true },
 )

@@ -20,7 +20,7 @@ import { useLayoutStore } from './stores/layout'
 import { useDocumentsStore } from './stores/documents'
 import { useThemeStore } from './stores/theme'
 import { installCloseGuard, type CloseGuard } from './lifecycle/closeGuard'
-import { unsavedSettings } from './lifecycle/unsavedSettings'
+import { settingsSaved, unsavedSettings } from './lifecycle/unsavedSettings'
 
 registerTabKind('node-editor', NodeEditorTab)
 registerTabKind('export-profiles', ExportProfilesManager)
@@ -63,7 +63,13 @@ onMounted(() => {
   void workspace.init()
   const lifecycle = wailsAppLifecycle()
   if (lifecycle) {
-    closeGuard.value = installCloseGuard({ ...lifecycle, flush: () => documents.flushAll(), unsaved: () => [...documents.unsaved(), ...unsavedSettings()] })
+    closeGuard.value = installCloseGuard({
+      ...lifecycle,
+      flush: async () => {
+        await Promise.allSettled([documents.flushAll(), settingsSaved()])
+      },
+      unsaved: () => [...documents.unsaved(), ...unsavedSettings()],
+    })
   }
 })
 

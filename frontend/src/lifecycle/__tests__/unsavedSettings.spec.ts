@@ -4,7 +4,7 @@ import { setTransport } from '../../bridge'
 import { useCompositionsStore } from '../../stores/compositions'
 import { useEngineConfigStore } from '../../stores/engineConfig'
 import { useExportProfilesStore } from '../../stores/exportProfiles'
-import { unsavedSettings } from '../unsavedSettings'
+import { settingsSaved, unsavedSettings } from '../unsavedSettings'
 
 beforeEach(() => {
   setTransport({ call: () => Promise.resolve(undefined as never), on: () => () => {} })
@@ -23,4 +23,19 @@ it('names each kind of settings with unsaved changes (LW-285)', () => {
   expect(titles()).toEqual(['Compositions', 'Export profiles', 'Typesetting defaults'])
   useCompositionsStore().revert()
   expect(titles()).toEqual(['Export profiles', 'Typesetting defaults'])
+})
+
+it('waits for every running settings save, and only for those (LW-289)', async () => {
+  const stores = [useCompositionsStore(), useExportProfilesStore(), useEngineConfigStore()]
+  await settingsSaved()
+  for (const s of stores) s.saving = true
+  let done = false
+  void settingsSaved().then(() => { done = true })
+  for (const s of stores) {
+    await Promise.resolve()
+    expect(done).toBe(false)
+    s.saving = false
+  }
+  await Promise.resolve()
+  expect(done).toBe(true)
 })
