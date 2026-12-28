@@ -1,2 +1,2 @@
-% features: none
+% features: hyperref
 \texorpdfstring{\leavevmode\\{}}{ }Title

@@ -52,8 +52,10 @@ func (e *BlockError) Error() string {
 
 func (e *BlockError) Unwrap() error { return e.Err }
 
-// blockFunc renders one block node owned by another file of this package.
-type blockFunc func(e *Emitter, n ast.Node) (string, FeatureSet, error)
+// blockFunc renders one block node owned by another file of this package. path
+// is where n sits in the block given to EmitBlock ("" for that block itself);
+// a *BlockError it returns carries the full path of the failing node.
+type blockFunc func(e *Emitter, n ast.Node, path string) (string, FeatureSet, error)
 
 // extraBlocks maps the block types this file does not own (sceneBreak,
 // bookImage, lists and tables: LW-026, nodes_extra.go) to their emitters, so
@@ -147,7 +149,7 @@ func (e *Emitter) blockTeX(n ast.Node, path string, fs FeatureSet) (string, erro
 		return e.coreBlockTeX(n, path, fs)
 	}
 	if f := extraBlocks[n.Type]; f != nil {
-		tex, extra, err := f(e, n)
+		tex, extra, err := f(e, n, path)
 		if err != nil {
 			var be *BlockError
 			if errors.As(err, &be) {
@@ -225,10 +227,6 @@ func (e *Emitter) sectionTeX(n ast.Node, path string, a blockAttrs, cmd string, 
 		return "", err
 	}
 	plain := PlainText(n.Content)
-	if hasBreak(n.Content) {
-		// EmitHeadingInline writes \texorpdfstring for a hardBreak.
-		fs[FeatureHyperref] = true
-	}
 	if a.color != "" {
 		fs[FeatureXcolor] = true
 		fs[FeatureHyperref] = true
@@ -272,7 +270,7 @@ func (e *Emitter) textBodyTeX(n ast.Node, path string, a blockAttrs, fs FeatureS
 	if body == "" && prefix == "" {
 		return "", nil
 	}
-	return wrapRole(n, a, prefix+body), nil
+	return wrapRole(n, a, prefix+body, fs), nil
 }
 
 // containerTeX renders a blockquote or semanticContainer and its children.
@@ -298,7 +296,7 @@ func (e *Emitter) containerTeX(n ast.Node, path string, a blockAttrs, fs Feature
 	if body == "" && a.role == ast.RoleNone && n.Type == ast.NodeSemanticContainer {
 		return "", nil
 	}
-	return wrapRole(n, a, body), nil
+	return wrapRole(n, a, body, fs), nil
 }
 
 // bodyPrefix is the anchor and TOC entry placed at the start of a body block.
@@ -322,18 +320,21 @@ func bodyPrefix(n ast.Node, a blockAttrs, fs FeatureSet) string {
 }
 
 // wrapRole puts a body block in the environment of its role.
-func wrapRole(n ast.Node, a blockAttrs, body string) string {
+func wrapRole(n ast.Node, a blockAttrs, body string, fs FeatureSet) string {
 	open, end := "", ""
 	switch a.role {
 	case ast.RoleEpigraph:
+		fs[FeatureLuzMacros] = true
 		open, end = `\begin{luzepigraph}`, `\end{luzepigraph}`
 	case ast.RoleVerse:
+		fs[FeatureLuzMacros] = true
 		open, end = `\begin{luzverse}`, `\end{luzverse}`
 	case ast.RoleNone:
 		if n.Type == ast.NodeBlockquote {
 			open, end = `\begin{quote}`, `\end{quote}`
 		}
 	default: // plugin role
+		fs[FeatureLuzMacros] = true
 		open, end = `\begin{luzblock}{`+EscapeTeX(a.role)+`}`, `\end{luzblock}`
 	}
 	if open == "" {
@@ -387,15 +388,6 @@ func needsShortTitle(nodes []ast.Node) bool {
 			if m.Type == ast.MarkExternalLink || m.Type == ast.MarkCrossRef {
 				return true
 			}
-		}
-	}
-	return false
-}
-
-func hasBreak(nodes []ast.Node) bool {
-	for _, c := range nodes {
-		if c.Type == ast.NodeHardBreak {
-			return true
 		}
 	}
 	return false

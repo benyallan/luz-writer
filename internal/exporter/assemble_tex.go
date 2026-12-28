@@ -48,8 +48,7 @@ var ErrInvalidAssembly = errors.New("exporter: invalid tex assembly")
 // featureOptions maps each feature name texgen records (EmitDocument's FeatureSet) to the
 // hidden core preamble option its macros need. The solver's AST detector covers most of
 // them already; annotation layers (endnotes, marginnote) depend on the export profile and
-// are only known from texgen. luz_macros is listed ahead of LW-145, which adds that
-// feature to texgen.
+// are only known from texgen.
 var featureOptions = map[string]string{
 	texgen.FeatureXcolor:     solver.CoreXcolor,
 	texgen.FeatureUlem:       solver.CoreUlem,
@@ -59,7 +58,7 @@ var featureOptions = map[string]string{
 	texgen.FeatureTabularx:   solver.CoreTabularx,
 	texgen.FeatureEndnotes:   solver.CoreEndnotes,
 	texgen.FeatureMarginnote: solver.CoreMarginnotes,
-	"luz_macros":             solver.CoreLuzMacros,
+	texgen.FeatureLuzMacros:  solver.CoreLuzMacros,
 }
 
 // inputFileName is the set of preamble base names AssembleTex accepts in \input{…}:

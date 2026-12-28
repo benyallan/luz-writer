@@ -233,7 +233,7 @@ func TestEmitDocument_Spec02Example(t *testing.T) {
 	}
 	goldenCompare(t, filepath.Join("testdata", "extra", "spec02-example.golden"), goldenText(body, fs))
 
-	wantFS := []string{FeatureBooktabs, FeatureGraphicx, FeatureHyperref, FeatureTabularx, FeatureXcolor}
+	wantFS := []string{FeatureBooktabs, FeatureGraphicx, FeatureHyperref, FeatureLuzMacros, FeatureTabularx, FeatureXcolor}
 	if got := fs.Sorted(); !slices.Equal(got, wantFS) {
 		t.Errorf("features = %v, want %v", got, wantFS)
 	}
@@ -311,9 +311,9 @@ func TestEmitDocument_ExtraLiteral(t *testing.T) {
 		fs     []string
 	}{
 		{"footnote glued", []ast.Node{para(nil, txt("word"), fnote(txt("n")), txt(" next"))}, "word\\footnote{n} next\n", nil},
-		{"scene asterism", []ast.Node{sceneBreak("asterism")}, "\\luzscenebreak{asterism}\n", nil},
-		{"scene blank", []ast.Node{sceneBreak("blank")}, "\\luzscenebreak{blank}\n", nil},
-		{"scene line", []ast.Node{sceneBreak("line")}, "\\luzscenebreak{line}\n", nil},
+		{"scene asterism", []ast.Node{sceneBreak("asterism")}, "\\luzscenebreak{asterism}\n", []string{FeatureLuzMacros}},
+		{"scene blank", []ast.Node{sceneBreak("blank")}, "\\luzscenebreak{blank}\n", []string{FeatureLuzMacros}},
+		{"scene line", []ast.Node{sceneBreak("line")}, "\\luzscenebreak{line}\n", []string{FeatureLuzMacros}},
 		{"image full", []ast.Node{img("assets/a.png", "Cap", 80, "f")},
 			"\\begin{figure}[htbp]\n\\centering\n\\includegraphics[width=0.8\\linewidth]{assets/a.png}\n\\caption{Cap}\n\\label{f}\n\\end{figure}\n",
 			[]string{FeatureGraphicx}},
@@ -368,7 +368,11 @@ func TestEmitDocument_FeatureSetExact(t *testing.T) {
 		blocks []ast.Node
 		want   []string
 	}{
-		{"plain", []ast.Node{para(nil, txt("x")), sceneBreak("line"), bullets(li("a"))}, []string{}},
+		{"plain", []ast.Node{para(nil, txt("x")), bullets(li("a"))}, []string{}},
+		{"nested scene break", []ast.Node{quote(nil, sceneBreak("line"))}, []string{FeatureLuzMacros}},
+		{"span role in a cell", []ast.Node{table(row(td(para(nil, txt("x", span("aside", nil, nil))))))}, []string{FeatureBooktabs, FeatureLuzMacros, FeatureTabularx}},
+		{"heading break", []ast.Node{head(1, nil, txt("a"), hardBreak(), txt("b"))}, []string{FeatureHyperref}},
+		{"break in a heading footnote", []ast.Node{head(1, nil, txt("a"), fnote(txt("n"), hardBreak(), txt("m")))}, []string{}},
 		{"nested image", []ast.Node{quote(nil, bullets(item(para(nil, txt("x")), img("assets/a.png", "c", nil, nil))))}, []string{FeatureGraphicx}},
 		{"nested table", []ast.Node{container(nil, table(row(tdText("x"))))}, []string{FeatureBooktabs, FeatureTabularx}},
 		{"footnote marks", []ast.Node{para(nil, txt("x"), fnote(txt("u", under), txt("c", span(nil, "#112233", nil))))}, []string{FeatureUlem, FeatureXcolor}},
@@ -442,6 +446,17 @@ func TestEmitDocument_Errors(t *testing.T) {
 		{"colspan", []ast.Node{table(row(ast.Node{Type: ast.NodeTableCell, Attrs: attrs{"colspan": 2}}))}, ErrInvalidBlockAttr, "colspan", "content[0].content[0].content[0]"},
 		{"rowspan", []ast.Node{table(row(ast.Node{Type: ast.NodeTableHeader, Attrs: attrs{"rowspan": 3.0}}))}, ErrInvalidBlockAttr, "rowspan", "content[0].content[0].content[0]"},
 		{"image in cell", []ast.Node{table(row(td(bullets(item(para(nil), img("assets/a.png", nil, nil, nil))))))}, ErrUnsupportedBlock, "", "content[0].content[0].content[0].content[0].content[0].content[1]"},
+		// Below a container the path still starts at the document (LW-145).
+		{"scene break in quote", []ast.Node{para(nil), quote(nil, para(nil), sceneBreak("stars"))}, ErrInvalidBlockAttr, "ornament", "content[1].content[1]"},
+		{"asset in container", []ast.Node{container(nil, img("/abs/x.png", nil, nil, nil))}, ErrInvalidBlockAttr, "assetPath", "content[0].content[0]"},
+		{"width in container", []ast.Node{container(nil, img("assets/a.png", nil, 0, nil))}, ErrInvalidBlockAttr, "widthPercent", "content[0].content[0]"},
+		{"empty list in quote", []ast.Node{quote(nil, bullets())}, ErrUnsupportedBlock, "", "content[0].content[0]"},
+		{"start in quote", []ast.Node{quote(nil, ordered("3", li("a")))}, ErrInvalidBlockAttr, "start", "content[0].content[0]"},
+		{"bad mark in list in quote", []ast.Node{quote(nil, para(nil), bullets(li("a"), item(para(nil, txt("x", mk("blink"))))))}, ErrInvalidMark, "", "content[0].content[1].content[1].content[0]"},
+		{"list in list", []ast.Node{bullets(item(para(nil, txt("x")), bullets(para(nil))))}, ErrUnsupportedBlock, "", "content[0].content[0].content[1].content[0]"},
+		{"empty table in quote", []ast.Node{quote(nil, table())}, ErrUnsupportedBlock, "", "content[0].content[0]"},
+		{"table two containers deep", []ast.Node{para(nil), quote(nil, para(nil), container(nil, para(nil), table(row(tdText("x")), row(tdText("y"), para(nil)))))},
+			ErrUnsupportedBlock, "", "content[1].content[1].content[1].content[1].content[1]"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

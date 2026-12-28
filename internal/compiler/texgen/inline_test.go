@@ -237,14 +237,14 @@ func TestEmitInline_FeatureSetExact(t *testing.T) {
 	}{
 		{"none", []ast.Node{txt("plain")}, nil},
 		{"bold italic code sup sub", []ast.Node{txt("x", bold, italic, code, sup, sub)}, nil},
-		{"span role only", []ast.Node{txt("x", span("aside", nil, nil))}, nil},
+		{"span role only", []ast.Node{txt("x", span("aside", nil, nil))}, []string{FeatureLuzMacros}},
 		{"underline", []ast.Node{txt("x", under)}, []string{FeatureUlem}},
 		{"strike", []ast.Node{txt("x", strike)}, []string{FeatureUlem}},
 		{"textColor", []ast.Node{txt("x", span(nil, "#000000", nil))}, []string{FeatureXcolor}},
 		{"span anchor", []ast.Node{txt("x", span(nil, nil, "a"))}, []string{FeatureHyperref}},
 		{"externalLink", []ast.Node{txt("x", link("https://e.x"))}, []string{FeatureHyperref}},
 		{"crossRef", []ast.Node{txt("x", xref("a", "section-number"))}, []string{FeatureHyperref}},
-		{"all", []ast.Node{txt("x", allMarks()...)}, []string{FeatureHyperref, FeatureUlem, FeatureXcolor}},
+		{"all", []ast.Node{txt("x", allMarks()...)}, []string{FeatureHyperref, FeatureLuzMacros, FeatureUlem, FeatureXcolor}},
 		{"hardBreak and anchor", []ast.Node{txt("x"), hardBreak(), anchorNode("n")}, nil},
 		// The page reference replaces the text; underline is not shared by every run, so it is not emitted.
 		{"dropped inner mark", []ast.Node{txt("1", under, xref("a", "page-number")), txt("2", xref("a", "page-number"))}, []string{FeatureHyperref}},

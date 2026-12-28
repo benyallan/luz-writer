@@ -341,10 +341,10 @@ func TestEmitBlock_ExtraBlocks(t *testing.T) {
 	t.Cleanup(func() { extraBlocks = saved })
 	sentinel := errors.New("boom")
 	extraBlocks = map[string]blockFunc{
-		ast.NodeSceneBreak: func(*Emitter, ast.Node) (string, FeatureSet, error) {
+		ast.NodeSceneBreak: func(*Emitter, ast.Node, string) (string, FeatureSet, error) {
 			return `\luzscenebreak{asterism}`, FeatureSet{"custom": true}, nil
 		},
-		ast.NodeBookImage: func(*Emitter, ast.Node) (string, FeatureSet, error) { return "", nil, sentinel },
+		ast.NodeBookImage: func(*Emitter, ast.Node, string) (string, FeatureSet, error) { return "", nil, sentinel },
 	}
 	var e Emitter
 	if err := e.EmitBlock(quote(nil, para(nil, txt("A")), ast.Node{Type: ast.NodeSceneBreak})); err != nil {

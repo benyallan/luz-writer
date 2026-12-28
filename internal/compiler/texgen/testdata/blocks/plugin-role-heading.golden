@@ -1,4 +1,4 @@
-% features: none
+% features: luz_macros
 \begin{luzblock}{com.example.sidebar-title}
 Sidebar
 \end{luzblock}

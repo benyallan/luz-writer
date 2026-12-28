@@ -1,4 +1,4 @@
-% features: hyperref
+% features: hyperref,luz_macros
 \begin{luzepigraph}
 \phantomsection\label{ep-1}Anchored epigraph.
 \end{luzepigraph}
