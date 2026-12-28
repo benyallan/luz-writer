@@ -28,6 +28,19 @@ with SCAD. Newest batch first. Update it at the end of every batch, in a few lin
 
 ## Batches
 
+### Batch 45: 2026-12-28 (03:14 to 04:34), order of the anchors and defaults that could not be saved
+- **PRs:** #315, #316 (2 code; +71 / -9)
+- **Cards closed:** LW-144, LW-312; new: none
+- **Decisions:** no-break spaces stay in the text of an anchor, except at its ends, as the card asked. The number check is the one the
+  save uses, not a copy.
+- **Challenges and reviews:** both approved first time, with one nit each that changes nothing in the app; 7 mutations, all caught.
+  - The reviewer compared old and new code on 60,000 random documents: the anchors were the same, and only the order changed, in
+    documents with footnotes.
+  - A side effect seen by the author: in an EPUB, a cross-reference that shows the title of its target keeps the no-break spaces.
+- **Effort:** about 79 min of wall-clock time, about 76 of them after the PRs were open, mostly waiting for a macOS machine (four
+  attempts of #315 and two of #316 got none); 29 API calls; output 24 k / cache write 0.71 M / cache read 7.3 M
+- **Not verified:** the app's screens do not use the list of anchors yet, so its new order was seen only in tests
+
 ### Batch 44: 2026-12-28 (02:35 to 03:14), a test that depended on speed and the defaults of properties
 - **PRs:** #312, #313 (2 code; +117 / -8)
 - **Cards closed:** LW-136, LW-311; new: LW-312
