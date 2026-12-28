@@ -39,5 +39,13 @@
     "vitest": "^5.1.2",
     "vue-eslint-parser": "^10.5.1",
     "vue-tsc": "^3.4.0"
+  },
+  "overrides": {
+    "js-beautify": {
+      "glob": "14.0.9"
+    },
+    "editorconfig": {
+      "minimatch": "11.0.10"
+    }
   }
 }
