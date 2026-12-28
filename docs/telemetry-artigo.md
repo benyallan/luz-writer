@@ -28,6 +28,19 @@ with SCAD. Newest batch first. Update it at the end of every batch, in a few lin
 
 ## Batches
 
+### Batch 39: 2026-12-27 23:44 to 2026-12-28 00:03, stricter preamble options and two flaky-test cards
+- **PRs:** #295, #296 (2 code; +169 / -3)
+- **Cards closed:** LW-130, LW-134, LW-137, LW-221, LW-233; new: none
+- **Decisions:** three cards that change one function went into one PR, although they were written to run apart
+- **Challenges and reviews:** #296 approved first time; #295 approved at the second round.
+  - The first #295 refused a number default for a choice written as text, which the solver accepts on purpose. The author's own test stated the
+    wrong rule, so tests and 13 caught mutations all agreed with the mistake; the reviewer found it by reading the function next to it.
+  - LW-233 and half of LW-221 had been solved by earlier batches while the cards stayed open. They were closed by running their acceptance
+    checks, with no change.
+- **Effort:** about 20 min of wall-clock time, much of it waiting for macOS machines; no human prompt; 36 API calls; output 36 k /
+  cache write 0.30 M / cache read 8.1 M
+- **Not verified:** `CreateNode` publishes its event on its own and has only the concurrency test
+
 ### Batch 38: 2026-12-27 (23:23 to 23:43), ending with a dialog open and four small leftovers
 - **PRs:** #292, #293 (2 code; +258 / -25)
 - **Cards closed:** LW-281, LW-269; new: none
