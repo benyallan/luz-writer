@@ -472,7 +472,9 @@ func TestService_FailedReopenKeepsTheProjectOpen(t *testing.T) {
 }
 
 // LW-284: windows load and save a chapter while the project is opened again and again. Every save
-// that was accepted must still be in the file at the end.
+// that was accepted must still be in the file at the end. The project is opened again after an
+// accepted save, not on a clock: a re-open refuses the saves under way, so on a slow machine a
+// clock can refuse them all and leave nothing to check (LW-311).
 func TestService_ReopenLosesNoAcceptedSave(t *testing.T) {
 	t.Parallel()
 	s, dir, m := createProject(t)
@@ -482,6 +484,7 @@ func TestService_ReopenLosesNoAcceptedSave(t *testing.T) {
 	var wg sync.WaitGroup
 	var mu sync.Mutex
 	var accepted []string
+	saved := make(chan struct{}, 1) // some save was accepted since the last re-open
 	for w := range writers {
 		wg.Add(1)
 		go func() {
@@ -507,23 +510,29 @@ func TestService_ReopenLosesNoAcceptedSave(t *testing.T) {
 				mu.Lock()
 				accepted = append(accepted, text)
 				mu.Unlock()
+				select {
+				case saved <- struct{}{}:
+				default:
+				}
 			}
 		}()
 	}
 	done := make(chan struct{})
 	go func() { wg.Wait(); close(done) }()
 	reopens := 0
-	for running := true; running; reopens++ {
+	for running := true; running; {
 		select {
 		case <-done:
 			running = false
-		case <-time.After(5 * time.Millisecond): // long enough for a window to load and save
+		case <-saved:
+			time.Sleep(2 * time.Millisecond) // the other windows load and save again meanwhile
 			if _, err := s.Open(dir); err != nil {
 				t.Fatalf("re-Open: %v", err)
 			}
+			reopens++
 		}
 	}
-	if len(accepted) == 0 {
+	if len(accepted) == 0 || reopens == 0 {
 		t.Fatal("no save was accepted; the race was not exercised")
 	}
 	t.Logf("%d saves accepted in %d reopens", len(accepted), reopens)
