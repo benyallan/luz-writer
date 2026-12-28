@@ -28,6 +28,20 @@ with SCAD. Newest batch first. Update it at the end of every batch, in a few lin
 
 ## Batches
 
+### Batch 41: 2026-12-28 (00:15 to 00:46), plugin templates: signature first, and a work limit
+- **PRs:** #301, #302 (2 code; +648 / -34), #303 (contract; +2 / -2)
+- **Cards closed:** LW-306, LW-307; new: LW-308, LW-309
+- **Decisions:** the user chose to switch off an option whose requirement has no value. The agent did not mark it as disabled by the engine, as
+  first proposed, because changing the engine would then drop the author's value.
+- **Challenges and reviews:** #302 approved first time; #301 took three rounds.
+  - Round 1: the limit counted loop turns but not what a turn does. A 26 KB template ran for 40 s and was accepted; an 11 KB one took 2.7 GB.
+  - Round 2: the fix measured each loop body again at every level, so 14 nested loops (253 bytes) took 13 s, before the limit could act.
+  - Round 3: approved. The reviewer found that a very deep template ends the process inside Go's own parser (already in main; LW-309).
+  - Random comparison by the reviewer: 60,000 templates and 40,000 catalogs. One template was newly refused, for its real work; no
+    catalog that worked before changed.
+- **Effort:** about 31 min of wall-clock time; 2 human prompts; 54 API calls; output 95 k / cache write 0.66 M / cache read 12.2 M
+- **Not verified:** registering a select with very many choices is slow (3 s for 1,000 choices), left to LW-309
+
 ### Batch 40: 2026-12-28 (00:04 to 00:14), preamble templates checked early and a careful cleanup
 - **PRs:** #298, #299 (2 code; +183 / -21)
 - **Cards closed:** LW-147, LW-265; new: LW-306, LW-307
