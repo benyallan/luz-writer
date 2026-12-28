@@ -89,15 +89,25 @@ func (o PreambleOption) clone() PreambleOption {
 	return o
 }
 
+// Limits of what a plugin may declare in one option (LW-309).
+const (
+	// maxTemplateSource is the length in bytes of one EmitByEngine entry. The parser of
+	// text/template calls itself for each nested block, and Go ends the process when a few MB of
+	// them use up the stack. It is maxRenderWork, as a longer template could not run.
+	maxTemplateSource = maxRenderWork
+	// maxChoices is the number of choices of a select: each is rendered when it is registered.
+	maxChoices = 500
+)
+
 // ValidateOption checks the structural rules of a PreambleOption:
 //   - ID is "<namespace>.<name>", its prefix equals Namespace and name has no dot;
 //   - Control is one of toggle|select|text|number|dimension|font-picker;
 //   - DefaultValue is nil or a scalar (bool, string, number), so that a copy shares nothing;
-//   - a select control has at least one choice, no two with the same value, and a DefaultValue
+//   - a select control has 1 to maxChoices choices, no two with the same value, and a DefaultValue
 //     that is nil or names one of those values, as a string or a number;
 //   - Requires, ConflictsWith, Before and After name no option twice and never o itself;
 //   - Weight is within 100..999;
-//   - EmitByEngine has at least one entry;
+//   - EmitByEngine has at least one entry, none longer than maxTemplateSource;
 //   - every EmitByEngine template parses, and renders for DefaultValue and for every choice
 //     (D-33); a DefaultValue that means "no value" (nil, or "" where the control takes no empty
 //     string) is not rendered, as the option is then off;
@@ -122,6 +132,9 @@ func ValidateOption(o PreambleOption) error {
 	}
 	if o.Control == ControlSelect && len(o.Choices) == 0 {
 		return invalid("select control needs at least one choice")
+	}
+	if len(o.Choices) > maxChoices {
+		return invalid("%d choices, more than the %d allowed", len(o.Choices), maxChoices)
 	}
 	if !scalar(o.DefaultValue) {
 		return invalid("default value of type %T is not a scalar", o.DefaultValue)
@@ -187,6 +200,9 @@ func checkTemplates(o PreambleOption) (engine string, err error) {
 		}
 	}
 	for _, engine := range slices.Sorted(maps.Keys(o.EmitByEngine)) {
+		if n := len(o.EmitByEngine[engine]); n > maxTemplateSource {
+			return engine, fmt.Errorf("template of %d bytes, more than the %d allowed", n, maxTemplateSource)
+		}
 		if _, err := parseTemplate(o, o.EmitByEngine[engine]); err != nil {
 			return engine, err
 		}
