@@ -3,7 +3,8 @@ import * as GenProject from '../../../wailsjs/go/bridge/ProjectBridge'
 import * as GenDocument from '../../../wailsjs/go/bridge/DocumentBridge'
 import * as GenTypography from '../../../wailsjs/go/bridge/TypographyBridge'
 import * as GenExport from '../../../wailsjs/go/bridge/ExportBridge'
-import { DocumentBridge, ExportBridge, ProjectBridge, TypographyBridge, setTransport, type Transport } from '..'
+import * as GenPluginAndWindow from '../../../wailsjs/go/bridge/PluginAndWindowBridge'
+import { DocumentBridge, ExportBridge, PluginAndWindowBridge, ProjectBridge, TypographyBridge, setTransport, type Transport } from '..'
 
 afterEach(() => setTransport(null))
 
@@ -12,6 +13,7 @@ const services = [
   ['DocumentBridge', DocumentBridge, GenDocument],
   ['TypographyBridge', TypographyBridge, GenTypography],
   ['ExportBridge', ExportBridge, GenExport],
+  ['PluginAndWindowBridge', PluginAndWindowBridge, GenPluginAndWindow],
 ] as const
 
 describe('bridge facade', () => {

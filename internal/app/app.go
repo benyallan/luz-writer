@@ -4,8 +4,10 @@ package app
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"log/slog"
 	"sync"
 	"time"
@@ -16,6 +18,7 @@ import (
 	"github.com/benyallan/luz-writer/internal/events"
 	"github.com/benyallan/luz-writer/internal/exporter"
 	"github.com/benyallan/luz-writer/internal/workspace"
+	"github.com/benyallan/luz-writer/internal/workspace/companion"
 )
 
 // MainWindowEmitterID is the EventHub emitter id of the main Wails window.
@@ -62,7 +65,8 @@ const CloseGuardReadyEvent = "app:close-guard-ready"
 // OnStartup while the window loads, and an event nobody listens for yet is lost.
 const CloseGuardQueryEvent = "app:close-guard-query"
 
-// shutdownWriteWait bounds how long OnShutdown waits for node writes in progress (LW-212).
+// shutdownWriteWait bounds how long OnShutdown waits for the calls of companion windows, and then
+// for node writes in progress (LW-212).
 const shutdownWriteWait = 2 * time.Second
 
 // closeGrace is how long OnBeforeClose waits for the window's answer before quitting anyway. It is longer than the window's own flush timeout.
@@ -96,14 +100,15 @@ type Options struct {
 	// LuaCache is the app luaotfload cache. Nil opens exporter.DefaultLuaCache; when that
 	// fails, lualatex runs with a cold per-run cache and a warning is logged.
 	LuaCache *exporter.LuaCache
+	// Assets is the built frontend, with index.html at its root, that companion windows load. Nil
+	// means that none can be opened.
+	Assets fs.FS
 }
 
 // App owns the Core services and the Wails bridges. Bound by main.go through Bind, started by
 // OnStartup and stopped by OnShutdown.
 //
-// MVP scope: the four bridges that exist are bound (ProjectBridge, DocumentBridge,
-// TypographyBridge, ExportBridge). PluginAndWindowBridge, the companion window server and
-// plugin runtimes arrive with LW-081 and are wired here then.
+// PluginAndWindowBridge has only the companion windows yet; the plugins arrive with LW-081.
 type App struct {
 	ws      *workspace.Service
 	hub     *events.Hub
@@ -126,6 +131,9 @@ type App struct {
 	Document   *bridge.DocumentBridge
 	Typography *bridge.TypographyBridge
 	Export     *bridge.ExportBridge
+	Windows    *bridge.PluginAndWindowBridge
+	// companions are the windows behind Windows.
+	companions *companionWindows
 
 	mu      sync.Mutex
 	started bool
@@ -220,7 +228,6 @@ func New(opts Options) (*App, error) {
 		Context:   ctx,
 	})
 
-	ok = true
 	a := &App{
 		ctx:        ctx,
 		cancel:     cancel,
@@ -245,6 +252,17 @@ func New(opts Options) (*App, error) {
 	// Closing, opening or creating a project first cancels a running batch export (LW-216), and
 	// no other can start until it is done (LW-226).
 	bridge.SetBeforeProjectSwitch(a.Project, func() (done func()) { return bridge.HoldBatchExports(export) })
+	// The handler runs only once a window is open, long after New.
+	var calls companion.CallHandler
+	a.companions = newCompanionWindows(opts.Assets, hub, func(ctx context.Context, method string, args json.RawMessage, windowID string) (any, error) {
+		return calls(ctx, method, args, windowID)
+	})
+	a.Windows, err = bridge.NewPluginAndWindowBridge(bridge.PluginAndWindowDeps{Workspace: ws, Windows: a.companions})
+	if err != nil {
+		return nil, fmt.Errorf("app: %w", err)
+	}
+	calls = companionCalls(a.Bind())
+	ok = true
 	return a, nil
 }
 
@@ -259,7 +277,7 @@ func newSolver(reg *engines.Registry) (*solver.Solver, error) {
 
 // Bind returns the Wails services to bind, in a fixed order.
 func (a *App) Bind() []any {
-	return []any{a.Project, a.Document, a.Typography, a.Export}
+	return []any{a.Project, a.Document, a.Typography, a.Export, a.Windows}
 }
 
 // Hub returns the EventHub every service publishes on.
@@ -437,8 +455,9 @@ func (a *App) stopFallbackLocked() {
 }
 
 // OnShutdown is the wails.Run OnShutdown hook: it cancels the app context and a running batch
-// export, disconnects the main window, waits (at most shutdownWriteWait) for node saves in
-// progress and closes the open project.
+// export, disconnects the main window, closes the companion windows, waits (at most
+// shutdownWriteWait each) for their calls and for node saves in progress, and closes the open
+// project.
 func (a *App) OnShutdown(_ context.Context) {
 	a.mu.Lock()
 	a.stopFallbackLocked()
@@ -448,6 +467,11 @@ func (a *App) OnShutdown(_ context.Context) {
 		slog.Warn("app: cancel batch export on shutdown", "error", err)
 	}
 	a.hub.RemoveEmitter(MainWindowEmitterID)
+	ctx, cancel := context.WithTimeout(context.Background(), shutdownWriteWait)
+	defer cancel()
+	if err := a.companions.shutdown(ctx); err != nil {
+		slog.Warn("app: close companion windows on shutdown", "error", err)
+	}
 	if !bridge.WaitForDocumentWrites(a.Document, shutdownWriteWait) {
 		slog.Warn("app: node saves still running at shutdown", "waited", shutdownWriteWait)
 	}

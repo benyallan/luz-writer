@@ -9,6 +9,7 @@ import type * as ProjectBindings from '../../wailsjs/go/bridge/ProjectBridge'
 import type * as DocumentBindings from '../../wailsjs/go/bridge/DocumentBridge'
 import type * as TypographyBindings from '../../wailsjs/go/bridge/TypographyBridge'
 import type * as ExportBindings from '../../wailsjs/go/bridge/ExportBridge'
+import type * as PluginAndWindowBindings from '../../wailsjs/go/bridge/PluginAndWindowBridge'
 import type { solver, workspace } from '../../wailsjs/go/models'
 import { getTransport } from './transport'
 
@@ -38,6 +39,7 @@ export type TypographyBridgeApi = Omit<typeof TypographyBindings, 'SolvePreamble
   SolvePreamble(engineId: string, userValues: Record<string, unknown>): Promise<solver.SolveResult>
 }
 export type ExportBridgeApi = typeof ExportBindings
+export type PluginAndWindowBridgeApi = typeof PluginAndWindowBindings
 
 type MethodName<Api> = Extract<keyof Api, string>
 
@@ -89,5 +91,10 @@ export const ExportBridge = service<ExportBridgeApi>('ExportBridge', [
   'RunBatchExport',
   'CancelActiveBatchExport',
   'RevealExport',
+])
+
+export const PluginAndWindowBridge = service<PluginAndWindowBridgeApi>('PluginAndWindowBridge', [
+  'OpenCompanionWindow',
+  'CloseCompanionWindow',
 ])
 export { wailsAppLifecycle, type AppLifecycle } from './appLifecycle'

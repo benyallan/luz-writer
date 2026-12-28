@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"embed"
+	"io/fs"
 	"log"
 	"os"
 	"os/signal"
@@ -30,11 +31,16 @@ func main() {
 	// returns then. It must run before wails.Run.
 	engines.RunTrampolineIfRequested()
 
+	frontend, err := fs.Sub(assets, "frontend/dist")
+	if err != nil {
+		log.Fatalf("luz-writer: %v", err)
+	}
 	core, err := app.New(app.Options{
-		Emit: runtime.EventsEmit,
-		Quit: runtime.Quit,
-		Exit: func() { os.Exit(0) },
-		Show: showWindow,
+		Assets: frontend,
+		Emit:   runtime.EventsEmit,
+		Quit:   runtime.Quit,
+		Exit:   func() { os.Exit(0) },
+		Show:   showWindow,
 		OnEvent: func(ctx context.Context, name string, cb func(data ...any)) func() {
 			return runtime.EventsOn(ctx, name, cb)
 		},
