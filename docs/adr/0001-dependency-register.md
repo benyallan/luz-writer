@@ -106,7 +106,7 @@ in the register apply:
 - Uses `context.Context` first on every blocking call, which matches the CONCURRENCY
   convention and makes cancellation on window close simple. Uses `net/http` handlers, so
   the `X-Luz-Session-Token` check is ordinary middleware. Has zero dependencies, is
-  maintained by Coder, and was released in 2026-06.
+  maintained by Coder, and v1.8.17 was released in 2026-12.
 - `wsjson` helpers may be used for message framing. Compression stays disabled
   (loopback traffic only).
 
