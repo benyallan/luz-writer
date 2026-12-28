@@ -28,6 +28,22 @@ with SCAD. Newest batch first. Update it at the end of every batch, in a few lin
 
 ## Batches
 
+### Batch 46: 2026-12-28 (09:03 to 09:19), one reading of plugin.json and features of the generated TeX
+- **PRs:** #318, #319 (2 code; +394 / -103)
+- **Cards closed:** LW-138, LW-145; new: LW-313 (size limit for plugin.json)
+- **Decisions:** the check of the manifest keys also covers a package before its signature is verified, not only `ParseManifest`.
+- **Challenges and reviews:** 1 of 2 approved first time; 19 mutations on the final code, all caught.
+  - #318 was rejected once: the new check copied the path of a value once per sibling when the path was deep, so a 629-byte package
+    kept the reader busy for 10.2 s before the signature was checked. The author had already removed one such cost before the review.
+  - The fix the reviewer suggested still had the cost when the siblings were lists or objects. The author used one shared stack
+    instead; the same package now takes 68 ms.
+  - #319: on 80,000 random documents the TeX was the same as before, and the path of an error was right in all 37,681 failing ones
+    (it was wrong in 16,814 on the old code).
+- **Effort:** about 16 min of wall-clock time; full CI green on the first attempt for both final heads; 36 API calls;
+  output 57 k / cache write 0.62 M / cache read 6.8 M
+- **Not verified:** no plugin can be installed from the app yet, so the manifest check was seen only in tests; a flat 20 MB manifest
+  still takes about 3 s (LW-313)
+
 ### Batch 45: 2026-12-28 (03:14 to 04:34), order of the anchors and defaults that could not be saved
 - **PRs:** #315, #316 (2 code; +71 / -9)
 - **Cards closed:** LW-144, LW-312; new: none
