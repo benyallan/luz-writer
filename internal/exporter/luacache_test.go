@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -387,7 +388,7 @@ func TestPublishLuaEntry_RefusesLinksAndKeepsExisting(t *testing.T) {
 			t.Fatal(err)
 		}
 		entry := filepath.Join(t.TempDir(), "entry")
-		if err := publishLuaEntry(src, entry); !errors.Is(err, errReadBackRefused) {
+		if err := new(LuaCache).publish(src, entry); !errors.Is(err, errReadBackRefused) {
 			t.Fatalf("err = %v, want a refusal", err)
 		}
 		if _, err := os.Lstat(entry); !errors.Is(err, os.ErrNotExist) {
@@ -399,18 +400,18 @@ func TestPublishLuaEntry_RefusesLinksAndKeepsExisting(t *testing.T) {
 		if err := os.MkdirAll(src, 0o755); err != nil {
 			t.Fatal(err)
 		}
-		if err := publishLuaEntry(src, filepath.Join(t.TempDir(), "entry")); err == nil {
+		if err := new(LuaCache).publish(src, filepath.Join(t.TempDir(), "entry")); err == nil {
 			t.Fatal("an empty warm-up cache was published")
 		}
 	})
 	t.Run("existing entry wins", func(t *testing.T) {
 		entry := filepath.Join(t.TempDir(), "entry")
 		first := mk(t)
-		if err := publishLuaEntry(first, entry); err != nil {
+		if err := new(LuaCache).publish(first, entry); err != nil {
 			t.Fatal(err)
 		}
 		t.Cleanup(func() { _ = chmodTreeWritable(entry) })
-		if err := publishLuaEntry(mk(t), entry); err != nil {
+		if err := new(LuaCache).publish(mk(t), entry); err != nil {
 			t.Fatalf("second publish: %v", err)
 		}
 	})
@@ -901,7 +902,7 @@ func TestPublishLuaEntry_NeverVisibleWritable(t *testing.T) {
 	parent := t.TempDir()
 	entry := filepath.Join(parent, "0123456789abcdef0123456789abcdef")
 	t.Cleanup(func() { _ = chmodTreeWritable(parent) })
-	if err := publishLuaEntry(src, entry); err != nil {
+	if err := new(LuaCache).publish(src, entry); err != nil {
 		t.Fatal(err)
 	}
 	if !luaEntrySealed(entry) {
@@ -1092,5 +1093,153 @@ func TestLuaCache_WaitsForAnEntryBeingSealed(t *testing.T) {
 	time.AfterFunc(luaSeedRetryDelay/2, func() { _ = os.Chmod(entry, luaEntryDirPerm) })
 	if !waitLuaEntrySealed(entry) {
 		t.Error("an entry sealed a moment later was refused")
+	}
+}
+
+// refusingRename makes cache rename like macOS 15 (refuseSealed) and returns the kinds of the
+// moves that were refused and then done, as "stage>entry". A move done past the hook is not in it.
+func refusingRename(cache *LuaCache) *[]string {
+	kind := func(p string) string {
+		switch name := filepath.Base(p); {
+		case strings.HasPrefix(name, luaStagePrefix):
+			return "stage"
+		case strings.HasPrefix(name, luaTombPrefix):
+			return "tomb"
+		default:
+			return "entry"
+		}
+	}
+	var moves []string
+	refused := ""
+	cache.rename = func(from, to string) error {
+		err := refuseSealed(from, to)
+		if err != nil {
+			refused = from
+		} else if refused == from {
+			moves = append(moves, kind(from)+">"+kind(to))
+		}
+		return err
+	}
+	return &moves
+}
+
+// LW-294: every move of an entry works where a sealed directory is not renamed.
+func TestLuaCache_MovesEntriesWhereASealedDirectoryIsNotRenamed(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX modes")
+	}
+	cache := newTestLuaCache(t)
+	moves := refusingRename(cache)
+	check := func(step string, want ...string) {
+		t.Helper()
+		if !slices.Equal(*moves, want) {
+			t.Errorf("%s: moves %q, want %q", step, *moves, want)
+		}
+		*moves = nil
+		entries, _ := luaEntries(cache.Root)
+		for _, e := range entries {
+			if !luaEntryReady(e) || !luaEntrySealed(e) {
+				t.Errorf("%s: entry %s is not whole and sealed", step, e)
+			}
+		}
+	}
+
+	runFontSets(t, cache, "A")
+	check("publish", "stage>entry")
+
+	entries, _ := luaEntries(cache.Root)
+	touchLuaEntry(entries[0])
+	if err := cache.bury(entries[0], true); !errors.Is(err, errLuaEntryInUse) {
+		t.Fatalf("bury = %v, want errLuaEntryInUse", err)
+	}
+	check("put back", "entry>tomb", "tomb>entry")
+
+	cache.MaxEntries, cache.inUseGrace = 1, time.Nanosecond
+	if got := runFontSets(t, cache, "B"); got[0] != 1 {
+		t.Errorf("%d entries after the eviction, want 1", got[0])
+	}
+	check("evict", "stage>entry", "entry>tomb")
+}
+
+// LW-294: the second try of a publish, after a failure that is not a refusal.
+func TestLuaCache_PublishTriesAgainWhereASealedDirectoryIsNotRenamed(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX modes")
+	}
+	cache := newTestLuaCache(t)
+	moves := refusingRename(cache)
+	refuse, calls := cache.rename, 0
+	cache.rename = func(from, to string) error {
+		if calls++; calls == 1 {
+			return errors.New("busy")
+		}
+		return refuse(from, to)
+	}
+	if got := runFontSets(t, cache, "A"); got[0] != 1 || !slices.Equal(*moves, []string{"stage>entry"}) {
+		t.Errorf("%d entries, moves %q; want the entry published by the second try", got[0], *moves)
+	}
+}
+
+// writableEntry publishes the entry of font set X and unseals its top directory, as another
+// process does while it moves the entry. entryFor asks for the entry again.
+func writableEntry(t *testing.T, warmups *int) (cache *LuaCache, entry string, entryFor func() (string, bool)) {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX modes")
+	}
+	cache = newTestLuaCache(t)
+	bin, ws := fakeLuaBinary(t), texWS(t)
+	root, err := os.OpenRoot(ws.Dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = root.Close() })
+	f := &fakeTexRunner{pass: luaPass(t, warmups)}
+	entryFor = func() (string, bool) {
+		t.Helper()
+		got, ok, err := cache.entryFor(context.Background(), f, bin, root, TexRunOptions{LuaCache: cache, FontSet: LuaFontSet{Names: []string{"X"}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return got, ok
+	}
+	entry, ok := entryFor()
+	if !ok || *warmups != 1 {
+		t.Fatalf("no entry after %d warm-ups", *warmups)
+	}
+	if err := os.Chmod(entry, luaEntryMovePerm); err != nil {
+		t.Fatal(err)
+	}
+	return cache, entry, entryFor
+}
+
+// LW-294: a run waits for an entry that another process seals a moment later.
+func TestLuaCache_EntryForWaitsForTheSeal(t *testing.T) {
+	warmups := 0
+	_, entry, entryFor := writableEntry(t, &warmups)
+	sealed := make(chan error, 1)
+	time.AfterFunc(luaSeedRetryDelay/2, func() { sealed <- os.Chmod(entry, luaEntryDirPerm) })
+	if got, ok := entryFor(); !ok || got != entry || warmups != 1 {
+		t.Errorf("entry %q, ok %v after %d warm-ups; want the same entry without a new one", got, ok, warmups)
+	}
+	if err := <-sealed; err != nil {
+		t.Error(err)
+	}
+}
+
+// LW-294: another process discards the writable entry first.
+func TestLuaCache_EntryForWarmsUpWhenTheWritableEntryIsGone(t *testing.T) {
+	warmups := 0
+	cache, entry, entryFor := writableEntry(t, &warmups)
+	cache.rename = func(from, to string) error {
+		if from == entry {
+			if err := removeLuaTree(entry); err != nil {
+				return err
+			}
+		}
+		return os.Rename(from, to)
+	}
+	if got, ok := entryFor(); !ok || got != entry || warmups != 2 {
+		t.Errorf("entry %q, ok %v after %d warm-ups; want it built again", got, ok, warmups)
 	}
 }
