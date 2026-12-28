@@ -88,10 +88,10 @@ var (
 	// too large, swapped while opened) or the PDF is incomplete.
 	ErrTexReadBack = errors.New("exporter: tex result refused")
 
-	// ErrTexUntrusted is returned, before any engine starts, when the profile has custom TeX,
-	// no OS sandbox is available, and the project's TeX was not confirmed as trusted
-	// (ADR-0002 ruling 1, R-9).
-	ErrTexUntrusted = errors.New("exporter: custom TeX needs the project trust confirmation")
+	// ErrTexUntrusted is returned, before any engine starts, when the profile has custom TeX
+	// or imported fonts, no OS sandbox is available, and the project was not confirmed as trusted
+	// (ADR-0002 ruling 1, D-38, R-9).
+	ErrTexUntrusted = errors.New("exporter: custom TeX or imported fonts need the project trust confirmation")
 	// ErrTexRunner is returned when the CommandRunner cannot pass an explicit environment
 	// (it is not an engines.EnvRunner). RunTex never falls back to an inherited environment.
 	ErrTexRunner = errors.New("exporter: command runner cannot pass an explicit environment")
@@ -134,9 +134,14 @@ type TexRunOptions struct {
 	// HasCustomTeX is true when the profile includes TeX the app did not generate: a custom
 	// preamble, user TeX, or plugin TeX that is not part of a signed solver preset.
 	HasCustomTeX bool
-	// TrustConfirmed is asked, with the sandbox level, when HasCustomTeX is true and the level
-	// is engines.SandboxLevelNone. It returns whether the user confirmed that they trust this
-	// project's TeX (ruling 1; the UI is LW-164). A nil callback counts as "not confirmed".
+	// HasImportedFonts is true when the run may load font files that the project brought in, not
+	// those of TeX Live or the system (D-38). FontSet.Files counts as well, so a caller that sets
+	// it need not set this.
+	HasImportedFonts bool
+	// TrustConfirmed is asked, with the sandbox level, when there is custom TeX or an imported
+	// font and the level is engines.SandboxLevelNone. It returns whether the user confirmed that
+	// they trust this project's TeX and fonts (ruling 1; the UI is LW-164). A nil callback counts
+	// as "not confirmed". One export may ask more than once: for each unit, and for the warm-up.
 	TrustConfirmed func(sandboxLevel string) bool
 
 	// LuaCache, when set, layers the read-only app luaotfload cache under lualatex runs
@@ -145,6 +150,23 @@ type TexRunOptions struct {
 	// FontSet is the profile's font set (the solver's font choices plus the imported fonts).
 	// A lualatex run with LuaCache warms its entry up first when it is missing.
 	FontSet LuaFontSet
+}
+
+// hasImportedFonts reports whether a run with o may load a font file of the project.
+func (o TexRunOptions) hasImportedFonts() bool { return o.HasImportedFonts || len(o.FontSet.Files) > 0 }
+
+// untrusted names, for the user, what of the project a run with o parses that the app did not
+// make. It is empty when there is nothing.
+func (o TexRunOptions) untrusted() string {
+	switch custom, fonts := o.HasCustomTeX, o.hasImportedFonts(); {
+	case custom && fonts:
+		return "this project's custom TeX and imported fonts"
+	case custom:
+		return "this project's custom TeX"
+	case fonts:
+		return "this project's imported fonts"
+	}
+	return ""
 }
 
 // TexLimits are the limits a run applied (ADR-0002 R-9). A limit the platform could not enforce
@@ -259,11 +281,12 @@ func RunTex(ctx context.Context, r engines.CommandRunner, binary string, ws *Bui
 	res.SandboxLevel = sandboxLevelFor(binary, ws.Dir, engines.TexEnv(binary, ws.Dir, "", runtime.GOOS, os.Getenv))
 	gateLevel := res.SandboxLevel
 
-	// Ruling 1: without an OS sandbox, custom TeX runs only once the user trusts it.
-	if res.SandboxLevel == engines.SandboxLevelNone && opts.HasCustomTeX &&
+	// Ruling 1: without an OS sandbox, custom TeX and imported fonts (D-38) are used only once
+	// the user trusts them.
+	if what := opts.untrusted(); what != "" && res.SandboxLevel == engines.SandboxLevelNone &&
 		(opts.TrustConfirmed == nil || !opts.TrustConfirmed(res.SandboxLevel)) {
-		return res, fmt.Errorf("%w: no OS sandbox is available for TeX on this system, so this profile's custom TeX "+
-			"can read and embed any file you can read; confirm that you trust this project's TeX to export it", ErrTexUntrusted)
+		return res, fmt.Errorf("%w: no OS sandbox is available for TeX on this system, and %s could read "+
+			"any file you can read; confirm that you trust this project to export it", ErrTexUntrusted, what)
 	}
 
 	root, err := ws.rootHandle()

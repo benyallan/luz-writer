@@ -88,13 +88,13 @@ type PDFDeps struct {
 	// EngineBinaryFromProbe. Required.
 	EngineBinary func(ctx context.Context, engineID string) (string, error)
 	// TexOptions are the per-run TeX limits and the app luaotfload cache (TexOptions.LuaCache,
-	// see DefaultLuaCache). HasCustomTeX, TrustConfirmed and FontSet are set by the pipeline
-	// from the profile and from TrustConfirmed below; their values here are ignored.
+	// see DefaultLuaCache). HasCustomTeX, HasImportedFonts, TrustConfirmed and FontSet are set
+	// by the pipeline from the profile and from TrustConfirmed below; their values here are ignored.
 	TexOptions TexRunOptions
 	// TrustConfirmed is the per-project trust gate of ADR-0002 ruling 1: it is asked, with the
-	// sandbox level, when there is no OS sandbox and the profile has custom TeX. Nil means not
-	// confirmed, so such a profile fails with an error wrapping ErrTexUntrusted (the UI that
-	// asks the user is LW-164).
+	// sandbox level, when there is no OS sandbox and the profile has custom TeX or imported
+	// fonts (D-38). Nil means not confirmed, so such a profile fails with an error wrapping
+	// ErrTexUntrusted (the UI that asks the user is LW-164).
 	TrustConfirmed func(sandboxLevel string) bool
 	// Now is the clock for {date} in outputPattern. Nil means time.Now.
 	Now func() time.Time
@@ -322,6 +322,7 @@ func (pp *pdfPipeline) Run(ctx context.Context, p workspace.ExportProfile, progr
 	opts.HasCustomTeX = hasCustomTeX(p)
 	opts.TrustConfirmed = d.TrustConfirmed
 	opts.FontSet = profileFontSet(p)
+	opts.HasImportedFonts = len(opts.FontSet.Files) > 0
 	for i, u := range units {
 		report(StageTex, texPctStart+(texPctEnd-texPctStart)*i/len(units))
 		start := time.Now()

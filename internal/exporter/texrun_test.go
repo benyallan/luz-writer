@@ -388,7 +388,7 @@ func withSandboxLevelFor(t *testing.T, level string) {
 	t.Cleanup(func() { sandboxLevelFor = old })
 }
 
-func TestRunTex_TrustConfirmationForCustomTeX(t *testing.T) {
+func TestRunTex_TrustConfirmation(t *testing.T) {
 	// Level none: no Landlock, or the grants cannot be derived (LW-175). Both go to the gate.
 	withSandboxLevelFor(t, engines.SandboxLevelNone)
 	var asked []string
@@ -404,6 +404,12 @@ func TestRunTex_TrustConfirmationForCustomTeX(t *testing.T) {
 		{"custom, declined", TexRunOptions{HasCustomTeX: true, TrustConfirmed: confirm(false)}, true},
 		{"custom, confirmed", TexRunOptions{HasCustomTeX: true, TrustConfirmed: confirm(true)}, false},
 		{"generated only", TexRunOptions{TrustConfirmed: confirm(false)}, false},
+		{"system fonts", TexRunOptions{FontSet: LuaFontSet{Names: []string{"Noto Serif"}}, TrustConfirmed: confirm(false)}, false},
+		{"imported fonts, no callback", TexRunOptions{HasImportedFonts: true}, true},
+		{"imported fonts, declined", TexRunOptions{HasImportedFonts: true, TrustConfirmed: confirm(false)}, true},
+		{"imported fonts, confirmed", TexRunOptions{HasImportedFonts: true, TrustConfirmed: confirm(true)}, false},
+		{"imported font file, flag not set", TexRunOptions{FontSet: LuaFontSet{Files: []string{"assets/a.otf"}}, TrustConfirmed: confirm(false)}, true},
+		{"custom and imported fonts, declined", TexRunOptions{HasCustomTeX: true, HasImportedFonts: true, TrustConfirmed: confirm(false)}, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			asked = nil
@@ -417,6 +423,11 @@ func TestRunTex_TrustConfirmationForCustomTeX(t *testing.T) {
 				if res.SandboxLevel != engines.SandboxLevelNone {
 					t.Fatalf("level %q not reported on block", res.SandboxLevel)
 				}
+				for word, want := range map[string]bool{"project's custom TeX": tc.opts.HasCustomTeX, "imported fonts could": tc.opts.hasImportedFonts()} {
+					if strings.Contains(err.Error(), word) != want {
+						t.Errorf("error %q: contains %q = %v, want %v", err, word, !want, want)
+					}
+				}
 				return
 			}
 			if err != nil || f.count() != 1 {
@@ -428,18 +439,19 @@ func TestRunTex_TrustConfirmationForCustomTeX(t *testing.T) {
 			if res.SandboxLevel != engines.SandboxLevelNone {
 				t.Fatalf("level %q, want none", res.SandboxLevel)
 			}
-			if tc.opts.HasCustomTeX && !slices.Equal(asked, []string{engines.SandboxLevelNone}) {
+			untrusted := tc.opts.HasCustomTeX || tc.opts.hasImportedFonts()
+			if untrusted && !slices.Equal(asked, []string{engines.SandboxLevelNone}) {
 				t.Fatalf("callback asked %q, want once with level none", asked)
 			}
-			if !tc.opts.HasCustomTeX && len(asked) != 0 {
-				t.Fatalf("generated content must not ask for trust, asked %q", asked)
+			if !untrusted && len(asked) != 0 {
+				t.Fatalf("generated content and system fonts must not ask for trust, asked %q", asked)
 			}
 		})
 	}
 }
 
-// TestRunTex_SandboxedRunNeedsNoTrust checks that with a Landlock level custom TeX runs without
-// asking, and that this level is passed on as the accepted one, so a derivation that fails
+// TestRunTex_SandboxedRunNeedsNoTrust checks that with a Landlock level custom TeX and imported
+// fonts run without asking, and that this level is passed on as the accepted one, so a derivation that fails
 // between the gate and the run is refused by engines instead of running below it.
 func TestRunTex_SandboxedRunNeedsNoTrust(t *testing.T) {
 	withSandboxLevelFor(t, engines.SandboxLevelLandlockFSNet)
@@ -447,7 +459,7 @@ func TestRunTex_SandboxedRunNeedsNoTrust(t *testing.T) {
 	f := &fakeTexRunner{pass: okPass(t)}
 	asked := false
 	res, err := RunTex(context.Background(), f, fakeBinary, ws, "main.tex",
-		TexRunOptions{HasCustomTeX: true, TrustConfirmed: func(string) bool { asked = true; return false }})
+		TexRunOptions{HasCustomTeX: true, HasImportedFonts: true, TrustConfirmed: func(string) bool { asked = true; return false }})
 	if err != nil || asked {
 		t.Fatalf("err %v, asked %v; want a run without the trust question", err, asked)
 	}
