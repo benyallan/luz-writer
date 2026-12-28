@@ -74,6 +74,8 @@ const (
 	dirEndSig         = 0x06054b50
 	dirEndLen         = 22
 	dirHeaderLen      = 46
+	zip64LocatorSig   = 0x07064b50
+	zip64LocatorLen   = 20
 	flagEncrypted     = 0x1
 	flagDataDesc      = 0x8
 	dataDescLen       = 12 // crc32, compressed size, uncompressed size (no zip64)
@@ -313,7 +315,9 @@ func checkDirEnd(raw []byte) (int, int, error) {
 		return 0, 0, sigErr("archive comment is not allowed")
 	case disk != 0 || cdDisk != 0 || onDisk != total:
 		return 0, 0, sigErr("multi-disk archives are not allowed")
-	case total == 0xffff || cdSize == 0xffffffff || cdOff == 0xffffffff:
+	case total == 0xffff || cdSize == 0xffffffff || cdOff == 0xffffffff,
+		// archive/zip may follow the locator to other values than the ones checked here.
+		end >= zip64LocatorLen && binary.LittleEndian.Uint32(raw[end-zip64LocatorLen:]) == zip64LocatorSig:
 		return 0, 0, sigErr("zip64 archives are not allowed")
 	case uint64(cdOff)+uint64(cdSize) != uint64(end):
 		return 0, 0, sigErr("unexpected bytes around the central directory")
@@ -368,9 +372,9 @@ func checkLayout(raw []byte, files []*zip.File, cdStart int) error {
 		if string(raw[nameStart:nameStart+nameLen]) != f.Name || flags != f.Flags || method != f.Method {
 			return sigErr("entry %q: local header does not match the central directory", f.Name)
 		}
-		// With a data descriptor the values follow the data, and the header may leave them at zero.
-		if !sameSums(h[14:], f) && (flags&flagDataDesc == 0 || !allZero(h[14:26])) {
-			return sigErr("entry %q: local header does not match the central directory", f.Name)
+		// With a data descriptor the values follow the data, and the header may leave any at zero.
+		if !sameSums(h[14:], f, flags&flagDataDesc != 0) {
+			return sigErr("entry %q: a CRC or size in the local header does not match the central directory (zip64 is not allowed)", f.Name)
 		}
 		if f.CompressedSize64 > uint64(cdStart-dataStart) {
 			return sigErr("entry %q: data overruns the central directory", f.Name)
@@ -384,7 +388,7 @@ func checkLayout(raw []byte, files []*zip.File, cdStart int) error {
 			if pos > cdStart {
 				return sigErr("entry %q: data descriptor overruns the central directory", f.Name)
 			}
-			if !sameSums(raw[pos-dataDescLen:], f) {
+			if !sameSums(raw[pos-dataDescLen:], f, false) {
 				return sigErr("entry %q: data descriptor does not match the central directory", f.Name)
 			}
 		}
@@ -396,15 +400,16 @@ func checkLayout(raw []byte, files []*zip.File, cdStart int) error {
 }
 
 // sameSums reports whether b starts with the CRC-32, compressed size and uncompressed size that the
-// central directory gives for f, as a local header and a data descriptor store them.
-func sameSums(b []byte, f *zip.File) bool {
-	return binary.LittleEndian.Uint32(b[0:]) == f.CRC32 &&
-		uint64(binary.LittleEndian.Uint32(b[4:])) == f.CompressedSize64 &&
-		uint64(binary.LittleEndian.Uint32(b[8:])) == f.UncompressedSize64
-}
-
-func allZero(b []byte) bool {
-	return !slices.ContainsFunc(b, func(c byte) bool { return c != 0 })
+// central directory gives for f, as a local header and a data descriptor store them. With zeroOK
+// each of them may be zero instead.
+func sameSums(b []byte, f *zip.File, zeroOK bool) bool {
+	for i, want := range []uint64{uint64(f.CRC32), f.CompressedSize64, f.UncompressedSize64} {
+		got := uint64(binary.LittleEndian.Uint32(b[4*i:]))
+		if got != want && !(zeroOK && got == 0) {
+			return false
+		}
+	}
+	return true
 }
 
 // checkEntry rejects entries that are neither a plain regular file nor a

@@ -604,11 +604,40 @@ func TestReadPackage_RejectsDirectoryFloodBeforeParsingIt(t *testing.T) { // not
 	binary.LittleEndian.PutUint16(end[10:], records%(1<<16))
 	binary.LittleEndian.PutUint32(end[12:], records*46)
 
-	for name, count := range map[string]uint16{"its count modulo 2^16": records % (1 << 16), "a small count": 3} {
+	withCount := func(count uint16) []byte {
+		b := slices.Clone(raw)
+		binary.LittleEndian.PutUint16(b[len(b)-14:], count)
+		binary.LittleEndian.PutUint16(b[len(b)-12:], count)
+		return b
+	}
+	// archive/zip looks for a zip64 end record when the size is 0xffff, and takes the count, the size
+	// and the offset from it.
+	le := binary.LittleEndian
+	zip64 := slices.Clone(raw[:records*46])
+	zip64 = le.AppendUint32(zip64, 0x06064b50)
+	zip64 = le.AppendUint64(zip64, 44)
+	zip64 = append(zip64, make([]byte, 12)...) // versions and disks
+	zip64 = le.AppendUint64(zip64, records)
+	zip64 = le.AppendUint64(zip64, records)
+	zip64 = le.AppendUint64(zip64, records*46)
+	zip64 = le.AppendUint64(zip64, 0)
+	zip64 = le.AppendUint32(zip64, 0x07064b50)
+	zip64 = le.AppendUint32(zip64, 0)
+	zip64 = le.AppendUint64(zip64, records*46)
+	zip64 = le.AppendUint32(zip64, 1)
+	cdOff := uint32(len(zip64) - 0xffff)
+	zip64 = le.AppendUint32(zip64, 0x06054b50)
+	zip64 = append(zip64, 0, 0, 0, 0, 3, 0, 3, 0)
+	zip64 = le.AppendUint32(zip64, 0xffff)
+	zip64 = le.AppendUint32(zip64, cdOff)
+	zip64 = append(zip64, 0, 0)
+
+	for name, b := range map[string][]byte{
+		"its count modulo 2^16": withCount(records % (1 << 16)),
+		"a small count":         withCount(3),
+		"a zip64 record":        zip64,
+	} {
 		t.Run(name, func(t *testing.T) {
-			b := slices.Clone(raw)
-			binary.LittleEndian.PutUint16(b[len(b)-14:], count)
-			binary.LittleEndian.PutUint16(b[len(b)-12:], count)
 			path := writePkg(t, b)
 			var err error
 			allocs := testing.AllocsPerRun(1, func() { _, err = plugins.ReadPackage(path, trustTestKey()) })
@@ -684,11 +713,13 @@ func TestReadPackage_RejectsLocalSumsThatDiffer(t *testing.T) {
 			t.Fatalf("%s package: %v", what, err)
 		}
 	}
-	// Some tools fill the header in as well.
-	filled := slices.Clone(streamed)
-	copy(filled[zeroHeader:zeroHeader+12], filled[desc:])
-	if _, err := plugins.ReadPackage(writePkg(t, filled), trustTestKey()); err != nil {
-		t.Fatalf("streamed package with the sums in the header too: %v", err)
+	// Some tools fill the header in as well; Info-ZIP writing to a pipe, only the uncompressed size.
+	for what, from := range map[string]int{"all sums": 0, "the uncompressed size": 8} {
+		filled := slices.Clone(streamed)
+		copy(filled[zeroHeader+from:zeroHeader+12], filled[desc+from:])
+		if _, err := plugins.ReadPackage(writePkg(t, filled), trustTestKey()); err != nil {
+			t.Fatalf("streamed package with %s in the header too: %v", what, err)
+		}
 	}
 
 	for field, off := range map[string]int{"crc": 0, "compressed size": 4, "uncompressed size": 8} {
@@ -702,11 +733,18 @@ func TestReadPackage_RejectsLocalSumsThatDiffer(t *testing.T) {
 		} {
 			t.Run(field+" in the "+where, func(t *testing.T) {
 				t.Parallel()
-				raw := slices.Clone(c.raw)
-				raw[c.at+off] ^= 0x01
-				err := mustReject(t, raw, trustTestKey())
-				if !strings.Contains(err.Error(), "does not match the central directory") {
-					t.Fatalf("err = %v, want a mismatch with the central directory", err)
+				wrong := slices.Clone(c.raw)
+				wrong[c.at+off] ^= 0x01
+				zero := slices.Clone(c.raw) // right only in the header of a descriptor
+				clear(zero[c.at+off : c.at+off+4])
+				for _, raw := range [][]byte{wrong, zero} {
+					if bytes.Equal(raw, c.raw) {
+						continue
+					}
+					err := mustReject(t, raw, trustTestKey())
+					if !strings.Contains(err.Error(), "does not match the central directory") {
+						t.Fatalf("err = %v, want a mismatch with the central directory", err)
+					}
 				}
 			})
 		}
