@@ -58,6 +58,9 @@ const (
 	MaxUncompressedSize = 50 << 20
 	// MaxEntrySize caps one entry once decompressed.
 	MaxEntrySize = 20 << 20
+	// MaxManifestSize caps plugin.json, which is decoded before the signature is checked: at
+	// MaxEntrySize that takes seconds (LW-313).
+	MaxManifestSize = 1 << 20
 	// MaxEntries caps the number of archive entries, directories included.
 	MaxEntries = 2048
 	// MaxPathLength caps an entry name in bytes.
@@ -92,7 +95,8 @@ const (
 //
 // Archive rules (every violation wraps ErrPluginSignature):
 //   - at most MaxPackageFileSize bytes, MaxEntries entries, MaxEntrySize per
-//     decompressed entry and MaxUncompressedSize in total;
+//     decompressed entry (MaxManifestSize for plugin.json) and
+//     MaxUncompressedSize in total;
 //   - no prepended, interleaved or trailing bytes and no archive comment:
 //     local entries start at offset 0 and are contiguous, the central
 //     directory follows them and the end record closes the file; zip64,
