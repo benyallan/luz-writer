@@ -696,6 +696,19 @@ func TestLex_VerbatimOnlyOutsideGroups(t *testing.T) {
 			{cmd, `\textbf`, 1, 1}, {bg, "{", 1, 8}, {cmd, `\verb`, 1, 9}, {txt, "|", 1, 14}, {cmd, `\pa`, 1, 15},
 			{txt, "|", 1, 18}, {eg, "}", 1, 19},
 		}},
+		// LW-117: pdflatex and lualatex run \pa in each (TestLex_TeXProof).
+		{"verb star in mbox", `\mbox{\verb*|\pa|}`, []tk{
+			{cmd, `\mbox`, 1, 1}, {bg, "{", 1, 6}, {cmd, `\verb`, 1, 7}, {txt, "*|", 1, 12}, {cmd, `\pa`, 1, 14},
+			{txt, "|", 1, 17}, {eg, "}", 1, 18},
+		}},
+		{"verb in footnote", `\footnote{\verb|\pa|}`, []tk{
+			{cmd, `\footnote`, 1, 1}, {bg, "{", 1, 10}, {cmd, `\verb`, 1, 11}, {txt, "|", 1, 16}, {cmd, `\pa`, 1, 17},
+			{txt, "|", 1, 20}, {eg, "}", 1, 21},
+		}},
+		{"verb in nested arguments", `\textbf{\mbox{}\verb|\pa|}`, []tk{
+			{cmd, `\textbf`, 1, 1}, {bg, "{", 1, 8}, {cmd, `\mbox`, 1, 9}, {bg, "{", 1, 14}, {eg, "}", 1, 15},
+			{cmd, `\verb`, 1, 16}, {txt, "|", 1, 21}, {cmd, `\pa`, 1, 22}, {txt, "|", 1, 25}, {eg, "}", 1, 26},
+		}},
 		{"verbatim environment in a group", `{\begin{verbatim}\pa\end{verbatim}}`, []tk{
 			{bg, "{", 1, 1}, {cmd, `\begin`, 1, 2}, {bg, "{", 1, 8}, {txt, "verbatim", 1, 9}, {eg, "}", 1, 17},
 			{cmd, `\pa`, 1, 18}, {cmd, `\end`, 1, 21}, {bg, "{", 1, 25}, {txt, "verbatim", 1, 26}, {eg, "}", 1, 34},
