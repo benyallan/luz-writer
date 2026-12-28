@@ -133,6 +133,19 @@ type Entrypoints struct {
 // validates the result with ValidateManifest. Every failure wraps
 // ErrInvalidManifest.
 func ParseManifest(b []byte) (PluginManifest, error) {
+	m, err := decodeManifest(b)
+	if err != nil {
+		return PluginManifest{}, err
+	}
+	if err := ValidateManifest(m); err != nil {
+		return PluginManifest{}, err
+	}
+	return m, nil
+}
+
+// decodeManifest is ParseManifest without ValidateManifest, which renders the templates of the
+// preamble options: nothing in b is run or checked here.
+func decodeManifest(b []byte) (PluginManifest, error) {
 	var m PluginManifest
 	dec := json.NewDecoder(bytes.NewReader(b))
 	dec.DisallowUnknownFields()
@@ -144,9 +157,6 @@ func ParseManifest(b []byte) (PluginManifest, error) {
 	}
 	if m.Pricing.OfflineGraceDays == 0 {
 		m.Pricing.OfflineGraceDays = DefaultOfflineGraceDays
-	}
-	if err := ValidateManifest(m); err != nil {
-		return PluginManifest{}, err
 	}
 	return m, nil
 }

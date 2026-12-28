@@ -104,7 +104,8 @@ const (
 //     device names; names must be unique ignoring ASCII case and a file may
 //     not also be a directory;
 //   - plugin.json and signature.sig exist; plugin.json passes ParseManifest
-//     and its entrypoints name files of the package.
+//     and its entrypoints name files of the package. Its rules are checked
+//     after the signature, as that runs the templates of its options.
 func ReadPackage(path string, trust TrustStore) (*Package, error) {
 	raw, err := readCapped(path)
 	if err != nil {
@@ -536,7 +537,8 @@ func verifyFiles(files map[string][]byte, trust TrustStore) (*Package, error) {
 	if len(sig) != ed25519.SignatureSize {
 		return nil, sigErr("%s must hold %d raw bytes, got %d", SignatureFile, ed25519.SignatureSize, len(sig))
 	}
-	m, err := ParseManifest(manifestBytes)
+	// Only decoded here: checking it runs the templates in it, so that waits for the signature.
+	m, err := decodeManifest(manifestBytes)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrPluginSignature, err)
 	}
@@ -564,6 +566,9 @@ func verifyFiles(files map[string][]byte, trust TrustStore) (*Package, error) {
 	digest := PackageDigest(signed)
 	if !ed25519.Verify(key, digest[:], sig) {
 		return nil, sigErr("signature does not match the package content and publisher key")
+	}
+	if err := ValidateManifest(m); err != nil {
+		return nil, fmt.Errorf("%w: %w", ErrPluginSignature, err)
 	}
 
 	for field, ep := range map[string]string{"entrypoints.backend": m.Entrypoints.Backend, "entrypoints.frontend": m.Entrypoints.Frontend} {
