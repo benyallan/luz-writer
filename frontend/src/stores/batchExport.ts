@@ -110,6 +110,26 @@ export function groupBySeverity(diags: readonly Diagnostic[]): { severity: Sever
     .filter((g) => g.items.length > 0)
 }
 
+/** Diagnostics that say the same about one file: one entry, however many places it has. */
+export interface DiagnosticEntry {
+  /** Identifies the entry within its severity. */
+  key: string
+  items: Diagnostic[]
+}
+
+/** One entry per rule, file, message and suggestion, in order of first appearance (LW-320).
+ *  Errors are never merged: each one must be fixed before the export. */
+export function groupRepeated(diags: readonly Diagnostic[]): DiagnosticEntry[] {
+  const entries = new Map<string, DiagnosticEntry>()
+  diags.forEach((d, i) => {
+    const key = JSON.stringify([d.severity, d.ruleCode, d.filePath, d.message, d.suggestion ?? '', d.severity === 'error' ? i : 0])
+    const entry = entries.get(key)
+    if (entry) entry.items.push(d)
+    else entries.set(key, { key, items: [d] })
+  })
+  return [...entries.values()]
+}
+
 const NODE_FILE = /^nodes\/([0-9A-HJKMNP-TV-Z]{26})\.ast\.json$/
 
 /** The node a diagnostic points at: its filePath is nodes/<nodeId>.ast.json. */

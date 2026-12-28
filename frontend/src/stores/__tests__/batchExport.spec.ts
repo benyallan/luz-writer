@@ -521,4 +521,63 @@ describe('BatchExportPanel and DiagnosticsList', () => {
     const empty = mount(DiagnosticsList, { props: { diagnostics: [] } })
     expect(empty.find('[data-testid="luz-diagnostics-none"]').exists()).toBe(true)
   })
+
+  describe('repeated diagnostics (LW-320)', () => {
+    const TEX = (line: number, over: Partial<Diagnostic> = {}): Diagnostic => ({
+      ruleCode: 'PF-DOC-006', severity: 'warning', filePath: 'preambles/custom.tex', line, column: 3, message: '`\\the` computes a value', suggestion: 'write it', ...over,
+    })
+    const NO_COLUMN: Diagnostic = { ...TEX(9) }
+    delete NO_COLUMN.column
+    const show = (diagnostics: Diagnostic[]) =>
+      mount(DiagnosticsList, { props: { diagnostics, nodeTitle: () => 'Chapter One' } })
+
+    it('shows repeated warnings as one closed entry with a count and every line', () => {
+      const w = show([TEX(1), WARN, TEX(4), NO_COLUMN])
+      expect(w.find('h4').text()).toBe('⚠ Warnings (4)')
+      const repeated = w.findAll('[data-testid="luz-diagnostic-repeated"]')
+      expect(repeated).toHaveLength(1)
+      expect(repeated[0]!.attributes('open')).toBeUndefined()
+      expect(repeated[0]!.find('summary').text()).toContain('PF-DOC-006 · preambles/custom.tex · 3 times')
+      expect(repeated[0]!.find('summary').text()).toContain('write it')
+      expect(repeated[0]!.findAll('[data-testid="luz-diagnostic"]').map((d) => d.text()))
+        .toEqual(['Line 1, column 3', 'Line 4, column 3', 'Line 9'])
+      // The single one keeps its place after the first of the repeated ones.
+      expect(w.findAll('section > ul > li')).toHaveLength(2)
+      expect(w.findAll('section > ul > li')[1]!.text()).toContain('empty unit')
+    })
+
+    it('merges two equal warnings', () => {
+      expect(show([TEX(1), TEX(2)]).find('summary').text()).toContain('2 times')
+    })
+
+    it.each<[string, Partial<Diagnostic>]>([
+      ['rule', { ruleCode: 'PF-SYN-003' }],
+      ['file', { filePath: 'preambles/other.tex' }],
+      ['message', { message: 'other' }],
+      ['suggestion', { suggestion: 'other' }],
+      ['severity', { severity: 'hint' }],
+    ])('keeps warnings with another %s apart', (_, over) => {
+      const w = show([TEX(1), TEX(2, over)])
+      expect(w.find('[data-testid="luz-diagnostic-repeated"]').exists()).toBe(false)
+      expect(w.findAll('[data-testid="luz-diagnostic"]')).toHaveLength(2)
+    })
+
+    it('never merges errors, and keeps them first', () => {
+      const w = show([TEX(1), TEX(2), TEX(3, { severity: 'error' }), TEX(4, { severity: 'error' })])
+      expect(w.findAll('h4').map((h) => h.text())).toEqual(['⛔ Errors (2)', '⚠ Warnings (2)'])
+      const errors = w.find('[data-testid="luz-diagnostics-error"]')
+      expect(errors.find('details').exists()).toBe(false)
+      expect(errors.findAll('[data-testid="luz-diagnostic"]')).toHaveLength(2)
+    })
+
+    it('opens the exact place of a repeated warning in a chapter', async () => {
+      const warn = (anchorId?: string): Diagnostic => ({ ...ERR(), severity: 'warning', ...(anchorId ? { anchorId } : {}) })
+      const w = show([warn('fig-1'), warn(), warn('fig-3')])
+      expect(w.find('summary').text()).toContain('Chapter One · 3 times')
+      const places = w.findAll('details button')
+      expect(places.map((p) => p.text())).toEqual(['Place 1', 'Place 2', 'Place 3'])
+      for (const p of places) await p.trigger('click')
+      expect(w.emitted('open')).toEqual([[NODE, 'fig-1'], [NODE, undefined], [NODE, 'fig-3']])
+    })
+  })
 })
