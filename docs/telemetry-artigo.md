@@ -28,6 +28,79 @@ with SCAD. Newest batch first. Update it at the end of every batch, in a few lin
 
 ## Batches
 
+### Batch 62: 2026-12-28 (16:47 to 17:45), signed plugin licenses, and macOS no longer blocks a merge
+- **PRs:** #354, #355 (2 code; +591 / -52)
+- **Cards closed:** LW-321, LW-117; new: LW-322
+- **Decisions:** a PR merges once Linux and Windows are green. macOS is checked on main after the merge, and a real failure there
+  becomes a priority card (user).
+  - The author and the reviewer had been waiting for macOS before every merge, which no rule asked for. The user questioned it.
+  - The two faults found so far that exist only on macOS (LW-290, LW-292) were small, local fixes.
+- **Challenges and reviews:** both approved first time; 17 mutations by the author, all caught.
+  - LW-117 asked for a behaviour that LW-114 had already added, so its PR has only tests. In 205 documents per engine, TeX ran no
+    command that the lexer hides. With the rule removed, the same test reports 494.
+- **Effort:** about 58 min of wall-clock time; 5 human prompts; 68 API calls; output 67 k / cache write 0.98 M / cache read 14.8 M. This
+  includes the merges of batches 57, 60 and 61.
+- **Not verified:** known vulnerabilities of the raised `golang.org/x` versions; macOS for #352 and #354 when this was written
+
+### Batch 61: 2026-12-28 (16:04 to 17:43), more hidden TeX commands and offline plugin licenses
+- **PRs:** #352, #353 (2 code; +675 / -19)
+- **Cards closed:** LW-319, LW-065; new: LW-321
+- **Decisions:** a license never outlives the date that the server gives, which the contract did not define.
+- **Challenges and reviews:** both approved first time; 25 mutations, all caught after two more cases and one needless condition removed.
+  - 60,000 generated inputs give the same errors as before the change. The new hook warning appears 9 times in 909 packages of TeX Live.
+  - The author wrote that the license format was still open. The reviewer pointed to ADR-0001, which had chosen it (LW-321).
+- **Effort:** about 44 min until the next batch started, then waiting for macOS (six attempts of #352, which got no machine; two of
+  #353); 1 human prompt; 40 API calls; output 67 k / cache write 0.87 M / cache read 9.0 M
+
+### Batch 60: 2026-12-28 (15:41 to 17:03), the search index and grouped export warnings
+- **PRs:** #350, #351 (2 code; +969 / -15)
+- **Cards closed:** LW-072, LW-320; new: none
+- **Decisions:** none new
+- **Challenges and reviews:** both approved first time with minor findings; four were fixed and approved again. 29 mutations, all caught.
+  - 100 chapters of 10,000 words are indexed in about 0.9 s. A save of such a chapter costs about 9 ms more.
+  - 329 warnings of one local package now show as one entry.
+- **Effort:** about 22 min until the next batch started, then waiting for macOS (two attempts of #350, five of #351); 1 human prompt;
+  39 API calls; output 66 k / cache write 0.18 M / cache read 10.3 M
+- **Not verified:** the grouped warnings in the running app; the index is not connected to the app yet
+
+### Batch 59: 2026-12-28 (15:24 to 15:49), warnings for indirect TeX commands and plugin permissions
+- **PRs:** #348, #349 (2 code; +951 / -11)
+- **Cards closed:** LW-118, LW-066; new: LW-318, LW-319, LW-320
+- **Decisions:** none new
+- **Challenges and reviews:** both approved first time; 26 mutations, 25 caught and one that changes nothing.
+  - The reviewer compared 60,000 inputs with main: the 144,210 errors are identical, so the change only adds warnings.
+  - The reviewer also found forms with no warning, three of them proven with TeX (LW-319).
+- **Effort:** about 18 min until the next batch started; 1 human prompt; 25 API calls; output 67 k / cache write 0.73 M / cache read 4.6 M
+
+### Batch 58: 2026-12-28 (15:06 to 16:21), `^^` notation as TeX reads it and vulnerable test packages
+- **PRs:** #346, #347 (2 code; +119 / -80)
+- **Cards closed:** LW-119, LW-127; new: none
+- **Decisions:** none new
+- **Challenges and reviews:** both approved first time; 11 mutations, all caught.
+  - 4,000 random inputs per engine showed no hidden command. In the review, 207 of 330 forms ran in TeX, and all were reported.
+  - `npm audit` went from five findings to none.
+- **Effort:** about 17 min until the next batch started, then waiting for macOS (five attempts of #346); 1 human prompt; 47 API calls;
+  output 59 k / cache write 0.15 M / cache read 14.6 M
+
+### Batch 57: 2026-12-28 (14:54 to 17:19), the font cache during long exports and one namespace rule
+- **PRs:** #344, #345 (2 code; +486 / -157)
+- **Cards closed:** LW-184, LW-135; new: none
+- **Decisions:** option names keep `_`, unlike the card's comment asked, because saved projects already have such names.
+- **Challenges and reviews:** both approved first time; 27 mutations, all caught. Five tests of the font cache pass with a real TeX.
+- **Effort:** about 13 min until the next batch started, then waiting for macOS (nine attempts of #344); 1 human prompt; 27 API calls;
+  output 47 k / cache write 0.26 M / cache read 5.9 M
+
+### Batch 56: 2026-12-28 (14:41 to 15:19), includepdfmerge braces and a timing test that failed under load
+- **PRs:** #342, #343 (2 code; +133 / -101)
+- **Cards closed:** LW-316, LW-317; new: none
+- **Decisions:** none new
+- **Challenges and reviews:** both approved first time; 13 mutations of #342, all caught.
+  - The list reader agrees with the real pdfpages on 3,522 lists.
+  - The timing test failed in 9 of 28 runs under load before the change and in none after. Under a heavier load the reviewer saw 1
+    failure in 98, against 21 in 70 on main.
+- **Effort:** about 13 min until the next batch started (two attempts of #342 on macOS); 1 human prompt; 15 API calls; output 30 k /
+  cache write 0.28 M / cache read 4.2 M
+
 ### Batch 55: 2026-12-28 (11:59 to 13:06), package names in `^^` notation and a stricter fuzz test
 - **PRs:** #338, #339, #340 (2 code, 1 contract; +160 / -26)
 - **Cards closed:** LW-156, LW-223; new: LW-317
