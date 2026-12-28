@@ -44,7 +44,7 @@ var texDimension = regexp.MustCompile(`^-?(\d+(\.\d*)?|\.\d+)(pt|mm|cm|in|bp|pc|
 //   - dimension: a TeX dimension string such as "12pt" or "-1.5mm".
 //
 // Any other value returns an error wrapping ErrInvalidOptionValue. It is
-// pure, so ValidateOption (LW-147) can reuse it for a dry render.
+// pure: ValidateOption uses it for a dry render.
 func NormalizeValue(o PreambleOption, v any) (any, error) {
 	invalid := func(what string) error {
 		return fmt.Errorf("solver: %w %q: %#v %s", ErrInvalidOptionValue, o.ID, v, what)
@@ -166,6 +166,15 @@ type renderData struct {
 	Value any
 }
 
+// parseTemplate parses src, an emitByEngine template of o. The error wraps ErrRenderOption.
+func parseTemplate(o PreambleOption, src string) (*template.Template, error) {
+	t, err := template.New(o.ID).Option("missingkey=error").Parse(src)
+	if err != nil {
+		return nil, fmt.Errorf("solver: %w %q: %v", ErrRenderOption, o.ID, err)
+	}
+	return t, nil
+}
+
 // RenderOption renders the TeX of o on engineID for value (D-33):
 // emitByEngine[engineID], else the "*" fallback, is executed as a Go
 // text/template with data {Value}, Option("missingkey=error") and no FuncMap,
@@ -187,9 +196,9 @@ func RenderOption(o PreambleOption, engineID string, value any) (tex string, ok 
 	if err != nil {
 		return "", true, err
 	}
-	t, err := template.New(o.ID).Option("missingkey=error").Parse(src)
+	t, err := parseTemplate(o, src)
 	if err != nil {
-		return "", true, fmt.Errorf("solver: %w %q: %v", ErrRenderOption, o.ID, err)
+		return "", true, err
 	}
 	var b strings.Builder
 	if err := t.Execute(&b, renderData{Value: v}); err != nil {

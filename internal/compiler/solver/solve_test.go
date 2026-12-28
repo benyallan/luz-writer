@@ -659,9 +659,10 @@ func TestSolver_RenderOption(t *testing.T) {
 
 func TestSolver_Solve_RenderErrorReturned(t *testing.T) {
 	t.Parallel()
-	bad := svOpt("t.bad", 300, `{{.Missing}}`)
-	bad.DefaultValue = true
-	_, err := NewSolver(svCatalog(t, []PreambleOption{bad}), nil).Solve(SolveInput{})
+	// Registration renders the default only (LW-147), so this one fails when it is switched on.
+	bad := svOpt("t.bad", 300, `{{if .Value}}{{.Missing}}{{end}}`)
+	bad.DefaultValue = false
+	_, err := NewSolver(svCatalog(t, []PreambleOption{bad}), nil).Solve(SolveInput{UserValues: map[string]any{"t.bad": true}})
 	if !errors.Is(err, ErrRenderOption) {
 		t.Errorf("err = %v, want ErrRenderOption", err)
 	}
