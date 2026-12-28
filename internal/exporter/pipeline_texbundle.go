@@ -176,11 +176,8 @@ func (bp *texBundlePipeline) Run(ctx context.Context, p workspace.ExportProfile,
 		seen.mu.Lock()
 		seen.asm, seen.units, seen.docs = &asm, units, rec.got
 		seen.mu.Unlock()
-		bodies := make([]preflight.GeneratedFile, len(asm.Units))
-		for i, u := range asm.Units {
-			bodies[i] = preflight.GeneratedFile{Name: u.FileName, Content: string(u.Content)}
-		}
-		return preflight.GeneratedFile{Name: asm.PreambleFile, Content: string(asm.Preamble)}, bodies, nil
+		preamble, bodies := asm.generated()
+		return preamble, bodies, nil
 	}
 	rep, err := preflight.NewRunner(d.Workspace, d.Compositions, preflight.WithTexAssembler(assemble)).Run(ctx, p)
 	if err != nil {
