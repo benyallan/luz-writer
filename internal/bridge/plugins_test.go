@@ -24,6 +24,7 @@ func (f *fakeWindows) Open(tab domain.WorkspaceTab) (string, string, error) {
 func (f *fakeWindows) Close(id string) { f.closed = append(f.closed, id) }
 
 func TestPluginAndWindowBridge(t *testing.T) {
+	dir := t.TempDir() // before the Cleanup: Windows removes no folder that the project holds open
 	ws := workspace.NewService(nil, nil)
 	t.Cleanup(func() { _ = ws.Close() })
 	w := &fakeWindows{}
@@ -48,7 +49,7 @@ func TestPluginAndWindowBridge(t *testing.T) {
 	if _, err := b.OpenCompanionWindow(tab); code(err) != bridge.ErrProjectNotOpen {
 		t.Errorf("no project: %v", err)
 	}
-	if _, err := ws.Create(filepath.Join(t.TempDir(), "book"), "Book", ""); err != nil {
+	if _, err := ws.Create(filepath.Join(dir, "book"), "Book", ""); err != nil {
 		t.Fatal(err)
 	}
 	for _, bad := range []domain.WorkspaceTab{{Kind: "node-editor"}, {ID: "t"}, {ID: "t", Kind: "other"}} {
