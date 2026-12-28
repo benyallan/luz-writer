@@ -28,6 +28,29 @@ with SCAD. Newest batch first. Update it at the end of every batch, in a few lin
 
 ## Batches
 
+### Batch 65: 2026-12-28 (18:25 to 19:01), trust for imported fonts and the companion window server
+- **PRs:** #361, #362, #363 (2 code, 1 ADR; +1434 / -28)
+- **Cards closed:** LW-181, LW-076; new: LW-325
+- **Decisions:** ADR-0001 pins `coder/websocket` at v1.8.17 instead of v1.8.15 (user).
+- **Challenges and reviews:** both code PRs approved first time; the ADR went to the user with a recommendation to accept.
+  - The version pinned on 2026-12-06 got a high-severity advisory on 2026-12-17 (memory exhaustion in the handshake). The author
+    found it while reading the release notes, before any merged code used the library. No automatic check would have reported it.
+  - 34 mutations by the author, 33 caught; the other changes nothing that can be observed. The reviewer named three more
+    checks of the server that no test covers.
+  - In a headless Firefox, the reviewer saw that a sandboxed plugin panel could not load its own files (LW-325).
+- **Effort:** about 36 min of wall-clock time, with a pause at the usage limit; 3 human prompts; 53 API calls; output 93 k /
+  cache write 1.20 M / cache read 10.7 M
+- **Not verified:** macOS on main for #361 and #363 when this was written; the server is not connected to the app yet (LW-081)
+
+### Batch 64: 2026-12-28 (18:16 to 18:30), notices that stand only in source file headers
+- **PRs:** #360 (1 code; +1048 / -208)
+- **Cards closed:** LW-323
+- **Decisions:** none new
+- **Challenges and reviews:** approved first time with three small notes; 16 mutations by the author, all caught after better tests for two.
+- **Effort:** about 14 min of wall-clock time; 1 human prompt; 21 API calls until batch 65 started; output 37 k / cache write 0.41 M /
+  cache read 4.4 M
+- **Not verified:** nothing known; macOS passed on main after the merge
+
 ### Batch 63: 2026-12-28 (17:54 to 18:06), third-party notices and the claim on the font cache
 - **PRs:** #357, #358 (2 code; +3692 / -3, of which 3029 lines are the generated notices)
 - **Cards closed:** LW-126, LW-318; new: LW-323, LW-324
