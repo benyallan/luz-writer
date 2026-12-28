@@ -529,11 +529,97 @@ describe('useDocumentsStore: reloads and project switch (LW-213)', () => {
       await closing
       expect(t.saves()).toEqual([])
       expect(t.calls.map(([m]) => m)).not.toContain('ProjectBridge.CloseProject')
-      expect(ws.lastError?.message).toContain('still reloading')
+      expect(ws.lastError?.message).toBe('“Chapter One” is still loading: try again in a moment.')
       expect(e.dirty).toBe(true)
     } finally {
       vi.useRealTimers()
     }
+  })
+
+  describe('a reload that ends after release gave up waiting (LW-228)', () => {
+    let endLoad: { resolve: (d: unknown) => void; reject: (e: unknown) => void }
+
+    async function releasedDuringReload(edit?: string) {
+      const s = useDocumentsStore()
+      await ready(s)
+      vi.useFakeTimers()
+      t.handlers['DocumentBridge.LoadNodeDocument'] = () => new Promise((resolve, reject) => (endLoad = { resolve, reject }))
+      t.emit('document:updated', { nodeId: 'n1', originWindowId: 'w2', revision: 2 }, 'w2')
+      await vi.advanceTimersByTimeAsync(0)
+      if (edit) s.update('n1', para(edit), 'p')
+      const released = s.release('n1')
+      await vi.advanceTimersByTimeAsync(RELOAD_WAIT_MS)
+      await released
+      expect(s.get('n1')).toBeDefined()
+      return s
+    }
+
+    it('drops an entry without edits', async () => {
+      const s = await releasedDuringReload()
+      endLoad.resolve(nodeDoc('n1', 'remote 2', 2))
+      await vi.advanceTimersByTimeAsync(0)
+      expect(s.get('n1')).toBeUndefined()
+      expect(t.saves()).toEqual([])
+    })
+
+    it('keeps an entry whose edits became a conflict', async () => {
+      const s = await releasedDuringReload('mine')
+      endLoad.resolve(nodeDoc('n1', 'remote 2', 2))
+      await vi.advanceTimersByTimeAsync(SAVE_DELAY_MS)
+      expect(s.get('n1')?.conflict).toBe(true)
+      expect(docOf(s.get('n1')!.document!)).toEqual(para('mine'))
+      expect(t.saves()).toEqual([])
+    })
+
+    it('saves the edits and drops the entry when the reload fails', async () => {
+      const s = await releasedDuringReload('mine')
+      endLoad.reject({ code: 'ERR_INTERNAL', message: 'read failed' })
+      await vi.advanceTimersByTimeAsync(SAVE_DELAY_MS)
+      expect(t.saves()).toHaveLength(1)
+      expect(s.get('n1')).toBeUndefined()
+    })
+
+    it('keeps an entry that a pane uses again', async () => {
+      const s = await releasedDuringReload()
+      const e = s.acquire('n1')
+      endLoad.resolve(nodeDoc('n1', 'remote 2', 2))
+      await vi.advanceTimersByTimeAsync(0)
+      expect(s.get('n1')).toBe(e)
+      expect(docOf(e.document!)).toEqual(para('remote 2'))
+    })
+
+    it('leaves alone a new entry of the same node', async () => {
+      const ws = useWorkspaceStore()
+      ws.manifest = { projectId: 'p1', tree: [] } as unknown as ProjectManifest
+      const s = await releasedDuringReload()
+      const { resolve } = endLoad
+      const closed = ws.closeProject()
+      await vi.advanceTimersByTimeAsync(RELOAD_WAIT_MS)
+      await closed
+      expect(s.get('n1')).toBeUndefined()
+      const e = s.acquire('n1')
+      resolve(nodeDoc('n1', 'remote 2', 2))
+      await vi.advanceTimersByTimeAsync(0)
+      expect(s.get('n1')).toBe(e)
+      expect(e.status).toBe('loading')
+    })
+  })
+
+  it('a save that fails because the node was deleted meanwhile reports nothing (LW-228)', async () => {
+    const ws = useWorkspaceStore()
+    ws.manifest = { projectId: 'p1', tree: [{ id: 'n1', children: [] }] } as unknown as ProjectManifest
+    const s = useDocumentsStore()
+    await ready(s)
+    let rejectSave: (e: unknown) => void = () => {}
+    t.handlers['DocumentBridge.SaveNodeDocument'] = () => new Promise((_, reject) => (rejectSave = reject))
+    s.update('n1', para('mine'), 'p')
+    const saved = s.flush('n1')
+    await settle()
+    t.emit('project:manifest-updated', { schemaVersion: '1.0.0', projectId: 'p1', title: 'Book', tree: [], compositions: [], exportProfiles: [] })
+    expect(s.get('n1')).toBeUndefined()
+    rejectSave({ code: 'ERR_VALIDATION_FAILED', message: 'unknown node' })
+    await saved
+    expect(ws.lastError).toBeNull()
   })
 
   it('a deleted node drops its entry without saving; other entries are kept (LW-188)', async () => {
