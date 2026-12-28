@@ -73,12 +73,18 @@ const (
 	dataDescSig       = 0x08074b50
 	dirEndSig         = 0x06054b50
 	dirEndLen         = 22
+	dirHeaderLen      = 46
 	flagEncrypted     = 0x1
 	flagDataDesc      = 0x8
 	dataDescLen       = 12 // crc32, compressed size, uncompressed size (no zip64)
 	dataDescSigLen    = 4
 	fingerprintScheme = "sha256:"
 )
+
+// maxDirSize caps the central directory, which archive/zip parses whole, at several times its size
+// in memory, before the entries can be counted (LW-160). It has room for MaxEntries of the longest
+// name, each with 64 bytes for the timestamps and owner ids that common zip tools add.
+const maxDirSize = MaxEntries * (dirHeaderLen + MaxPathLength + 64)
 
 // ReadPackage reads the .luzplugin at path into memory, checks its archive
 // structure, verifies its signature against the publisher key found in trust
@@ -247,9 +253,6 @@ func readArchive(raw []byte) (map[string][]byte, error) {
 	if len(zr.File) != entries {
 		return nil, sigErr("archive end record lists %d entries, central directory has %d", entries, len(zr.File))
 	}
-	if len(zr.File) > MaxEntries {
-		return nil, sigErr("archive has %d entries, limit is %d", len(zr.File), MaxEntries)
-	}
 	if err := checkLayout(raw, zr.File, cdStart); err != nil {
 		return nil, err
 	}
@@ -287,7 +290,8 @@ func readArchive(raw []byte) (map[string][]byte, error) {
 
 // checkDirEnd requires the end of central directory record to close the
 // file with no comment, no zip64 markers and the central directory right
-// before it. It returns the central directory offset and the entry count.
+// before it, and the directory to be within the limits. It returns the central
+// directory offset and the entry count, which the directory itself may contradict.
 func checkDirEnd(raw []byte) (int, int, error) {
 	if len(raw) < dirEndLen {
 		return 0, 0, sigErr("archive is truncated")
@@ -313,6 +317,10 @@ func checkDirEnd(raw []byte) (int, int, error) {
 		return 0, 0, sigErr("zip64 archives are not allowed")
 	case uint64(cdOff)+uint64(cdSize) != uint64(end):
 		return 0, 0, sigErr("unexpected bytes around the central directory")
+	case total > MaxEntries:
+		return 0, 0, sigErr("archive has %d entries, limit is %d", total, MaxEntries)
+	case cdSize > maxDirSize:
+		return 0, 0, sigErr("central directory has %d bytes, limit is %d", cdSize, maxDirSize)
 	}
 	return int(cdOff), int(total), nil
 }
@@ -360,6 +368,10 @@ func checkLayout(raw []byte, files []*zip.File, cdStart int) error {
 		if string(raw[nameStart:nameStart+nameLen]) != f.Name || flags != f.Flags || method != f.Method {
 			return sigErr("entry %q: local header does not match the central directory", f.Name)
 		}
+		// With a data descriptor the values follow the data, and the header may leave them at zero.
+		if !sameSums(h[14:], f) && (flags&flagDataDesc == 0 || !allZero(h[14:26])) {
+			return sigErr("entry %q: local header does not match the central directory", f.Name)
+		}
 		if f.CompressedSize64 > uint64(cdStart-dataStart) {
 			return sigErr("entry %q: data overruns the central directory", f.Name)
 		}
@@ -372,12 +384,27 @@ func checkLayout(raw []byte, files []*zip.File, cdStart int) error {
 			if pos > cdStart {
 				return sigErr("entry %q: data descriptor overruns the central directory", f.Name)
 			}
+			if !sameSums(raw[pos-dataDescLen:], f) {
+				return sigErr("entry %q: data descriptor does not match the central directory", f.Name)
+			}
 		}
 	}
 	if pos != cdStart {
 		return sigErr("unexpected bytes before the central directory")
 	}
 	return nil
+}
+
+// sameSums reports whether b starts with the CRC-32, compressed size and uncompressed size that the
+// central directory gives for f, as a local header and a data descriptor store them.
+func sameSums(b []byte, f *zip.File) bool {
+	return binary.LittleEndian.Uint32(b[0:]) == f.CRC32 &&
+		uint64(binary.LittleEndian.Uint32(b[4:])) == f.CompressedSize64 &&
+		uint64(binary.LittleEndian.Uint32(b[8:])) == f.UncompressedSize64
+}
+
+func allZero(b []byte) bool {
+	return !slices.ContainsFunc(b, func(c byte) bool { return c != 0 })
 }
 
 // checkEntry rejects entries that are neither a plain regular file nor a

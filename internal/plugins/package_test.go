@@ -6,6 +6,7 @@ import (
 	"compress/flate"
 	"crypto/ed25519"
 	"crypto/sha256"
+	"encoding/binary"
 	"encoding/hex"
 	"errors"
 	"hash/crc32"
@@ -16,6 +17,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/benyallan/luz-writer/internal/platform/fsutil"
 	"github.com/benyallan/luz-writer/internal/plugins"
@@ -574,8 +576,9 @@ func TestReadPackage_RejectsZipBombs(t *testing.T) {
 	})
 	t.Run("too many entries", func(t *testing.T) {
 		t.Parallel()
-		extra := make([]entry, 0, plugins.MaxEntries)
-		for i := range plugins.MaxEntries {
+		n := plugins.MaxEntries - len(validFiles(t)) // with signature.sig, one too many
+		extra := make([]entry, 0, n)
+		for i := range n {
 			extra = append(extra, entry{name: "e/" + strings.Repeat("x", 1+i%7) + "-" + hex.EncodeToString([]byte{byte(i >> 8), byte(i)}), method: zip.Store})
 		}
 		mustReject(t, signedWith(t, extra...), trustTestKey())
@@ -585,6 +588,129 @@ func TestReadPackage_RejectsZipBombs(t *testing.T) {
 		raw := append(validZip(t), make([]byte, plugins.MaxPackageFileSize)...)
 		mustReject(t, raw, trustTestKey())
 	})
+}
+
+// LW-160: archive/zip allocates for every central directory record, so a flood of them must be
+// refused before it runs, also when the end record gives a small count.
+func TestReadPackage_RejectsDirectoryFloodBeforeParsingIt(t *testing.T) { // not parallel: counts allocations
+	const records = 200_000
+	raw := make([]byte, records*46+22)
+	for i := range records {
+		binary.LittleEndian.PutUint32(raw[i*46:], 0x02014b50)
+	}
+	end := raw[records*46:]
+	binary.LittleEndian.PutUint32(end, 0x06054b50)
+	binary.LittleEndian.PutUint16(end[8:], records%(1<<16))
+	binary.LittleEndian.PutUint16(end[10:], records%(1<<16))
+	binary.LittleEndian.PutUint32(end[12:], records*46)
+
+	for name, count := range map[string]uint16{"its count modulo 2^16": records % (1 << 16), "a small count": 3} {
+		t.Run(name, func(t *testing.T) {
+			b := slices.Clone(raw)
+			binary.LittleEndian.PutUint16(b[len(b)-14:], count)
+			binary.LittleEndian.PutUint16(b[len(b)-12:], count)
+			path := writePkg(t, b)
+			var err error
+			allocs := testing.AllocsPerRun(1, func() { _, err = plugins.ReadPackage(path, trustTestKey()) })
+			if !errors.Is(err, plugins.ErrPluginSignature) {
+				t.Fatalf("err = %v, want ErrPluginSignature", err)
+			}
+			if allocs > 1000 {
+				t.Fatalf("%.0f allocations for %d records: the directory was parsed", allocs, records)
+			}
+		})
+	}
+}
+
+// The largest central directory that the entry and path limits allow, with the timestamps that zip
+// tools add, is still accepted.
+func TestReadPackage_AcceptsFullDirectory(t *testing.T) {
+	t.Parallel()
+	files := validFiles(t)
+	for i := 0; len(files)+1 < plugins.MaxEntries; i++ { // +1: signature.sig
+		name := hex.EncodeToString([]byte{byte(i >> 8), byte(i)})
+		files[name+strings.Repeat("x", plugins.MaxPathLength-len(name))] = nil
+	}
+	var buf bytes.Buffer
+	w := zip.NewWriter(&buf)
+	for _, e := range entriesOf(files, sign(testKey, files)) {
+		f, err := w.CreateHeader(&zip.FileHeader{Name: e.name, Method: zip.Store, Modified: time.Unix(1_700_000_000, 0),
+			Extra: make([]byte, 55)}) // and 9 bytes for Modified
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, _ = f.Write(e.data)
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	p, err := plugins.ReadPackage(writePkg(t, buf.Bytes()), trustTestKey())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(p.Files) != plugins.MaxEntries-1 {
+		t.Fatalf("%d files, want %d", len(p.Files), plugins.MaxEntries-1)
+	}
+}
+
+// D-35: the CRC-32 and the sizes of a local header, or of the data descriptor that replaces them,
+// match the central directory.
+func TestReadPackage_RejectsLocalSumsThatDiffer(t *testing.T) {
+	t.Parallel()
+	const name = "README.md"
+	build := func(flags uint16) (raw []byte, header, desc int) {
+		files := validFiles(t)
+		var buf bytes.Buffer
+		w := zip.NewWriter(&buf)
+		for _, e := range entriesOf(files, sign(testKey, files)) {
+			n := uint64(len(e.data))
+			f, err := w.CreateRaw(&zip.FileHeader{Name: e.name, Method: zip.Store, Flags: flags,
+				CRC32: crc32.ChecksumIEEE(e.data), CompressedSize64: n, UncompressedSize64: n})
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, _ = f.Write(e.data)
+		}
+		_ = w.Close()
+		raw = buf.Bytes()
+		at := bytes.Index(raw, []byte(name)) // first hit: local header
+		return raw, at - 30 + 14, at + len(name) + len(files[name]) + 4
+	}
+
+	plain, header, _ := build(0)
+	streamed, zeroHeader, desc := build(0x8)
+	for what, raw := range map[string][]byte{"plain": plain, "streamed": streamed} {
+		if _, err := plugins.ReadPackage(writePkg(t, raw), trustTestKey()); err != nil {
+			t.Fatalf("%s package: %v", what, err)
+		}
+	}
+	// Some tools fill the header in as well.
+	filled := slices.Clone(streamed)
+	copy(filled[zeroHeader:zeroHeader+12], filled[desc:])
+	if _, err := plugins.ReadPackage(writePkg(t, filled), trustTestKey()); err != nil {
+		t.Fatalf("streamed package with the sums in the header too: %v", err)
+	}
+
+	for field, off := range map[string]int{"crc": 0, "compressed size": 4, "uncompressed size": 8} {
+		for where, c := range map[string]struct {
+			raw []byte
+			at  int
+		}{
+			"header":                 {plain, header},
+			"header of a descriptor": {streamed, zeroHeader},
+			"descriptor":             {streamed, desc},
+		} {
+			t.Run(field+" in the "+where, func(t *testing.T) {
+				t.Parallel()
+				raw := slices.Clone(c.raw)
+				raw[c.at+off] ^= 0x01
+				err := mustReject(t, raw, trustTestKey())
+				if !strings.Contains(err.Error(), "does not match the central directory") {
+					t.Fatalf("err = %v, want a mismatch with the central directory", err)
+				}
+			})
+		}
+	}
 }
 
 func TestReadPackage_RejectsMalformedArchives(t *testing.T) {
