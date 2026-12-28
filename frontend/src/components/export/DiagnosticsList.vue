@@ -163,8 +163,6 @@ function open(d: Diagnostic): void {
 
 .luz-diags .luz-diags__places {
   margin-left: 16px;
-  max-height: 200px;
-  overflow: auto;
 }
 
 .luz-diags__meta,

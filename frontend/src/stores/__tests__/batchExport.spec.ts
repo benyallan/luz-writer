@@ -546,6 +546,10 @@ describe('BatchExportPanel and DiagnosticsList', () => {
       expect(w.findAll('section > ul > li')[1]!.text()).toContain('empty unit')
     })
 
+    it('merges two equal warnings', () => {
+      expect(show([TEX(1), TEX(2)]).find('summary').text()).toContain('2 times')
+    })
+
     it.each<[string, Partial<Diagnostic>]>([
       ['rule', { ruleCode: 'PF-SYN-003' }],
       ['file', { filePath: 'preambles/other.tex' }],
