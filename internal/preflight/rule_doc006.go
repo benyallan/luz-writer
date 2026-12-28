@@ -44,6 +44,9 @@ import (
 //     `\openin` also a bare word, where text has only ASCII letters, digits
 //     and `./-_+` (and spaces inside braces): no `|`, no control sequence,
 //     no active character such as `~` or `"`, no `%`;
+//   - `\import{folder}{file}` and the other commands of the import package
+//     (importCommands) whose folder or file is not such a `{text}`; the
+//     folder may be empty;
 //   - `\usepackage`, `\RequirePackage`, `\LoadClass` (and the
 //     `\RequirePackageWithOptions` and `\LoadClassWithOptions` variants)
 //     whose optional `[options]` or `{names}` argument is not literal: the
@@ -506,6 +509,9 @@ func (a *docAnalysis) check() {
 		case name == `\newcolumntype` || name == `\multicolumn`:
 			a.markColumns(i, next, 1)
 		default:
+			if _, ok := importCommands[name]; ok {
+				a.checkImport(i, next, name)
+			}
 			if bare, ok := fileCommands[name]; ok {
 				if end, good := a.fileArg(next, bare); !good {
 					a.cover(i, end)
@@ -528,6 +534,27 @@ func (a *docAnalysis) check() {
 	slices.SortStableFunc(a.found, func(x, y docFinding) int {
 		return cmp.Or(cmp.Compare(x.line, y.line), cmp.Compare(x.col, y.col), cmp.Compare(x.message, y.message))
 	})
+}
+
+// checkImport checks both arguments of one of importCommands like the one of `\input`. Without a
+// brace group after it the name is not a use of the command, as in `\newcommand{\import}`.
+func (a *docAnalysis) checkImport(i, next int, name string) {
+	at := a.importStart(next)
+	if at >= len(a.us) || a.us[at].kind != uBegin {
+		return
+	}
+	file, ok := a.importFolder(at)
+	end := file
+	if ok {
+		end, ok = a.fileArg(file, false)
+	}
+	if !ok {
+		a.cover(i, end)
+		a.coverContinuation(end)
+		a.report(a.us[i], "`"+name+"` must name a literal folder and file", suggestFile)
+		return
+	}
+	a.checkEmbedInput(i, file, end, name)
 }
 
 // commandName returns the name of the command at unit i and the index of

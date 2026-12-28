@@ -82,6 +82,7 @@ const astRuleCode = "PF-AST-004"
 // Suggestions attached to AssetRule findings.
 const (
 	astOutsideSuggestion = "place the file inside the project directory and refer to it by a project-relative path"
+	astParentSuggestion  = `write the path without "..", from the project directory or from the folder of the file`
 	astMissingSuggestion = "add the file to the project or correct the path"
 	astAssetsSuggestion  = `move the image under the project's assets/ directory`
 	astEncodedSuggestion = "write the file name as plain text, without ^^ notation"
@@ -110,8 +111,11 @@ func (AssetRule) Code() string { return astRuleCode }
 // Check reports every missing or escaping file referenced by in.Docs and
 // in.Source. The result is nil when every reference resolves.
 func (AssetRule) Check(in Input) []PreFlightDiagnostic {
-	r := &assetResolver{rootPath: in.ProjectRoot}
-	defer r.close()
+	r := in.files
+	if r == nil {
+		r = &assetResolver{rootPath: in.ProjectRoot}
+		defer r.close()
+	}
 
 	var out []PreFlightDiagnostic
 	for _, doc := range in.Docs {
@@ -206,7 +210,7 @@ func checkTexFiles(r *assetResolver, in Input) []PreFlightDiagnostic {
 				astEncodedSuggestion)
 			continue
 		}
-		hits, cands, c, st, err := r.find(ref, ref.cmd, in.SearchDirs)
+		hits, cands, c, st, err := r.find(ref, ref.cmd, in.SearchDirs, true)
 		switch st {
 		case resolveFound:
 			for _, h := range hits {
@@ -219,6 +223,8 @@ func checkTexFiles(r *assetResolver, in Input) []PreFlightDiagnostic {
 			report(fmt.Sprintf("%s file %q not found (tried %s)", ref.cmd, ref.arg, quoteList(cands)), astMissingSuggestion)
 		case resolveOutside:
 			report(fmt.Sprintf("%s file %q is outside project", ref.cmd, c), astOutsideSuggestion)
+		case resolveParent:
+			report(fmt.Sprintf("%s file %q goes through \"..\", which TeX refuses during the export", ref.cmd, c), astParentSuggestion)
 		case resolveBadName:
 			report(fmt.Sprintf("%s file %q "+astNameMsg, ref.cmd, c, err), astNameSuggestion)
 		case resolveAbsLink:
@@ -228,7 +234,7 @@ func checkTexFiles(r *assetResolver, in Input) []PreFlightDiagnostic {
 		}
 	}
 	for _, ref := range optionalReads(in.Source) {
-		hits, _, _, _, _ := r.find(ref, `\input`, in.SearchDirs)
+		hits, _, _, _, _ := r.find(ref, `\input`, in.SearchDirs, true)
 		for _, h := range hits {
 			if placeableType(`\input`, h.file) {
 				continue
@@ -261,39 +267,90 @@ func (r *assetResolver) firstCandidate(cands []string) (string, resolveStatus, e
 // texHit is a file that a reference may read.
 type texHit struct {
 	file string // clean, project-relative
-	dir  string // the folder the reference was read against, "" for the project directory
+	dir  string // the folder it is imported from, for one of importCommands
 }
 
-// find resolves ref, with the candidates of the command kind, against the project directory and
-// against each of dirs, and returns the file found in each, once. Which of them TeX opens depends
-// on the order of nested imports and on the version of the import package, so the caller treats
-// them all as read. When there is none, c, st and err are those of the first candidate that is not
-// missing, as firstCandidate returns them. cands are the paths tried.
+// texPath is a path where TeX may look for a file, without the extensions it tries.
+type texPath struct {
+	path string
+	dir  string // as texHit.dir
+	also bool   // a place that no author has in mind: used, but not named when the file is missing
+}
+
+// searches returns the paths where TeX may look for ref, read as the command kind in a file with the
+// search folders dirs; first adds the project directory. It splits over dirs: the paths for two sets
+// of folders are those of the first, with first, and those of the second, without it.
 //
-// TeX searches the folders of the import package for every command but \addbibresource, whose file
-// Biber opens, and \import and its like name a path from the project directory.
-func (r *assetResolver) find(ref texFileRef, kind string, dirs []string) (hits []texHit, cands []string, c string, st resolveStatus, err error) {
-	if im, ok := importCommands[ref.cmd]; ok && !im.sub || kind == `\addbibresource` {
-		dirs = nil
+// The import package keeps the folder a file is imported from in the search path of every command
+// but \addbibresource, whose file Biber opens, and searches it before the project directory. So
+// \import{a/}{f} reads a/a/f when there is one, and a/f otherwise.
+func searches(ref texFileRef, kind string, dirs []string, first bool) []texPath {
+	var out []texPath
+	if first {
+		dirs = append([]string{""}, dirs...)
 	}
-	st = resolveMissing
-	for _, dir := range append([]string{""}, dirs...) {
-		try := texCandidates(kind, joinTexPath(dir, ref.arg))
-		cands = append(cands, try...)
-		file, s, e := r.firstCandidate(try)
-		if s == resolveFound {
-			file = path.Clean(file)
-			if !slices.ContainsFunc(hits, func(h texHit) bool { return h.file == file }) {
-				hits = append(hits, texHit{file, dir})
+	im, isImport := importCommands[ref.cmd]
+	for _, d := range dirs {
+		p := joinTexPath(d, ref.arg)
+		switch {
+		case kind == `\addbibresource` && d != "":
+		case !isImport:
+			out = append(out, texPath{path: p})
+		case im.sub: // d is the folder of the file, which ref.dir continues
+			from := path.Join(d, ref.dir)
+			out = append(out, texPath{path: p, dir: from}, texPath{joinTexPath(from, p), from, true})
+		default:
+			from := path.Clean(ref.dir)
+			out = append(out, texPath{p, from, d != ""})
+			if d == "" {
+				out = append(out, texPath{joinTexPath(from, p), from, true})
 			}
-		} else if st == resolveMissing {
-			c, st, err = file, s, e
+		}
+	}
+	return out
+}
+
+// find looks for the file of ref in the paths of searches, with the candidates of the command kind,
+// and returns the file found in each, once. Which of them TeX opens depends on the order of nested
+// imports and on the version of the import package, so the caller treats them all as read. When
+// there is none, c, st and err are those of the first candidate that is not missing, as
+// firstCandidate returns them, but resolveParent is preferred to resolveOutside. cands are the
+// paths tried.
+func (r *assetResolver) find(ref texFileRef, kind string, dirs []string, first bool) (hits []texHit, cands []string, c string, st resolveStatus, err error) {
+	st = resolveMissing
+	for _, s := range searches(ref, kind, dirs, first) {
+		try := texCandidates(kind, s.path)
+		if !s.also {
+			cands = append(cands, try...)
+		}
+		file, fst, e := r.firstCandidate(try)
+		if fst == resolveFound {
+			h := texHit{path.Clean(file), s.dir}
+			if !slices.Contains(hits, h) {
+				hits = append(hits, h)
+			}
+			continue
+		}
+		if s.also {
+			continue
+		}
+		if fst == resolveOutside && staysInside(file) {
+			fst = resolveParent
+		}
+		if st == resolveMissing || st == resolveOutside && fst == resolveParent {
+			c, st, err = file, fst, e
 		}
 	}
 	if hits != nil {
 		return hits, cands, "", resolveFound, nil
 	}
 	return nil, cands, c, st, err
+}
+
+// staysInside reports whether the path p, which SafeJoin refuses, is refused only for a ".."
+// segment that does not leave the project.
+func staysInside(p string) bool {
+	return slices.Contains(strings.Split(p, "/"), "..") && fsutil.CheckRelPath(path.Clean(p)) == nil
 }
 
 // joinTexPath joins a folder and a file the way the import package does: with one slash, and
@@ -612,6 +669,7 @@ const (
 	resolveFound   resolveStatus = iota // an existing regular file inside the project
 	resolveMissing                      // inside the project, but not an existing regular file
 	resolveOutside                      // resolves outside the project
+	resolveParent                       // stays inside, but through a ".." segment (find only)
 	resolveError                        // could not be checked
 	resolveAbsLink                      // goes through a symlink with an absolute target (assetResolver.absLink)
 	resolveBadName                      // refused for a name Windows reserves or changes (the error is a *fsutil.NameError)
@@ -623,19 +681,43 @@ var errNoProjectRoot = errors.New("no project root to resolve it against")
 // errProjectRootClosed is the resolveError cause when the project root cannot be opened.
 var errProjectRootClosed = errors.New("project root cannot be opened")
 
-// assetResolver resolves project-relative paths for one Check call. The
-// *os.Root is opened on first use and closed by close.
+// assetResolver resolves project-relative paths for one Check call, or for
+// one run (Input.files): each path is looked up once. The *os.Root is
+// opened on first use and closed by close. It is not safe for concurrent use.
 type assetResolver struct {
 	rootPath string
 	root     *os.Root
 	rootErr  error
 	opened   bool
 	absLink  string // the link found by the last resolveAbsLink result
+	seen     map[string]resolved
 }
 
-// resolve classifies rel. The containment check (fsutil.SafeJoin) always
-// runs first; the file is then looked up through the *os.Root.
+// resolved is the result of resolve for one path.
+type resolved struct {
+	st      resolveStatus
+	err     error
+	absLink string
+}
+
+// resolve classifies rel, from the first lookup of it.
 func (r *assetResolver) resolve(rel string) (resolveStatus, error) {
+	got, ok := r.seen[rel]
+	if !ok {
+		got.st, got.err = r.lookup(rel)
+		got.absLink = r.absLink
+		if r.seen == nil {
+			r.seen = map[string]resolved{}
+		}
+		r.seen[rel] = got
+	}
+	r.absLink = got.absLink
+	return got.st, got.err
+}
+
+// lookup classifies rel. The containment check (fsutil.SafeJoin) always
+// runs first; the file is then looked up through the *os.Root.
+func (r *assetResolver) lookup(rel string) (resolveStatus, error) {
 	if r.rootPath == "" {
 		return resolveError, errNoProjectRoot
 	}

@@ -218,7 +218,7 @@ func TestAssetRule_OutsideProject(t *testing.T) {
 		{astTex, 4, 1, `\includegraphics file "dangling.png" is outside project`},
 		{astTex, 5, 1, `\addbibresource file "escape/secret.png" is outside project`},
 		{astTex, 6, 1, `\includegraphics file "C:/Windows/x.png" is outside project`},
-		{astTex, 7, 1, `\include file "a/../x.tex" is outside project`},
+		{astTex, 7, 1, `\include file "a/../x.tex" goes through ".."`},
 		{astTex, 8, 1, `\input file "/etc/passwd.tex" is outside project`},
 	})
 }
