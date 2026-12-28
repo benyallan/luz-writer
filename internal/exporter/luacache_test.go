@@ -1540,3 +1540,69 @@ func TestLuaCacheSmoke_FontInstalledUnderTheSameKey(t *testing.T) {
 		t.Errorf("run level %s, machine level %s", res.SandboxLevel, lvl)
 	}
 }
+
+// LW-181 (D-38): at level none the warm-up of an imported font needs the trust confirmation, also
+// when the run itself is sandboxed. A font of the system needs none.
+func TestLuaCache_WarmupOfImportedFontsNeedsTrust(t *testing.T) {
+	const rel = "assets/fonts/Mine.otf"
+	imported, system := LuaFontSet{Files: []string{rel}}, LuaFontSet{Names: []string{"Noto Serif"}}
+	yes, no := func(string) bool { return true }, func(string) bool { return false }
+	for _, tc := range []struct {
+		name     string
+		runLevel string // of the export; that of the warm-up is none
+		set      LuaFontSet
+		trust    func(string) bool
+		warm     int  // warm-ups that reach the engine
+		blocked  bool // the export too
+	}{
+		{"imported, no callback", engines.SandboxLevelNone, imported, nil, 0, true},
+		{"imported, declined", engines.SandboxLevelNone, imported, no, 0, true},
+		{"imported, confirmed", engines.SandboxLevelNone, imported, yes, 1, false},
+		{"imported, declined, only the warm-up unsandboxed", engines.SandboxLevelLandlockFSNet, imported, no, 0, false},
+		{"system font", engines.SandboxLevelNone, system, no, 1, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			old := sandboxLevelFor
+			sandboxLevelFor = func(_, dir string, _ []string) string {
+				if isWarmupDir(dir) {
+					return engines.SandboxLevelNone
+				}
+				return tc.runLevel
+			}
+			t.Cleanup(func() { sandboxLevelFor = old })
+			cache, ws, warmups := newTestLuaCache(t), texWS(t), 0
+			if err := ws.WriteFile(rel, []byte("font")); err != nil {
+				t.Fatal(err)
+			}
+			f := &fakeTexRunner{pass: luaPass(t, &warmups)}
+			opts := TexRunOptions{LuaCache: cache, FontSet: tc.set, TrustConfirmed: tc.trust}
+			_, err := RunTex(context.Background(), f, fakeLuaBinary(t), ws, "main.tex", opts)
+			if tc.blocked != errors.Is(err, ErrTexUntrusted) || !tc.blocked && err != nil {
+				t.Errorf("err %v, want blocked = %v", err, tc.blocked)
+			}
+			if tc.blocked && f.count() != 0 {
+				t.Errorf("%d engine calls of a blocked export", f.count())
+			}
+			entries, _ := luaEntries(cache.Root)
+			if warmups != tc.warm || len(entries) != tc.warm {
+				t.Errorf("%d warm-ups, %d entries, want %d", warmups, len(entries), tc.warm)
+			}
+		})
+	}
+
+	// The warm-up alone reports the same error as an export.
+	withSandboxLevelFor(t, engines.SandboxLevelNone)
+	cache, ws := newTestLuaCache(t), texWS(t)
+	if err := ws.WriteFile(rel, []byte("font")); err != nil {
+		t.Fatal(err)
+	}
+	root, err := ws.rootHandle()
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := &fakeTexRunner{pass: okPass(t)}
+	err = cache.warmUp(context.Background(), f, fakeLuaBinary(t), root, filepath.Join(cache.Root, "entry"), TexRunOptions{FontSet: imported, TrustConfirmed: no})
+	if !errors.Is(err, ErrTexUntrusted) || f.count() != 0 {
+		t.Errorf("warm-up: err %v, %d engine calls; want ErrTexUntrusted and none", err, f.count())
+	}
+}

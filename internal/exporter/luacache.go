@@ -657,12 +657,13 @@ func (c *LuaCache) warmUp(ctx context.Context, r engines.EnvRunner, binary strin
 	if err := ws.WriteFile("main.tex", []byte(luaWarmupTeX(opts.FontSet))); err != nil {
 		return err
 	}
-	// The same limits as the run; the document is the app's, so no trust question is asked.
+	// The same limits as the run. The document is the app's, but the imported fonts are not, so
+	// they need the trust confirmation at level none as in any run (D-38).
 	warm := opts
 	warm.LuaCache = nil
+	warm.HasImportedFonts = opts.hasImportedFonts()
 	warm.FontSet = LuaFontSet{}
 	warm.HasCustomTeX = false
-	warm.TrustConfirmed = nil
 	res, err := RunTex(ctx, r, binary, ws, "main.tex", warm)
 	if err != nil {
 		return err
