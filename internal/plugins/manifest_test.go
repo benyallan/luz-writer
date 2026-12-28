@@ -172,8 +172,10 @@ func TestParseManifest_FreeFormKeysKeepTheirCase(t *testing.T) {
 // Nesting that encoding/json refuses fails before the keys are walked.
 func TestParseManifest_RejectsDeepNesting(t *testing.T) {
 	t.Parallel()
-	const depth = 400_000 // the manifest stays below MaxManifestSize
-	b := []byte(`{"id":` + strings.Repeat("[", depth) + strings.Repeat("]", depth) + `}`)
+	// The brackets stay open: a million levels fit in MaxManifestSize, enough to overflow the
+	// stack of a walk that starts without that check.
+	const depth = 1_000_000
+	b := []byte(`{"id":` + strings.Repeat("[", depth))
 	_, err := plugins.ParseManifest(b)
 	assertInvalid(t, err, "exceeded max depth")
 }
