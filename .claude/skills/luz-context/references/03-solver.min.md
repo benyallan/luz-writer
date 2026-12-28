@@ -30,7 +30,7 @@ ID convention(derived):"<namespace>.<name>" e.g. core.geometry,core.hyperref
 
 ## SOLVER 4 STAGES (§4) input:engineId,userValues map[string]any
 S1 FILTER:engineId in ExcludedEngines OR missing RequiredCapability=>DisabledByEngine=true,reason=EngineNotes[engineId]|missing cap;emits nothing;engine-exclusive options(e.g. core.legacy_encoding on pdflatex) auto-on if defaultValue==true
-S2 REQUIRES:for active option(bool true or non-nil/non-empty) walk Requires transitively;inactive dep D=>activate with DefaultValue,AutoActivatedBy[D]=requirer(UI badge);dep DisabledByEngine=>cascade disable dependent with diagnostic
+S2 REQUIRES:for active option(bool true or non-nil/non-empty) walk Requires transitively;inactive dep D=>activate with DefaultValue,AutoActivatedBy[D]=requirer(UI badge);dep DisabledByEngine=>cascade disable dependent with diagnostic;inactive dep whose defaultValue means "no value"(D-33) and whose template on this engine takes {{.Value}}=>never activated:its requirers,transitively,get Active=false(NOT DisabledByEngine,user value kept) with ValidationIssue{warning,REQUIREMENT_NO_VALUE,OptionA=option switched off,OptionB=option with no value}(LW-307)
 S3 CONFLICTS:active pair A,B where B in A.ConflictsWith or vice versa;interactive=>ValidationIssue{Severity:"conflict",OptionA,OptionB};batch=>abort .tex for that profile with structured error before compiler
 S4 TOPO:DAG edges:R in X.Requires=>R->X;B in X.Before=>X->B;A in X.After=>A->X;Kahn with min-heap key(Weight ASC,ID ASC);click order NEVER changes output;cycle=>ErrCyclicPreambleDependency{nodes[]}(bridge ERR_CYCLIC_DEPENDENCY)
 OUTPUT:preamble.generated.tex
