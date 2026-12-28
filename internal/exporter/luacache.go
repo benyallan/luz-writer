@@ -52,7 +52,8 @@ import (
 //     system does not rename a read-only directory (macOS 15, LW-292), only the top directory
 //     is writable during the rename and is sealed right after it; a crash in between leaves
 //     such a writable entry, which the next run discards. See renameLuaEntry.
-//   - Eviction. Every use of an entry sets its mtime (the last-use time). After a publish,
+//   - Eviction. Every use of an entry sets its mtime (the last-use time, later for a run that
+//     may outlast the in-use grace, see touchLuaEntry). After a publish,
 //     the least recently used entries beyond MaxEntries are removed, but never one used within
 //     the in-use grace, which is far longer than a TeX run: a concurrent export in this or
 //     another process touches its entry before it checks it, seeds it and runs. Removal first
@@ -86,9 +87,12 @@ const (
 	// DefaultLuaCacheMaxEntries is the entry cap used when LuaCache.MaxEntries is 0.
 	DefaultLuaCacheMaxEntries = 16
 	// defaultLuaInUseGrace is how long after its last use an entry cannot be evicted. A TeX run
-	// touches its entry before it starts, and one run is bounded by the per-pass time limit
-	// times the pass limit, far below this.
+	// touches its entry before it starts, and with the default limits a run ends far sooner
+	// than this. A run with a longer time limit adds the difference (touchLuaEntry).
 	defaultLuaInUseGrace = time.Hour
+	// maxLuaClaim bounds that difference, so that a time limit that means "none" gives a date
+	// every file system can store.
+	maxLuaClaim = 30 * 24 * time.Hour
 	// defaultLuaOrphanAge is the age after which a warm-up workspace or a stage dir counts as
 	// left by a crashed process.
 	defaultLuaOrphanAge = 24 * time.Hour
@@ -104,6 +108,10 @@ const (
 	// by an eviction that lost the race with this run's claim.
 	luaSeedRetries    = 3
 	luaSeedRetryDelay = 20 * time.Millisecond
+	// luaVersionTimeout bounds the search for luaotfload.sty, and maxLuaVersionBytes how much of
+	// it is read; its version is near the top.
+	luaVersionTimeout  = 10 * time.Second
+	maxLuaVersionBytes = 64 << 10
 )
 
 // errLuaFontMissing is returned by a warm-up whose font set names a font that does not exist.
@@ -126,6 +134,9 @@ var ErrLuaFontSet = errors.New("exporter: invalid lua font set")
 // luaFontNameRE is what a font name or an imported font's base name may contain. It keeps the
 // generated warm-up TeX free of TeX special characters.
 var luaFontNameRE = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9 ._+-]{0,127}$`)
+
+// luaotfloadVersionRE matches the date and version that luaotfload.sty declares.
+var luaotfloadVersionRE = regexp.MustCompile(`\\ProvidesPackage\{luaotfload\}%?\s*\[([^\]]+)\]`)
 
 // luaFontFileExts are the imported font types a warm-up loads.
 var luaFontFileExts = []string{".otf", ".ttf", ".otc", ".ttc"}
@@ -263,10 +274,49 @@ func checkLuaFontSet(set LuaFontSet) error {
 	return nil
 }
 
+// luaotfloadVersion returns the date and version of the luaotfload that the engine at binary loads,
+// or "" when they cannot be told. It asks the kpsewhich next to binary, in the cache root, so that
+// no file of the project is taken for luaotfload.
+func (c *LuaCache) luaotfloadVersion(ctx context.Context, r engines.EnvRunner, binary string) string {
+	kpse := filepath.Join(filepath.Dir(binary), "kpsewhich")
+	if runtime.GOOS == "windows" {
+		kpse += ".exe"
+	}
+	if _, err := os.Stat(kpse); err != nil {
+		return ""
+	}
+	ctx, cancel := context.WithTimeout(ctx, luaVersionTimeout)
+	defer cancel()
+	run := engines.RunOptions{Dir: c.Root, Env: engines.TexEnv(binary, c.Root, "", runtime.GOOS, os.Getenv)}
+	out, _, err := r.RunWith(ctx, run, kpse, "--progname=lualatex", "luaotfload.sty")
+	if err != nil {
+		slog.Warn("exporter: find luaotfload for the cache key", "err", err)
+		return ""
+	}
+	f, err := os.Open(strings.TrimSpace(string(out)))
+	if err != nil {
+		slog.Warn("exporter: read the luaotfload version for the cache key", "err", err)
+		return ""
+	}
+	defer f.Close()
+	src, err := io.ReadAll(io.LimitReader(f, maxLuaVersionBytes))
+	if err != nil {
+		slog.Warn("exporter: read the luaotfload version for the cache key", "err", err)
+		return ""
+	}
+	m := luaotfloadVersionRE.FindSubmatch(src)
+	if m == nil {
+		slog.Warn("exporter: luaotfload.sty declares no version for the cache key", "file", f.Name())
+		return ""
+	}
+	return string(m[1])
+}
+
 // luaCacheKey identifies the entry of set for the engine at binary: the engine's real path,
-// size and modification time (a TeX update changes the key), the sorted font names, and the
-// sorted imported font files with the SHA-256 of their content, read from wsRoot.
-func luaCacheKey(binary string, wsRoot *os.Root, set LuaFontSet) (string, error) {
+// size and modification time (a TeX update changes the key), the luaotfload version, which can
+// change on its own (LW-184), the sorted font names, and the sorted imported font files with the
+// SHA-256 of their content, read from wsRoot.
+func luaCacheKey(binary, luaotfload string, wsRoot *os.Root, set LuaFontSet) (string, error) {
 	real, err := filepath.EvalSymlinks(binary)
 	if err != nil {
 		return "", err
@@ -276,7 +326,7 @@ func luaCacheKey(binary string, wsRoot *os.Root, set LuaFontSet) (string, error)
 		return "", err
 	}
 	h := sha256.New()
-	fmt.Fprintf(h, "%s\x00%s\x00%d\x00%d\x00", luaCacheKeyVersion, real, st.Size(), st.ModTime().UnixNano())
+	fmt.Fprintf(h, "%s\x00%s\x00%d\x00%d\x00%s\x00", luaCacheKeyVersion, real, st.Size(), st.ModTime().UnixNano(), luaotfload)
 	names := slices.Clone(set.Names)
 	slices.Sort(names)
 	for _, n := range slices.Compact(names) {
@@ -322,7 +372,7 @@ func (c *LuaCache) entryFor(ctx context.Context, r engines.EnvRunner, binary str
 	if err := checkLuaFontSet(opts.FontSet); err != nil {
 		return "", false, err
 	}
-	key, err := luaCacheKey(binary, wsRoot, opts.FontSet)
+	key, err := luaCacheKey(binary, c.luaotfloadVersion(ctx, r, binary), wsRoot, opts.FontSet)
 	if err != nil {
 		return "", false, fmt.Errorf("exporter: lua cache key: %w", err)
 	}
@@ -331,7 +381,7 @@ func (c *LuaCache) entryFor(ctx context.Context, r engines.EnvRunner, binary str
 	mu.Lock()
 	defer mu.Unlock()
 	// Claim before checking: an eviction spares an entry touched within the in-use grace.
-	touchLuaEntry(entry)
+	touchLuaEntry(entry, opts)
 	if luaEntryReady(entry) {
 		if waitLuaEntrySealed(entry) {
 			return entry, true, nil
@@ -353,17 +403,27 @@ func (c *LuaCache) entryFor(ctx context.Context, r engines.EnvRunner, binary str
 		}
 		return "", false, nil
 	}
-	touchLuaEntry(entry)
+	touchLuaEntry(entry, opts)
 	c.evict(key)
 	c.removeOrphans()
 	return entry, luaEntryReady(entry) && luaEntrySealed(entry), nil
 }
 
-// touchLuaEntry sets the mtime of entry to now: its last-use time, which eviction reads. The
+// touchLuaEntry sets the mtime of entry to its last-use time, which eviction reads: now, plus what
+// a run with opts may take beyond one with the default limits (luaClaim). The claim is on the entry
+// itself, so an eviction by another process, or for a run with other limits, spares it too. The
 // owner may set the times of a read-only directory. An error (no entry yet) is ignored.
-func touchLuaEntry(entry string) {
-	now := time.Now()
-	_ = os.Chtimes(entry, now, now)
+func touchLuaEntry(entry string, opts TexRunOptions) {
+	used := time.Now().Add(luaClaim(opts))
+	_ = os.Chtimes(entry, used, used)
+}
+
+// luaClaim is how much longer than a run with the default limits a run with opts may take, at
+// most maxLuaClaim. It is 0 for a run with shorter limits.
+func luaClaim(opts TexRunOptions) time.Duration {
+	lim := resolveTexLimits(opts, 0)
+	extra := max(lim.PassTimeout-DefaultTexPassTimeout, 0)
+	return min(extra, maxLuaClaim/time.Duration(lim.MaxPasses)) * time.Duration(lim.MaxPasses)
 }
 
 // waitLuaEntrySealed is luaEntrySealed, but it gives another process that is moving the entry
