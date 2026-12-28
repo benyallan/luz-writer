@@ -46,7 +46,7 @@ func AtomicWriteFileInRoot(root *os.Root, rel string, data []byte, perm fs.FileM
 		return err
 	}
 	if err := rootAtomicFS(root).writeFile(name, data, perm); err != nil {
-		return asTraversal(err, rel)
+		return AsTraversal(err, rel)
 	}
 	return nil
 }
@@ -104,9 +104,9 @@ func syncRootDir(root *os.Root, dir string) {
 	_ = d.Close()
 }
 
-// asTraversal wraps err with ErrPathTraversal when it was caused by a name escaping the root,
-// and returns it unchanged otherwise.
-func asTraversal(err error, rel string) error {
+// AsTraversal wraps err, the error of an *os.Root method called on rel, with ErrPathTraversal when
+// it was caused by a name escaping the root, and returns it unchanged otherwise (nil included).
+func AsTraversal(err error, rel string) error {
 	if !isPathEscape(err) {
 		return err
 	}

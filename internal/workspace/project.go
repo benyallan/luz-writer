@@ -77,7 +77,7 @@ type Service struct {
 	ids      ids.Generator
 
 	// fsys is the project directory opened as an *os.Root for the whole session. Every write of
-	// project.luz.json goes through it (fsutil.WriteJSONAtomicInRoot).
+	// project.luz.json and every access of docs to a node file goes through it.
 	fsys   *os.Root
 	roles  ast.RoleCatalog
 	logger *slog.Logger
@@ -296,18 +296,20 @@ func removeEmptyDirs(dirs []string) {
 //
 // On success the previous project is closed and replaced. Re-opening the directory that is
 // already active reads it again without the sweep, which would race the active project's writers
-// (LW-279); like any other failed Open, a failed re-open leaves that project open.
+// (LW-279); like any other failed Open, a failed re-open leaves that project open. A directory that
+// was moved away and replaced by another one at the same path is not the active project.
 //
 // Document saves may still be running during such a re-open: the new DocStore takes over the locks
 // and revisions of the old one, so each of them lands or is refused with ErrRevisionConflict, and
-// none that was accepted is overwritten unseen (LW-284). In every other case the bridge must not
-// call Open, Create or Close while saves of the active project are still running: a Close followed
-// by an Open of the same directory sweeps and starts with new locks.
+// none that was accepted is overwritten unseen (LW-284). The project's *os.Root stays open for them
+// too (LW-142). In every other case the bridge must not call Open, Create or Close while saves of
+// the active project are still running: the root is closed, so they fail, and a Close followed by an
+// Open of the same directory sweeps and starts with new locks.
 func (s *Service) Open(dir string) (*workspace.ProjectManifest, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	active := s.fsys != nil && sameDir(s.root, dir)
+	active := s.fsys != nil && isDir(s.fsys, dir)
 	p, err := s.load(dir, !active)
 	if err != nil {
 		return nil, err
@@ -315,6 +317,10 @@ func (s *Service) Open(dir string) (*workspace.ProjectManifest, error) {
 	if active {
 		p.docs.takeOver(s.docs)
 		p.locks = s.locks
+		// The old store may still be writing through its root, so that one stays and the new one goes.
+		_ = p.fsys.Close()
+		p.fsys, s.fsys = s.fsys, nil // nil: activateLocked must not close it
+		p.docs.root = p.fsys
 	}
 	s.activateLocked(p)
 	return cloneManifest(p.manifest), nil
@@ -399,17 +405,17 @@ func invalidProject(dir string, cause error) error {
 	return fmt.Errorf("workspace: open project %s: %w: %w", dir, ErrInvalidProject, cause)
 }
 
-// sameDir reports whether a and b name the same existing directory.
-func sameDir(a, b string) bool {
-	ia, err := os.Stat(a)
+// isDir reports whether dir names the directory that root has open.
+func isDir(root *os.Root, dir string) bool {
+	open, err := root.Stat(".")
 	if err != nil {
 		return false
 	}
-	ib, err := os.Stat(b)
+	named, err := os.Stat(dir)
 	if err != nil {
 		return false
 	}
-	return os.SameFile(ia, ib)
+	return os.SameFile(open, named)
 }
 
 // Close closes the active project: it releases the project's *os.Root and drops its manifest,
@@ -518,7 +524,7 @@ func newProject(dir string, fsys *os.Root, m *workspace.ProjectManifest, roles a
 		root:     root,
 		fsys:     fsys,
 		manifest: m,
-		docs:     NewDocStore(root, locks, roles),
+		docs:     NewDocStore(fsys, locks, roles),
 		locks:    locks,
 	}
 }

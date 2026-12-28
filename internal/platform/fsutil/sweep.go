@@ -62,7 +62,7 @@ func sweepDir(root *os.Root, dir string) (int, error) {
 		if errors.Is(err, fs.ErrNotExist) {
 			return 0, nil
 		}
-		return 0, asTraversal(fmt.Errorf("fsutil: sweep temp files: open %q: %w", dir, err), dir)
+		return 0, AsTraversal(fmt.Errorf("fsutil: sweep temp files: open %q: %w", dir, err), dir)
 	}
 	entries, err := d.ReadDir(-1)
 	_ = d.Close()
@@ -79,7 +79,7 @@ func sweepDir(root *os.Root, dir string) (int, error) {
 		p := filepath.Join(name, e.Name())
 		if err := root.Remove(p); err != nil {
 			if !errors.Is(err, fs.ErrNotExist) {
-				errs = append(errs, asTraversal(fmt.Errorf("fsutil: sweep temp files: remove %q: %w", p, err), p))
+				errs = append(errs, AsTraversal(fmt.Errorf("fsutil: sweep temp files: remove %q: %w", p, err), p))
 			}
 			continue
 		}

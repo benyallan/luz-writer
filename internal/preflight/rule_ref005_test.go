@@ -416,7 +416,12 @@ func TestReferenceRule_AnchorWalkMatchesAnchorIndex(t *testing.T) {
 		{ID: nA, Title: "A", Slug: "a", HasContent: true, Children: []domain.NodeItem{{ID: nB, Title: "B", Slug: "b", HasContent: true}}},
 		{ID: nC, Title: "C", Slug: "c", HasContent: true},
 	}}
-	idx, err := workspace.BuildAnchorIndex(m, workspace.NewDocStore(root, workspace.NewNodeLockRegistry(), nil))
+	fsys, err := os.OpenRoot(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = fsys.Close() })
+	idx, err := workspace.BuildAnchorIndex(m, workspace.NewDocStore(fsys, workspace.NewNodeLockRegistry(), nil))
 	if err != nil {
 		t.Fatalf("BuildAnchorIndex: %v", err)
 	}
