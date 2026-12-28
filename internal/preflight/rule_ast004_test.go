@@ -523,7 +523,7 @@ func TestAssetRule_IncludePDFMergeEntries(t *testing.T) {
 		`\includepdfmerge{4}`,                                 // 4: likewise, and missing
 		`\includepdfmerge{assets/a,1-2-3}`,                    // 5: not a range, so a file, missing
 		`\includepdfmerge{docs/c,last}`,                       // 6: no extension: c.pdf, then c
-		`\includepdfmerge{assets/{a},{1,2},` + secret + `}`,   // 7: braces join, so {1,2} is the file "1,2", as in pdfpages
+		`\includepdfmerge{assets/{a},{1,2},` + secret + `}`,   // 7: {1,2} is the file "1,2"; pdfpages finds no file when only a part is in braces
 		`\includepdfmerge{assets/a, \jobname, /etc/passwd}`,   // 8: a macro entry is skipped, not the next one
 		`\includepdfmerge{/abs.pdf, \foo{x}, /etc/passwd}`,    // 9: likewise, before and after it
 		`\includepdfmerge{assets/a,%`, `  ../q.pdf}`,          // 10-11: comments ignored, the list spans lines
@@ -538,6 +538,7 @@ func TestAssetRule_IncludePDFMergeEntries(t *testing.T) {
 		{astTex, 2, 1, `\includepdfmerge file "../1-2.pdf" is outside project`},
 		{astTex, 4, 1, `\includepdfmerge file "4" not found (tried "4.pdf", "4")`},
 		{astTex, 5, 1, `\includepdfmerge file "1-2-3" not found`},
+		{astTex, 7, 1, `\includepdfmerge file "assets/{a}" not found`},
 		{astTex, 7, 1, `\includepdfmerge file "1,2" not found (tried "1,2.pdf", "1,2")`},
 		{astTex, 7, 1, `\includepdfmerge file "` + secret + `.pdf" is outside project`},
 		{astTex, 8, 1, `\includepdfmerge file "/etc/passwd.pdf" is outside project`},
@@ -578,8 +579,16 @@ func TestMergeEntries(t *testing.T) {
 		{"\\includepdfmerge{{a \\x},b}", []string{"a", "b"}},
 		{"\\includepdfmerge{\u00a0a\u00a0,b}", []string{"\u00a0a\u00a0", "b"}},
 		{"\\includepdfmerge{a%c\n  b,%\nc}", []string{"ab", "c"}},
-		{`\includepdfmerge{{my f}.pdf,{my f}, {my f}}`, []string{"my f.pdf", "my", "my f"}},
-		{`\includepdfmerge{{a}{b c},{},{ },{{my f}}}`, []string{"ab c", "my f"}},
+		// LW-316: braces as pdfpages reads them.
+		{`\includepdfmerge{{my f}, {my f}}`, []string{"my", "my"}},
+		{`\includepdfmerge{{{my f.pdf}},{{{my f.pdf}}},{{{{my  f}}}}}`, []string{"my", "my f.pdf", "my f"}},
+		{`\includepdfmerge{{{a} b},{{ a}},{ a}}`, []string{"a", "a", "a"}},
+		{`\includepdfmerge{{my f}.pdf,{a}b,a{ }b,{{a}b},{}a}`, []string{"{my f}.pdf", "{a}b", "a{ }b", "{a}b", "{}a"}},
+		{`\includepdfmerge{{a}{b c},{},{ },{{}}}`, []string{"{a}{b c}"}},
+		{`\includepdfmerge{{{ }},1,b}`, []string{"b"}},
+		{`\includepdfmerge{a,{1},{{1-2}},{1}-{2},{{last}-},1-{2}}`, []string{"a"}},
+		{`\includepdfmerge{a,{1}2,{{1 2}},1-{ 2},{1-2}-3}`, []string{"a", "{1}2", "1", "1-{ 2}", "{1-2}-3"}},
+		{`\includepdfmerge{a,{\x}b,{{\x}},{a#1},b}`, []string{"a"}},
 		{`\includepdfmerge x`, nil},
 		{`\includepdfmerge[nup=2x2]{a}`, []string{"a"}},
 	}

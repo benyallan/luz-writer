@@ -542,11 +542,9 @@ func argStart(toks []Token, i int, cmd string) (int, string, bool) {
 	return i, rest, true
 }
 
-// astPageRange matches an `\includepdfmerge` list entry that pdfpages
-// reads as a page range (\AM@checkrange): a page, "last" or nothing,
-// optionally followed by "-" and a page, "last" or nothing. "1", "3-5",
-// "-", "2-" and "last-1" are ranges; "1-2-3", "a.pdf" and "../1-2" are not.
-var astPageRange = regexp.MustCompile(`^([0-9]*|last)(-([0-9]*|last))?$`)
+// astPage matches a page number of an `\includepdfmerge` list, "last" or
+// nothing.
+var astPage = regexp.MustCompile(`^([0-9]*|last)$`)
 
 // mergeEntries returns the file entries of the `\includepdfmerge` whose
 // arguments start at toks[i], in order. Its mandatory argument is
@@ -559,16 +557,18 @@ var astPageRange = regexp.MustCompile(`^([0-9]*|last)(-([0-9]*|last))?$`)
 //     them: line breaks and tabs are spaces, U+00A0 is not. An empty entry is
 //     a blank page;
 //   - the first non-empty entry is always a file, even "1";
-//   - a later entry is a page range when it matches astPageRange, and a
+//   - a later entry is a page range when isPageRange says so, and a
 //     file otherwise, so "../1-2" is a file.
 //
-// A brace group inside the list is part of the entry around it, its braces
-// dropped, and a comma or a space inside it does not end the entry. But an
-// entry that is one group from comma to comma loses these braces first, so a
-// space inside them ends it: "{my file.pdf}" is the file "my". Comments are
-// ignored, with the line break after them. An entry that holds a control
-// sequence is skipped. It may be the first file or a blank page, so a later
-// entry is then a file only when it does not match astPageRange.
+// A comma or a space inside a brace group does not end the entry. TeX drops
+// the braces around a whole entry, but looks for a space once more after each
+// of the first two times: "{my f.pdf}" and "{{my f.pdf}}" are the file "my",
+// "{{{my f.pdf}}}" is "my f.pdf". Braces around a part of a file name stay in
+// it, and pdfpages then finds no file, so "{a}b" is returned as it is (LW-316).
+//
+// Comments are ignored, with the line break after them. An entry that holds a
+// control sequence is skipped. It may be the first file or a blank page, so a
+// later entry is then a file only when it is not a page range.
 //
 // Reading stops at the first entry that holds a `#`, which stands for any
 // text, commas included, and after the first one that uses `^^` notation,
@@ -582,14 +582,15 @@ func mergeEntries(toks []Token, i int) []string {
 	}
 	var (
 		entries  []string
-		e        mergeEntry
-		stopped  bool // a `#` or ^^ entry ended the readable part
-		haveFile bool // a file, or a macro that may be one, came before
+		e        strings.Builder // the entry being read, with entryMacro for each control sequence
+		stopped  bool            // a `#` or ^^ entry ended the readable part
+		haveFile bool            // a file, or a macro that may be one, came before
 	)
 	flush := func() {
-		raw := e.raw()
-		name, macro := e.read()
-		e = mergeEntry{}
+		text := texSpaceRun.ReplaceAllString(e.String(), " ")
+		raw := strings.Trim(notEntryText.Replace(text), " ")
+		name := trimEntry(unbrace(text))
+		e.Reset()
 		switch {
 		case stopped:
 		case strings.Contains(raw, "#"):
@@ -597,12 +598,18 @@ func mergeEntries(toks []Token, i int) []string {
 		case strings.Contains(raw, "^^"):
 			entries = append(entries, raw)
 			stopped = true
-		case macro:
+		case strings.Contains(name, entryMacro):
 			haveFile = true
 		case name == "":
-		case !haveFile || !astPageRange.MatchString(name):
-			entries = append(entries, name)
+		case !haveFile || !isPageRange(name):
 			haveFile = true
+			name = trimEntry(name)
+			for unbrace(name) != name {
+				name = unbrace(name)
+			}
+			if name != "" {
+				entries = append(entries, name)
+			}
 		}
 	}
 	depth := 0
@@ -616,29 +623,28 @@ func mergeEntries(toks []Token, i int) []string {
 				text = strings.TrimLeft(text, texSpaces)
 			}
 			if depth > 0 {
-				e.add(mergePiece{text: text, depth: depth})
+				e.WriteString(text)
 				continue
 			}
 			for k, p := range strings.Split(text, ",") {
 				if k > 0 {
 					flush()
 				}
-				e.add(mergePiece{text: p})
+				e.WriteString(p)
 			}
 		case Comment:
 		case BeginGroup:
-			if depth == 0 {
-				e.groups++
-			}
+			e.WriteByte('{')
 			depth++
 		case EndGroup:
 			if depth == 0 {
 				flush()
 				return entries
 			}
+			e.WriteByte('}')
 			depth--
 		default:
-			e.add(mergePiece{macro: true, depth: depth})
+			e.WriteString(entryMacro)
 		}
 	}
 	return nil
@@ -647,65 +653,73 @@ func mergeEntries(toks []Token, i int) []string {
 // texSpaces are the characters that TeX reads as a space.
 const texSpaces = " \t\r\n"
 
-// mergeEntry is the entry that mergeEntries is reading.
-type mergeEntry struct {
-	pieces []mergePiece
-	groups int  // the brace groups outside any other
-	bare   bool // it has something outside them
-}
+// texSpaceRun matches the characters that TeX reads as one space.
+var texSpaceRun = regexp.MustCompile("[" + texSpaces + "]+")
 
-// mergePiece is some text or a control sequence, inside depth brace groups.
-type mergePiece struct {
-	text  string
-	macro bool
-	depth int
-}
+// entryMacro stands for a control sequence in the text of an entry.
+const entryMacro = `\`
 
-func (e *mergeEntry) add(p mergePiece) {
-	if p.text == "" && !p.macro {
-		return
-	}
-	e.pieces = append(e.pieces, p)
-	e.bare = e.bare || p.depth == 0
-}
+// notEntryText drops what is not text from an entry.
+var notEntryText = strings.NewReplacer("{", "", "}", "", entryMacro, "")
 
-// raw returns all the text of e, trimmed.
-func (e *mergeEntry) raw() string {
-	var b strings.Builder
-	for _, p := range e.pieces {
-		b.WriteString(p.text)
-	}
-	return strings.Trim(b.String(), texSpaces)
-}
-
-// read returns the text of e up to the space that ends it, and whether a control sequence comes
-// before that space.
-func (e *mergeEntry) read() (name string, macro bool) {
-	outer := 0
-	if e.groups == 1 && !e.bare {
-		outer = 1
-	}
-	var b strings.Builder
-	for _, p := range e.pieces {
-		if p.macro {
-			macro = true
-			continue
+// topLevel returns the index of the first byte of s that is c and in no brace group, or -1.
+// The braces of s are balanced.
+func topLevel(s string, c byte) int {
+	depth := 0
+	for i := range len(s) {
+		switch {
+		case s[i] == '{':
+			depth++
+		case s[i] == '}':
+			depth--
+		case depth == 0 && s[i] == c:
+			return i
 		}
-		text := p.text
-		if p.depth > outer {
-			b.WriteString(text)
-			continue
+	}
+	return -1
+}
+
+// unbrace returns s without the braces of the group that is all of it, as TeX does to a macro
+// argument, or s when there is no such group.
+func unbrace(s string) string {
+	depth := 0
+	for i := range len(s) {
+		switch s[i] {
+		case '{':
+			depth++
+		case '}':
+			depth--
 		}
-		if b.Len() == 0 {
-			text = strings.TrimLeft(text, texSpaces)
-		}
-		if k := strings.IndexAny(text, texSpaces); k >= 0 {
-			b.WriteString(text[:k])
+		if depth == 0 { // the end of a group, or text outside any
+			if i > 0 && i == len(s)-1 {
+				return s[1:i]
+			}
 			break
 		}
-		b.WriteString(text)
 	}
-	return b.String(), macro
+	return s
+}
+
+// trimEntry returns s, an entry in which each run of spaces is one " ", from its first character
+// that is not a space to the space that follows, and without the braces around all of that
+// (\AM@trim@space).
+func trimEntry(s string) string {
+	s = strings.TrimLeft(s, " ")
+	if k := topLevel(s, ' '); k >= 0 {
+		s = s[:k]
+	}
+	return unbrace(s)
+}
+
+// isPageRange reports whether pdfpages reads the entry s as a page range (\AM@checkrange): a page,
+// "last" or nothing, optionally followed by "-" and a page, "last" or nothing, each in braces or
+// not. "1", "3-5", "-", "2-" and "last-1" are ranges; "1-2-3", "a.pdf" and "../1-2" are not.
+func isPageRange(s string) bool {
+	first, last := s, ""
+	if k := topLevel(s, '-'); k >= 0 {
+		first, last = s[:k], s[k+1:]
+	}
+	return astPage.MatchString(unbrace(first)) && astPage.MatchString(unbrace(last))
 }
 
 // skipOptional skips an optional `[...]` argument whose opening bracket was
