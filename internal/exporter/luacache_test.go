@@ -875,6 +875,7 @@ func TestLuaCache_GraceScalesWithTheRunLimits(t *testing.T) {
 		}
 	}
 	run("Long", 2*time.Hour) // may take 6 h, with the entry it has just made
+	run("Long", 0)           // a shorter run of the same entry does not shorten that
 	run("Cached", 0)
 	run("Cached", 2*time.Hour) // may take 6 h, with an entry of an earlier run
 	ageAll(5 * time.Hour)
@@ -887,6 +888,39 @@ func TestLuaCache_GraceScalesWithTheRunLimits(t *testing.T) {
 	if entries, _ := luaEntries(cache.Root); len(entries) != 1 {
 		t.Errorf("%d entries, want only the new one once the grace is over", len(entries))
 	}
+}
+
+// LW-318: a run keeps the later claim of a longer run, unless no run can have made it.
+func TestTouchLuaEntry_KeepsTheLongerClaim(t *testing.T) {
+	long := TexRunOptions{PassTimeout: 2 * time.Hour}
+	for _, tc := range []struct {
+		name  string
+		ahead time.Duration // of the time already on the entry
+		opts  TexRunOptions
+		want  time.Duration
+	}{
+		{"old entry", -48 * time.Hour, TexRunOptions{}, 0},
+		{"claim of a longer run", luaClaim(long), TexRunOptions{}, luaClaim(long)},
+		{"claim of a shorter run", time.Hour, long, luaClaim(long)},
+		{"longest claim", maxLuaClaim - time.Minute, long, maxLuaClaim - time.Minute},
+		{"clock was wrong", maxLuaClaim + time.Hour, TexRunOptions{}, 0},
+		{"clock was wrong, long run", 10 * maxLuaClaim, long, luaClaim(long)},
+	} {
+		entry := t.TempDir()
+		start := time.Now()
+		if err := os.Chtimes(entry, time.Time{}, start.Add(tc.ahead)); err != nil {
+			t.Fatal(err)
+		}
+		touchLuaEntry(entry, tc.opts)
+		info, err := os.Lstat(entry)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := info.ModTime().Sub(start); (got - tc.want).Abs() > 30*time.Second {
+			t.Errorf("%s: the entry is used until %v ahead, want %v", tc.name, got, tc.want)
+		}
+	}
+	touchLuaEntry(filepath.Join(t.TempDir(), "absent"), long) // ignored
 }
 
 func TestLuaCache_BuryPutsBackAClaimedEntry(t *testing.T) {
