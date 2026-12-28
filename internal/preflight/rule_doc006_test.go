@@ -22,8 +22,24 @@ import (
 
 type docPos struct{ line, col int }
 
-func checkDoc(src string) []PreFlightDiagnostic {
+// checkDocAll returns every finding on src, warnings included.
+func checkDocAll(src string) []PreFlightDiagnostic {
 	return DocumentBoundaryRule{}.Check(Input{EngineID: "lualatex", FilePath: "preambles/custom.tex", Source: src})
+}
+
+// checkDoc returns the errors on src; rule_doc006_warn_test.go covers the
+// warnings.
+func checkDoc(src string) []PreFlightDiagnostic { return bySeverity(checkDocAll(src), SeverityError) }
+
+// bySeverity returns the diagnostics of severity s, or nil.
+func bySeverity(ds []PreFlightDiagnostic, s DiagnosticSeverity) []PreFlightDiagnostic {
+	var out []PreFlightDiagnostic
+	for _, d := range ds {
+		if d.Severity == s {
+			out = append(out, d)
+		}
+	}
+	return out
 }
 
 func positions(d []PreFlightDiagnostic) []docPos {
@@ -583,8 +599,8 @@ func FuzzDocumentBoundaryRule(f *testing.F) {
 		f.Add(s)
 	}
 	f.Fuzz(func(t *testing.T, src string) {
-		for _, d := range checkDoc(src) {
-			if d.Line < 1 || d.Column < 1 || d.Severity != SeverityError {
+		for _, d := range checkDocAll(src) {
+			if d.Line < 1 || d.Column < 1 || (d.Severity != SeverityError && d.Severity != SeverityWarning) {
 				t.Fatalf("bad diagnostic %+v", d)
 			}
 		}
@@ -1302,6 +1318,9 @@ func TestDocumentBoundaryRule_SolverOutputIsClean(t *testing.T) {
 			// injectable-preamble rule reports by design; no embedding
 			// finding may appear.
 			for _, d := range (DocumentBoundaryRule{}).Check(Input{EngineID: eng.ID, FilePath: "preamble.generated.tex", Source: res.PreambleTex}) {
+				if d.Severity == SeverityWarning {
+					continue // the luz macros use \csname and conditionals
+				}
 				if lw159Suggestions[d.Suggestion] || !strings.Contains(d.Message, "`\\documentclass`") {
 					t.Errorf("%s/%s: unexpected PF-DOC-006 diagnostic on solver output: %+v\n%s", eng.ID, name, d, res.PreambleTex)
 				}

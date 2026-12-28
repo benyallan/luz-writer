@@ -109,8 +109,26 @@ import (
 //
 // `\immediate` before `\write`, `\openin` or `\openout` is part of the
 // construct, so `\immediate\write18` is one error, reported at
-// `\immediate`. Catcode changes and control-sequence indirection, which no
-// lexer can follow, are warnings added by LW-118.
+// `\immediate`.
+//
+// Warnings (LW-118), for what no lexer can follow; at most one per command
+// and none where an error stands:
+//   - `\catcode`, `\catcodetable`, `\scantokens`, `\scantextokens` and the
+//     expl3 `\char_set_catcode*` and `\tl_*rescan` functions;
+//   - `\csname`, `\begincsname`, `\@nameuse`, `\UseName`, `\use:c` and
+//     `\cs:w` with any name, and another expl3 `c` argument whose name has
+//     a control sequence in it;
+//   - an alias or definition command (aliasCommands and the expl3 ones)
+//     whose arguments or body name `\write`, `\immediate`, `\openout`,
+//     `\openin` or `\input` (ioNames);
+//   - expansionCommands, such as `\the`, `\number` and the primitive
+//     conditionals, outside the arguments that an error rejects;
+//   - `\write` whose text has a control sequence, and the expl3 file
+//     writers and inputs (`\iow_open:Nn`, `\iow_now:Nn`, `\file_input:n`);
+//   - `\PassOptionsToPackage`, `\PassOptionsToClass` and the date argument
+//     of `\usepackage` when they are not literal;
+//   - a dangerous name or one of ioNames kept for later in `\toks`,
+//     `\aftergroup`, `\afterassignment` or an expl3 token list.
 type DocumentBoundaryRule struct{}
 
 // docRuleCode is the code of DocumentBoundaryRule.
@@ -120,19 +138,25 @@ const docRuleCode = "PF-DOC-006"
 func (DocumentBoundaryRule) Code() string { return docRuleCode }
 
 // Check reports every construct of in.Source outside the allowlist as an
-// error. The diagnostics are ordered by position and the result is nil
+// error, and what the allowlist cannot follow as a warning. The diagnostics are ordered by position and the result is nil
 // when the source is clean.
 func (DocumentBoundaryRule) Check(in Input) []PreFlightDiagnostic {
 	a := newDocAnalysis(in.Source)
 	a.check()
+	a.warn()
+	a.sortFound()
 	if len(a.found) == 0 {
 		return nil
 	}
 	out := make([]PreFlightDiagnostic, 0, len(a.found))
 	for _, f := range a.found {
+		severity := SeverityError
+		if f.warning {
+			severity = SeverityWarning
+		}
 		out = append(out, PreFlightDiagnostic{
 			RuleCode:   docRuleCode,
-			Severity:   SeverityError,
+			Severity:   severity,
 			FilePath:   in.FilePath,
 			Line:       f.line,
 			Column:     f.col,
@@ -171,6 +195,7 @@ type docUnit struct {
 type docFinding struct {
 	line, col           int
 	message, suggestion string
+	warning             bool
 }
 
 type docAnalysis struct {
@@ -194,6 +219,10 @@ type docAnalysis struct {
 	match []int
 	found []docFinding
 	seen  map[docFinding]bool
+	// warning is set while warn runs: report then adds warnings, and none
+	// at a position of errorAt.
+	warning bool
+	errorAt map[[2]int]bool
 }
 
 func newDocAnalysis(src string) *docAnalysis {
@@ -436,8 +465,8 @@ var delimiterCommands = map[string]bool{
 }
 
 func (a *docAnalysis) report(u docUnit, message, suggestion string) {
-	f := docFinding{line: u.line, col: u.col, message: message, suggestion: suggestion}
-	if a.seen[f] {
+	f := docFinding{line: u.line, col: u.col, message: message, suggestion: suggestion, warning: a.warning}
+	if a.seen[f] || (a.warning && a.errorAt[[2]int{u.line, u.col}]) {
 		return
 	}
 	a.seen[f] = true
@@ -531,6 +560,10 @@ func (a *docAnalysis) check() {
 			a.report(u, "a `|` that starts a filename (as in `\\input|\"cmd\"`) runs a shell command", suggestPipe)
 		}
 	}
+}
+
+// sortFound orders the findings by position.
+func (a *docAnalysis) sortFound() {
 	slices.SortStableFunc(a.found, func(x, y docFinding) int {
 		return cmp.Or(cmp.Compare(x.line, y.line), cmp.Compare(x.col, y.col), cmp.Compare(x.message, y.message))
 	})
@@ -993,7 +1026,7 @@ const (
 func (a *docAnalysis) csnameName(i int, comments bool) (string, bool) {
 	var b strings.Builder
 	// Units after csnameLimit are not read, which keeps nested \csname
-	// linear; longer names are left to the LW-118 \csname warning.
+	// linear; longer names are left to the \csname warning.
 	for n, limit := len(a.us), i+csnameLimit; i < n && i < limit; i++ {
 		switch u := a.us[i]; {
 		case comments && isChar(u, '%'):
@@ -1925,7 +1958,7 @@ func (a *docAnalysis) checkExplCArgs(i, next int, expl string) {
 // checkCArg reports cmd at unit i when the braced argument at unit j is a
 // literal name of a guarded or dangerous control sequence, as a literal
 // `\csname` is (an expl3 `c` argument, `\UseName{...}`, `\@nameuse{...}`).
-// A name with a control sequence in it is not literal: LW-118 warns.
+// A name with a control sequence in it is not literal: buildsCArg warns.
 func (a *docAnalysis) checkCArg(i, j int, cmd string) bool {
 	if j >= len(a.us) || a.us[j].kind != uBegin {
 		return false
