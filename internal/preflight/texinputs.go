@@ -15,11 +15,23 @@ import (
 type TexInput struct {
 	// Path is the clean, slash-separated, project-relative path.
 	Path string
-	// TeX is set for a file read by \input, \include or another command of optionalReads. Such a file is TeX like the preamble
-	// itself, so the preamble rules run on it too.
+	// TeX is set for a file read by \input, \include, one of importCommands or a command of
+	// optionalReads. Such a file is TeX like the preamble itself, so the preamble rules run on it
+	// too.
 	TeX bool
 	// Source is the content of a TeX file, and "" for any other file.
 	Source string
+	// Dirs are the project folders where TeX also looks for the files that a TeX file names, sorted:
+	// the folder that one of importCommands read it from, and those of the files that led to it.
+	Dirs []string
+}
+
+// importCommands are the commands of the import package, `\import{folder}{file}` and its like. The
+// folder of a sub command continues the one its own file was imported from; the others start at
+// the project directory. The file, and those it reads, are searched for in that folder too.
+var importCommands = map[string]struct{ sub bool }{
+	`\import`: {}, `\inputfrom`: {}, `\includefrom`: {},
+	`\subimport`: {true}, `\subinputfrom`: {true}, `\subincludefrom`: {true},
 }
 
 // texInputTypes are the file extensions the build places for each command ("" is a name without
@@ -32,6 +44,12 @@ var texInputTypes = map[string][]string{
 	`\includepdf`:      {".pdf", ""},
 	`\includepdfmerge`: {".pdf", ""},
 	`\addbibresource`:  {".bib"},
+	`\import`:          texSourceTypes,
+	`\inputfrom`:       texSourceTypes,
+	`\includefrom`:     texSourceTypes,
+	`\subimport`:       texSourceTypes,
+	`\subinputfrom`:    texSourceTypes,
+	`\subincludefrom`:  texSourceTypes,
 }
 
 var texSourceTypes = []string{".tex", ".ltx", ".sty", ".cls", ".clo", ".def", ".cfg", ".tikz", ".pgf", ".pdf_tex", ""}
@@ -39,7 +57,7 @@ var texSourceTypes = []string{".tex", ".ltx", ".sty", ".cls", ".clo", ".def", ".
 // optionalReads returns the literal file arguments of every command of src that reads a file as
 // TeX and that texFileRefs does not return at the same place: \InputIfFileExists, \@input,
 // \@@input, \@iinput, \@input@, \openin, the expl3 \file_input, \file_get and \ior_open families,
-// and any \input or \include that Lex hides in verbatim material. PF-DOC-006 accepts them with a
+// and any \input, \include or command of importCommands that Lex hides in verbatim material. PF-DOC-006 accepts them with a
 // literal name, so a file placed for \includegraphics or \addbibresource could be run through
 // them unchecked. TeX goes on when some of these files are missing, so a missing one is no error.
 //
@@ -68,29 +86,40 @@ func optionalReads(src string) []texFileRef {
 		if c, ok := comments[u.line]; ok && c <= u.col {
 			continue
 		}
-		cmd, arg, ok := a.texRead(i)
-		if ok {
-			out = append(out, texFileRef{cmd: cmd, arg: arg, line: u.line, col: u.col})
+		if ref, ok := a.texRead(i); ok {
+			ref.line, ref.col = u.line, u.col
+			out = append(out, ref)
 		}
 	}
 	return out
 }
 
-// texRead returns the name and the literal file argument of the command at unit i when it is one
-// that reads a file as TeX. ok is false for any other command and for an argument that is not
+// texRead returns the name and the literal arguments of the command at unit i when it is one that
+// reads a file as TeX, without its position. ok is false for any other command and for an argument that is not
 // literal, which PF-DOC-006 reports.
-func (a *docAnalysis) texRead(i int) (cmd, arg string, ok bool) {
+func (a *docAnalysis) texRead(i int) (ref texFileRef, ok bool) {
 	cmd, at := a.commandName(i)
 	bare, isFile := fileCommands[cmd]
 	expl, _ := a.expl3Name(i)
 	name := strings.TrimLeft(expl, "_")
+	_, isImport := importCommands[cmd]
+	dir := ""
 	switch {
 	case cmd == `\IfFileExists`: // does not read it
-		return "", "", false
+		return ref, false
+	case isImport:
+		if at = a.skipSpace(at); at < len(a.us) && isChar(a.us[at], '*') {
+			at++
+		}
+		end, ok := a.fileArg(at, false)
+		if !ok {
+			return ref, false
+		}
+		dir, at = a.text(at, end), end
 	case isFile:
 	case cmd == `\openin`:
 		if at, ok = a.literalStream(at); !ok {
-			return "", "", false
+			return ref, false
 		}
 		if at = a.skipSpace(at); at < len(a.us) && isChar(a.us[at], '=') {
 			at++
@@ -100,23 +129,33 @@ func (a *docAnalysis) texRead(i int) (cmd, arg string, ok bool) {
 		cmd, at = `\`+expl, a.explNext(i, expl)
 	case strings.HasPrefix(name, "ior_open:"):
 		cmd, at = `\`+expl, a.explNext(i, expl)
+		if strings.HasPrefix(name, "ior_open:c") { // the stream is a name in braces
+			for at < len(a.us) && a.us[at].kind != uEnd {
+				at++
+			}
+		}
 		for at < len(a.us) && a.us[at].kind != uBegin { // the stream
 			at++
 		}
 	default:
-		return "", "", false
+		return ref, false
 	}
 	end, ok := a.fileArg(at, bare)
 	if !ok {
-		return "", "", false
+		return ref, false
 	}
+	return texFileRef{cmd: cmd, arg: joinTexPath(dir, a.text(at, end)), dir: dir}, true
+}
+
+// text returns the characters of the units from i to end (exclusive), trimmed.
+func (a *docAnalysis) text(i, end int) string {
 	var b strings.Builder
-	for _, u := range a.us[at:end] {
+	for _, u := range a.us[i:end] {
 		if u.kind == uChar {
 			b.WriteRune(u.r)
 		}
 	}
-	return cmd, strings.TrimSpace(b.String()), true
+	return strings.TrimSpace(b.String())
 }
 
 // placeableType reports whether the build places file when cmd reads it.
@@ -137,8 +176,9 @@ func typesList(cmd string) string {
 
 // CollectTexInputs returns every project file that source, the text of a custom preamble, reads
 // with a command PF-AST-004 checks (see AssetRule) or one of optionalReads, following those that
-// read TeX into the files they name. Files are sorted by path, each once, and all of them resolve inside projectRoot. A
-// reference that PF-AST-004 reports is left out: that error already stops the export.
+// read TeX into the files they name. Files are sorted by path, each once, and all of them resolve
+// inside projectRoot. A reference that PF-AST-004 reports is left out: that error already stops the
+// export.
 //
 // The diagnostics are PF-AST-004 errors for files that exist but cannot be read.
 func CollectTexInputs(projectRoot, source string) ([]TexInput, []PreFlightDiagnostic) {
@@ -147,43 +187,63 @@ func CollectTexInputs(projectRoot, source string) ([]TexInput, []PreFlightDiagno
 
 	found := map[string]*TexInput{}
 	var diags []PreFlightDiagnostic
-	for queue := []string{source}; len(queue) > 0; queue = queue[1:] {
-		strict := texFileRefs(Lex(queue[0]))
-		for i, ref := range append(strict, optionalReads(queue[0])...) {
+	// A file waits in queue again when it gets a new folder, so each is read at most once per folder.
+	queue := []*TexInput{{Source: source}}
+	for ; len(queue) > 0; queue = queue[1:] {
+		from := queue[0]
+		strict := texFileRefs(Lex(from.Source))
+		for i, ref := range append(strict, optionalReads(from.Source)...) {
 			if strings.Contains(ref.arg, "^^") {
 				continue
 			}
+			im, isImport := importCommands[ref.cmd]
 			kind := ref.cmd // the command whose candidates and types apply
-			if i >= len(strict) || kind == `\include` {
+			if i >= len(strict) || kind == `\include` || isImport {
 				kind = `\input`
 			}
-			file, st, _ := r.firstCandidate(texCandidates(kind, ref.arg))
-			if st != resolveFound || !placeableType(kind, file) {
-				continue
+			hits, _, _, _, _ := r.find(ref, kind, from.Dirs)
+			for _, h := range hits {
+				if !placeableType(kind, h.file) {
+					continue
+				}
+				in := found[h.file]
+				if in == nil {
+					in = &TexInput{Path: h.file}
+					found[h.file] = in
+				}
+				if kind != `\input` {
+					continue
+				}
+				dirs := from.Dirs
+				if isImport {
+					dir := path.Clean(ref.dir)
+					if im.sub {
+						dir = path.Join(h.dir, ref.dir)
+					}
+					dirs = append(slices.Clone(dirs), dir)
+				}
+				grown := in.addDirs(dirs)
+				if in.TeX {
+					if grown && !slices.Contains(queue[1:], in) {
+						queue = append(queue, in)
+					}
+					continue
+				}
+				in.TeX = true
+				data, err := r.root.ReadFile(filepath.FromSlash(h.file))
+				if err != nil {
+					diags = append(diags, PreFlightDiagnostic{
+						RuleCode:   astRuleCode,
+						Severity:   SeverityError,
+						FilePath:   h.file,
+						Message:    fmt.Sprintf("%s file %q cannot be read: %s", ref.cmd, h.file, fsReason(err)),
+						Suggestion: astMissingSuggestion,
+					})
+					continue
+				}
+				in.Source = string(data)
+				queue = append(queue, in)
 			}
-			file = path.Clean(file)
-			in := found[file]
-			if in == nil {
-				in = &TexInput{Path: file}
-				found[file] = in
-			}
-			if in.TeX || kind != `\input` {
-				continue
-			}
-			in.TeX = true
-			data, err := r.root.ReadFile(filepath.FromSlash(file))
-			if err != nil {
-				diags = append(diags, PreFlightDiagnostic{
-					RuleCode:   astRuleCode,
-					Severity:   SeverityError,
-					FilePath:   file,
-					Message:    fmt.Sprintf("%s file %q cannot be read: %s", ref.cmd, file, fsReason(err)),
-					Suggestion: astMissingSuggestion,
-				})
-				continue
-			}
-			in.Source = string(data)
-			queue = append(queue, in.Source)
 		}
 	}
 
@@ -193,6 +253,18 @@ func CollectTexInputs(projectRoot, source string) ([]TexInput, []PreFlightDiagno
 	}
 	slices.SortFunc(out, func(a, b TexInput) int { return cmp.Compare(a.Path, b.Path) })
 	return out, diags
+}
+
+// addDirs adds dirs to in.Dirs, and reports whether one was new. The project directory is always
+// searched, so it is not kept.
+func (in *TexInput) addDirs(dirs []string) (grown bool) {
+	for _, d := range dirs {
+		if at, ok := slices.BinarySearch(in.Dirs, d); !ok && d != "." {
+			in.Dirs = slices.Insert(in.Dirs, at, d)
+			grown = true
+		}
+	}
+	return grown
 }
 
 // InputNameClash returns the generated file that the project file p would replace, or be replaced

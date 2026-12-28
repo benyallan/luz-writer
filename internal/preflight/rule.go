@@ -19,6 +19,9 @@ type Input struct {
 	FilePath string
 	// Source is the TeX source to analyze.
 	Source string
+	// SearchDirs are the project folders, besides the project directory, where TeX also looks for
+	// the files that Source names: those of the import package (see TexInput.Dirs).
+	SearchDirs []string
 	// ProjectRoot is the absolute project directory, used to resolve and
 	// confine referenced files.
 	ProjectRoot string

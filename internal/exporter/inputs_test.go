@@ -187,3 +187,29 @@ func TestPreambleInputsSmoke_Lualatex(t *testing.T) {
 		t.Fatalf("lualatex: %v\n%s", err, tail(string(b), 3000))
 	}
 }
+
+// The acceptance of LW-295: a preamble split with the import package compiles, and the files find
+// their neighbours.
+func TestPreambleImportSmoke_Lualatex(t *testing.T) {
+	bin := texSmoke(t, "lualatex")
+	png := string(tinyPNG(t))
+	s, _ := plProject(t, map[string]string{
+		"preambles/custom.tex": "\\usepackage{graphicx,import}\n\\import{macros/}{style}\n",
+		"macros/style.tex":     "\\subimport{deep/}{logo}\n\\input{near}\n\\AtBeginDocument{\\usebox\\luzouter\\usebox\\luzlogo}\n",
+		"macros/near.tex":      "\\newsavebox\\luzouter\\sbox\\luzouter{\\includegraphics[width=1cm]{outer}}\n",
+		"macros/outer.png":     png,
+		"macros/deep/logo.tex": "\\newsavebox\\luzlogo\\sbox\\luzlogo{\\includegraphics[width=1cm]{logo}}\n",
+		"macros/deep/logo.png": png,
+	})
+	res := NewPDFPipeline(PDFDeps{
+		Workspace:      s,
+		Solver:         coreSolver(t),
+		Runner:         engines.ExecRunner{},
+		EngineBinary:   func(context.Context, string) (string, error) { return bin, nil },
+		TexOptions:     TexRunOptions{LuaCache: smokeLuaCache(t)},
+		TrustConfirmed: func(string) bool { return true },
+	}).Run(context.Background(), plCustom(plProfile(plCompMerged)), nil)
+	if res.Err != nil {
+		t.Fatalf("Err = %v\npreflight: %+v", res.Err, res.Preflight.Diagnostics)
+	}
+}
