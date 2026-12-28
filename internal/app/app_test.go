@@ -87,10 +87,10 @@ func wantBridgeCode(t *testing.T, err error, code bridge.ErrorCode) {
 	}
 }
 
-func TestApp_BindsTheFourMVPBridges(t *testing.T) {
+func TestApp_BindsTheFiveBridges(t *testing.T) {
 	a := newApp(t, nil)
 	got := a.Bind()
-	want := []any{a.Project, a.Document, a.Typography, a.Export}
+	want := []any{a.Project, a.Document, a.Typography, a.Export, a.Windows}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("Bind() = %v, want %v", got, want)
 	}
