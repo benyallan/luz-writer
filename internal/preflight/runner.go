@@ -221,7 +221,9 @@ func (r *Runner) Run(ctx context.Context, profile domain.ExportProfile) (Report,
 	}
 
 	var out []PreFlightDiagnostic
-	base := Input{EngineID: profile.EngineID, ProjectRoot: root}
+	files := &assetResolver{rootPath: root}
+	defer files.close()
+	base := Input{EngineID: profile.EngineID, ProjectRoot: root, files: files}
 
 	// Units: empty ones are reported and skipped. A split selection with no node left (every
 	// selected node deleted, LW-188) resolves to no unit at all: report it as empty too.
@@ -258,7 +260,7 @@ func (r *Runner) Run(ctx context.Context, profile domain.ExportProfile) (Report,
 			}
 			// The TeX files it reads are part of it: the same rules, on each file.
 			var diags []PreFlightDiagnostic
-			inputs, diags = CollectTexInputs(root, text)
+			inputs, diags = collectTexInputs(files, text)
 			out = append(out, diags...)
 			for _, f := range inputs {
 				if !f.TeX {

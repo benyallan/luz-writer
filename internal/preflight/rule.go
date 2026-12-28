@@ -22,6 +22,8 @@ type Input struct {
 	// SearchDirs are the project folders, besides the project directory, where TeX also looks for
 	// the files that Source names: those of the import package (see TexInput.Dirs).
 	SearchDirs []string
+	// files looks up the project files for a whole run. A rule makes its own when it is nil.
+	files *assetResolver
 	// ProjectRoot is the absolute project directory, used to resolve and
 	// confine referenced files.
 	ProjectRoot string

@@ -1,9 +1,12 @@
 package preflight
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
+	"slices"
 	"strings"
 	"testing"
 
@@ -197,6 +200,64 @@ func TestCollectTexInputs_Import(t *testing.T) {
 	}
 }
 
+// The folder of an import is searched before the project directory: real TeX reads a/a/f here. Both
+// files are placed, and the type of both is checked.
+func TestCollectTexInputs_ImportFolderFirst(t *testing.T) {
+	t.Parallel()
+	root := astProject(t, "a/f.tex", "a/a/f.tex", "a/a/g.tex", "a/b/a/h.tex", "a/e.tex", "a/a/e.tex.bib")
+	for src, want := range map[string]string{
+		`\import{a/}{f}`:    "a/a/f.tex a/f.tex",
+		`\import*{a}{f}`:    "a/a/f.tex a/f.tex",
+		`\subimport{a/}{f}`: "a/a/f.tex a/f.tex",
+		`\import{a/}{g}`:    "a/a/g.tex",
+		"\\begin{verbatim}\n\\import{a/}{g}\n\\end{verbatim}": "a/a/g.tex",
+	} {
+		got, _ := CollectTexInputs(root, src)
+		var paths []string
+		for _, in := range got {
+			paths = append(paths, in.Path)
+			if !slices.Equal(in.Dirs, []string{"a"}) {
+				t.Errorf("%s: %s has folders %q, want a", src, in.Path, in.Dirs)
+			}
+		}
+		if s := strings.Join(paths, " "); s != want {
+			t.Errorf("%s: %s, want %s", src, s, want)
+		}
+		if d := checkAstTex(root, src); len(d) != 0 {
+			t.Errorf("%s: %+v, want nothing", src, d)
+		}
+	}
+	// In a file imported from a/b, its folder is searched for the whole path too.
+	if d := (AssetRule{}).Check(Input{ProjectRoot: root, Source: `\import{a/}{h}`, SearchDirs: []string{"a/b"}}); len(d) != 0 {
+		t.Errorf("nested: %+v, want nothing", d)
+	}
+}
+
+// Files that all import each other: each ends with the folders of all.
+func TestCollectTexInputs_AllImportEachOther(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	const n = 30
+	var all strings.Builder
+	var dirs []string
+	for i := range n {
+		dirs = append(dirs, fmt.Sprintf("d%02d", i))
+		fmt.Fprintf(&all, "\\import{%s/}{f}\n", dirs[i])
+	}
+	for _, d := range dirs {
+		writeFile(t, filepath.Join(root, d, "f.tex"), all.String())
+	}
+	got, diags := CollectTexInputs(root, `\import{d00/}{f}`)
+	if len(got) != n || diags != nil {
+		t.Fatalf("%d inputs, diagnostics %+v; want %d and none", len(got), diags, n)
+	}
+	for _, in := range got {
+		if !slices.Equal(in.Dirs, dirs) {
+			t.Errorf("%s: folders %q, want all", in.Path, in.Dirs)
+		}
+	}
+}
+
 // A file that gets a folder after it was read is read again with it.
 func TestCollectTexInputs_FolderFoundLater(t *testing.T) {
 	t.Parallel()
@@ -208,6 +269,39 @@ func TestCollectTexInputs_FolderFoundLater(t *testing.T) {
 	if len(got) != 3 || got[1].Path != "m/b.tex" {
 		t.Errorf("inputs = %+v, want a.tex, m/b.tex and m/c.tex", got)
 	}
+}
+
+// The folder is passed on through files that were already read, also when they do not find their own
+// files in it.
+func TestCollectTexInputs_FolderPassedOn(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	for name, text := range map[string]string{
+		"a.tex": `\input{b}`, "b.tex": `\input{c}`, "m/c.tex": "", "m/k.tex": `\input{a}`,
+	} {
+		writeFile(t, filepath.Join(root, filepath.FromSlash(name)), text)
+	}
+	got, _ := CollectTexInputs(root, `\input{a}\import{m/}{k}`)
+	if len(got) != 4 || got[2].Path != "m/c.tex" {
+		t.Errorf("inputs = %+v, want a.tex, b.tex, m/c.tex and m/k.tex", got)
+	}
+}
+
+// Each path is looked up once, and its message still names its own link.
+func TestAssetRule_AbsoluteLinksSeenTwice(t *testing.T) {
+	t.Parallel()
+	if runtime.GOOS == "windows" {
+		t.Skip("symlinks need a privilege on Windows")
+	}
+	root := astProject(t, "real/x.tex")
+	for _, l := range []string{"one", "two"} {
+		if err := os.Symlink(filepath.Join(root, "real"), filepath.Join(root, l)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	assertAst(t, checkAstTex(root, "\\input{one/x}\n\\input{two/x}\n\\input{one/x}"), []astHit{
+		{astTex, 1, 1, `through the symlink "one"`}, {astTex, 2, 1, `through the symlink "two"`}, {astTex, 3, 1, `through the symlink "one"`},
+	})
 }
 
 func TestAssetRule_Import(t *testing.T) {
@@ -239,18 +333,23 @@ func TestAssetRule_Import(t *testing.T) {
 	assertAst(t, check(strings.Join([]string{
 		`\input{ok}\subimport{}{ok}\includegraphics{evil}\addbibresource{ok.bib}`,
 		`\addbibresource{evil.bib}`,
-		`\import{}{ok}`,
+		`\import{}{ok}`, // found in m, as TeX does
 		`\input{evil.bib}`,
 		`\InputIfFileExists{evil.png}{}{}`,
 		`\input{nope}`,
 		`\input{../x}`,
+		`\subimport{../n/}{x}`,
+		`\subimport{../../}{x}`,
+		`\import{m/}{nope}`,
 	}, "\n"), "m"), []astHit{
 		{astTex, 2, 1, `\addbibresource file "evil.bib" not found`},
-		{astTex, 3, 1, `\import file "ok" not found`},
 		{astTex, 4, 1, `\input file "m/evil.bib" has a type`},
 		{astTex, 5, 1, `\InputIfFileExists reads "m/evil.png" as TeX`},
 		{astTex, 6, 1, `\input file "nope" not found (tried "nope.tex", "nope", "m/nope.tex", "m/nope")`},
-		{astTex, 7, 1, `\input file "../x.tex" is outside project`},
+		{astTex, 7, 1, `\input file "m/../x.tex" goes through "..", which TeX refuses`},
+		{astTex, 8, 1, `\subimport file "m/../n/x.tex" goes through ".."`},
+		{astTex, 9, 1, `\subimport file "../../x.tex" is outside project`},
+		{astTex, 10, 1, `\import file "m/nope" not found (tried "m/nope.tex", "m/nope")`},
 	})
 }
 

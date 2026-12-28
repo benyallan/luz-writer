@@ -1507,3 +1507,20 @@ func TestDocumentBoundaryRule_EmbeddingSmoke(t *testing.T) {
 		}
 	})
 }
+
+// LW-315: both arguments of the import package's commands are literal, as the one of \input.
+func TestDocumentBoundaryRule_Import(t *testing.T) {
+	t.Parallel()
+	for src, want := range map[string]bool{
+		`\import{a/}{b}`: false, `\import* {a/b} {c.tex}`: false, `\import{}{b}`: false, `\subimport{ }{b}`: false,
+		`\newcommand{\import}[2]{}`: false, `\let\x\import`: false,
+		`\import{\x}{b}`: true, `\import{a/}{\x}`: true, `\import*{a/}{\x}`: true, `\import* {\x}{b}`: true, `\import{a/}\x`: true,
+		`\import{a/}{}`: true, `\import{a/}{|ls}`: true, `\subincludefrom{a/}{#1}`: true, `\inputfrom{~}{b}`: true,
+		`\import{}{embedfile.sty}`: true,
+	} {
+		got := checkDoc(src)
+		if (len(got) == 1) != want || len(got) > 1 {
+			t.Errorf("%s: %+v, want an error: %v", src, got, want)
+		}
+	}
+}
