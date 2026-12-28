@@ -131,6 +131,20 @@ export namespace ast {
 
 export namespace bridge {
 	
+	export class CompanionWindowInfo {
+	    windowId: string;
+	    url: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new CompanionWindowInfo(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.windowId = source["windowId"];
+	        this.url = source["url"];
+	    }
+	}
 	export class LoadedNodeDocument {
 	    document: ast.NodeDocument;
 	    revision: number;
