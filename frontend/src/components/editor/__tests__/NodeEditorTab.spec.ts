@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { nextTick } from 'vue'
+import type { Editor } from '@tiptap/core'
 import { EditorView } from '@tiptap/pm/view'
 import { setTransport, type Transport } from '../../../bridge'
 import { SAVE_DELAY_MS, useDocumentsStore, type DocJSON } from '../../../stores/documents'
@@ -202,6 +203,26 @@ describe('NodeEditorTab', () => {
     await flushPromises()
     expect(text(w)).toBe('Third version')
     expect(w.find('[data-testid="luz-node-editor-conflict"]').exists()).toBe(false)
+  })
+
+  it('a reload of the same text adds no Undo step and keeps the selection (LW-288)', async () => {
+    const w = mountTab('t1')
+    await flushPromises()
+    const { editor } = w.get('.ProseMirror').element as HTMLElement & { editor: Editor }
+    editor.commands.setTextSelection({ from: 2, to: 5 })
+    const before = editor.state
+    t.emit('document:updated', { nodeId: 'n1', originWindowId: 'w2', revision: 2 }, 'w2')
+    await flushPromises()
+    expect(useDocumentsStore().get('n1')?.rev).toBe(2) // it was loaded again
+    expect(editor.can().undo()).toBe(false)
+    expect(editor.state).toBe(before)
+
+    // Only an attribute differs: that is another text.
+    t.doc = para('Hello world')
+    t.doc.content![0]!.attrs = { anchorId: 'a2' }
+    t.emit('document:updated', { nodeId: 'n1', originWindowId: 'w2', revision: 3 }, 'w2')
+    await flushPromises()
+    expect(editor.getJSON().content![0]!.attrs?.anchorId).toBe('a2')
   })
 
   it('is inert while a project is being opened or closed (LW-277)', async () => {

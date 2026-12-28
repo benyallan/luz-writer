@@ -47,8 +47,21 @@ function createEditor(content: DocJSON): Editor {
   })
 }
 
-/** Replaces the editor content with `content`, keeping the cursor at the same position (clamped). */
+/** Whether the editor already shows `content`. Not for content the schema cannot read. */
+function shows(ed: Editor, content: DocJSON): boolean {
+  try {
+    return ed.schema.nodeFromJSON(toEditorContent(content)).content.eq(ed.state.doc.content)
+  } catch {
+    return false
+  }
+}
+
+/**
+ * Replaces the editor content with `content`, keeping the cursor at the same position (clamped).
+ * The same content again is left alone: replacing it would add an Undo step (LW-288).
+ */
 function applyContent(ed: Editor, content: DocJSON): void {
+  if (shows(ed, content)) return
   const { from, to } = ed.state.selection
   applying = true
   try {

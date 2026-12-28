@@ -49,11 +49,13 @@ class FakeTransport implements Transport {
   preflight: Record<string, Diagnostic[]> = {}
   runResult: Promise<string> | null = null
   revealError: unknown = null
+  opened: ProjectManifest | null = null
   seq = 0
   call<T>(method: string, args: unknown[]): Promise<T> {
     this.calls.push([method, args])
     if (method === 'ExportBridge.RunPreFlightAllEnabled') return Promise.resolve(this.preflight as T)
     if (method === 'ExportBridge.RunBatchExport') return (this.runResult ?? Promise.resolve(BUILD)) as Promise<T>
+    if (method === 'ProjectBridge.OpenProjectInteractive') return Promise.resolve(this.opened as T)
     if (method === 'ExportBridge.RevealExport' && this.revealError) return Promise.reject(this.revealError)
     return Promise.resolve(undefined as T)
   }
@@ -362,6 +364,30 @@ describe('project switch (LW-213)', () => {
     expect(s.status).toBe('idle')
     expect(s.runs).toEqual([])
     expect(s.diagnostics).toEqual({})
+  })
+
+  it('the same project opened again drops the old results and checks again what was checked (LW-288)', async () => {
+    const s = useBatchExportStore()
+    const ws = useWorkspaceStore()
+    t.opened = manifest()
+    await ws.openProject()
+    expect(t.method('RunPreFlightAllEnabled')).toHaveLength(0) // nothing was checked
+
+    t.preflight = { [A]: [ERR()] }
+    await s.check()
+    await s.run()
+    t.emit('export:completed', { buildId: BUILD, profileId: B, outputPath: 'exports/b.pdf', pageCount: 1, durationMs: 1 })
+    finish()
+    expect(s.status).toBe('completed')
+
+    t.preflight = { [A]: [] }
+    const opening = ws.openProject()
+    await vi.waitFor(() => expect(s.status).toBe('idle'))
+    await opening
+    await flushPromises()
+    expect(s.runs).toEqual([])
+    expect(s.diagnostics).toEqual({ [A]: [] })
+    expect(t.method('RunPreFlightAllEnabled')).toHaveLength(2)
   })
 })
 
