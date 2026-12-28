@@ -70,10 +70,8 @@ import (
 // `\include` arguments and the runtime sandbox is the boundary (D-21,
 // D-22). An argument written with `^^` notation is reported as an error,
 // because TeX decodes it to a path this rule cannot see. In an
-// `\includepdfmerge` list the entries before the first non-literal or
-// `^^` entry are checked, since whether an entry is a file or a page range
-// depends only on the entries before it; the entries from there on are
-// skipped.
+// `\includepdfmerge` list only the entries that hold a control sequence are
+// skipped, and those from the first `#` or `^^` on (see mergeEntries).
 type AssetRule struct{}
 
 // astRuleCode is the code of AssetRule.
@@ -551,22 +549,32 @@ func argStart(toks []Token, i int, cmd string) (int, string, bool) {
 var astPageRange = regexp.MustCompile(`^([0-9]*|last)(-([0-9]*|last))?$`)
 
 // mergeEntries returns the file entries of the `\includepdfmerge` whose
-// arguments start at toks[i], trimmed, in order. Its mandatory argument is
+// arguments start at toks[i], in order. Its mandatory argument is
 // a comma-separated list `file[,pages][,file[,pages]]...`, read the way
 // pdfpages reads it (\AM@readlist, \AM@range@or@docname):
 //
-//   - an entry is trimmed of spaces; an empty entry is a blank page;
+//   - the list is split at its commas before any macro is expanded, so a
+//     macro never adds an entry;
+//   - an entry ends at its first space after the leading ones, as TeX reads
+//     them: line breaks and tabs are spaces, U+00A0 is not. An empty entry is
+//     a blank page;
 //   - the first non-empty entry is always a file, even "1";
 //   - a later entry is a page range when it matches astPageRange, and a
 //     file otherwise, so "../1-2" is a file.
 //
 // A brace group inside the list is part of the entry around it, its braces
-// dropped, and a comma inside it does not split the entry. Comments are
-// ignored. Reading stops at the first entry that holds a control sequence
-// or a `#` (it may expand to anything, commas included) and after the
-// first entry that uses `^^` notation (TeX may decode it to a page range):
-// that entry is returned only for the `^^` case, so checkTexFiles reports
-// it. Nothing is returned when the argument is missing or never closes.
+// dropped, and a comma or a space inside it does not end the entry. But an
+// entry that is one group from comma to comma loses these braces first, so a
+// space inside them ends it: "{my file.pdf}" is the file "my". Comments are
+// ignored, with the line break after them. An entry that holds a control
+// sequence is skipped. It may be the first file or a blank page, so a later
+// entry is then a file only when it does not match astPageRange.
+//
+// Reading stops at the first entry that holds a `#`, which stands for any
+// text, commas included, and after the first one that uses `^^` notation,
+// which TeX may decode to a comma: that entry is returned only for the `^^`
+// case, so checkTexFiles reports it. Nothing is returned when the argument is
+// missing or never closes.
 func mergeEntries(toks []Token, i int) []string {
 	i, rest, ok := argStart(toks, i, `\includepdfmerge`)
 	if !ok || rest != "" || i >= len(toks) || toks[i].Kind != BeginGroup {
@@ -574,25 +582,26 @@ func mergeEntries(toks []Token, i int) []string {
 	}
 	var (
 		entries  []string
-		cur      strings.Builder
-		stopped  bool // a non-literal or ^^ entry ended the readable part
-		haveFile bool
+		e        mergeEntry
+		stopped  bool // a `#` or ^^ entry ended the readable part
+		haveFile bool // a file, or a macro that may be one, came before
 	)
 	flush := func() {
-		if stopped {
-			return
-		}
-		e := strings.TrimSpace(cur.String())
-		cur.Reset()
+		raw := e.raw()
+		name, macro := e.read()
+		e = mergeEntry{}
 		switch {
-		case e == "":
-		case strings.Contains(e, "#"):
+		case stopped:
+		case strings.Contains(raw, "#"):
 			stopped = true
-		case strings.Contains(e, "^^"):
-			entries = append(entries, e)
+		case strings.Contains(raw, "^^"):
+			entries = append(entries, raw)
 			stopped = true
-		case !haveFile || !astPageRange.MatchString(e):
-			entries = append(entries, e)
+		case macro:
+			haveFile = true
+		case name == "":
+		case !haveFile || !astPageRange.MatchString(name):
+			entries = append(entries, name)
 			haveFile = true
 		}
 	}
@@ -601,19 +610,26 @@ func mergeEntries(toks []Token, i int) []string {
 		t := toks[i]
 		switch t.Kind {
 		case Text:
+			text := t.Value
+			if toks[i-1].Kind == Comment {
+				// TeX drops the line break with the comment, and the spaces that start a line.
+				text = strings.TrimLeft(text, texSpaces)
+			}
 			if depth > 0 {
-				cur.WriteString(t.Value)
+				e.add(mergePiece{text: text, depth: depth})
 				continue
 			}
-			parts := strings.Split(t.Value, ",")
-			for k, p := range parts {
+			for k, p := range strings.Split(text, ",") {
 				if k > 0 {
 					flush()
 				}
-				cur.WriteString(p)
+				e.add(mergePiece{text: p})
 			}
 		case Comment:
 		case BeginGroup:
+			if depth == 0 {
+				e.groups++
+			}
 			depth++
 		case EndGroup:
 			if depth == 0 {
@@ -622,15 +638,74 @@ func mergeEntries(toks []Token, i int) []string {
 			}
 			depth--
 		default:
-			// A control sequence: the entry it is in, and every entry
-			// after it, cannot be classified.
-			if !stopped {
-				cur.Reset()
-				stopped = true
-			}
+			e.add(mergePiece{macro: true, depth: depth})
 		}
 	}
 	return nil
+}
+
+// texSpaces are the characters that TeX reads as a space.
+const texSpaces = " \t\r\n"
+
+// mergeEntry is the entry that mergeEntries is reading.
+type mergeEntry struct {
+	pieces []mergePiece
+	groups int  // the brace groups outside any other
+	bare   bool // it has something outside them
+}
+
+// mergePiece is some text or a control sequence, inside depth brace groups.
+type mergePiece struct {
+	text  string
+	macro bool
+	depth int
+}
+
+func (e *mergeEntry) add(p mergePiece) {
+	if p.text == "" && !p.macro {
+		return
+	}
+	e.pieces = append(e.pieces, p)
+	e.bare = e.bare || p.depth == 0
+}
+
+// raw returns all the text of e, trimmed.
+func (e *mergeEntry) raw() string {
+	var b strings.Builder
+	for _, p := range e.pieces {
+		b.WriteString(p.text)
+	}
+	return strings.Trim(b.String(), texSpaces)
+}
+
+// read returns the text of e up to the space that ends it, and whether a control sequence comes
+// before that space.
+func (e *mergeEntry) read() (name string, macro bool) {
+	outer := 0
+	if e.groups == 1 && !e.bare {
+		outer = 1
+	}
+	var b strings.Builder
+	for _, p := range e.pieces {
+		if p.macro {
+			macro = true
+			continue
+		}
+		text := p.text
+		if p.depth > outer {
+			b.WriteString(text)
+			continue
+		}
+		if b.Len() == 0 {
+			text = strings.TrimLeft(text, texSpaces)
+		}
+		if k := strings.IndexAny(text, texSpaces); k >= 0 {
+			b.WriteString(text[:k])
+			break
+		}
+		b.WriteString(text)
+	}
+	return b.String(), macro
 }
 
 // skipOptional skips an optional `[...]` argument whose opening bracket was
@@ -758,29 +833,38 @@ func (r *assetResolver) lookup(rel string) (resolveStatus, error) {
 	return resolveFound, nil
 }
 
-// absoluteLink returns the first prefix of the cleaned relative path clean
-// that is a symlink whose target is an absolute path, slash separated. The
-// *os.Root refuses to follow such a link even when the target lies inside
-// the project (SafeJoin has already checked that it does); so does the
-// build. Every lookup goes through the *os.Root.
+// maxLinks is how many symlinks absoluteLink follows, more than any system does.
+const maxLinks = 255
+
+// absoluteLink returns the first symlink on the way to the file at the
+// cleaned relative path clean whose target is an absolute path, slash
+// separated. It follows the relative links before it, so it is not always a
+// prefix of clean. The *os.Root refuses to follow such a link even when the
+// target lies inside the project (SafeJoin has already checked that it
+// does); so does the build. Every lookup goes through the *os.Root.
 func (r *assetResolver) absoluteLink(clean string) (string, bool) {
-	segs := strings.Split(clean, string(filepath.Separator))
-	for k := range segs {
-		p := filepath.Join(segs[:k+1]...)
+	const sep = string(filepath.Separator)
+	dir, rest := ".", strings.Split(clean, sep)
+	for links := 0; len(rest) > 0 && links < maxLinks; {
+		p := filepath.Join(dir, rest[0])
+		rest = rest[1:]
 		info, err := r.root.Lstat(p)
 		if err != nil {
 			return "", false
 		}
 		if info.Mode()&fs.ModeSymlink == 0 {
+			dir = p
 			continue
 		}
 		target, err := r.root.Readlink(p)
 		if err != nil {
 			return "", false
 		}
-		if filepath.IsAbs(target) || filepath.VolumeName(target) != "" || strings.HasPrefix(target, string(filepath.Separator)) {
+		if filepath.IsAbs(target) || filepath.VolumeName(target) != "" || strings.HasPrefix(target, sep) {
 			return filepath.ToSlash(p), true
 		}
+		rest = append(strings.Split(filepath.FromSlash(target), sep), rest...)
+		links++
 	}
 	return "", false
 }
