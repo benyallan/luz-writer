@@ -1,6 +1,8 @@
 package events
 
 import (
+	"log/slog"
+	"runtime/debug"
 	"sync"
 	"sync/atomic"
 )
@@ -35,7 +37,9 @@ type Envelope struct {
 // the main window and the WebSocket adapter for companion windows.
 //
 // The Hub calls Emit from one goroutine per emitter, in Seq order, never from
-// the publishing goroutine. A slow or blocked emitter only delays itself.
+// the publishing goroutine. A slow or blocked emitter only delays itself. A
+// panic in Emit is logged and loses that envelope only: the emitter stays
+// registered and gets the next ones.
 type Emitter interface {
 	Emit(topic string, env Envelope)
 }
@@ -72,7 +76,7 @@ func (h *Hub) AddEmitter(id string, e Emitter) {
 	if e == nil {
 		return
 	}
-	w := newEmitterWorker(e)
+	w := newEmitterWorker(id, e)
 	h.mu.Lock()
 	old := h.emitters[id]
 	h.emitters[id] = w
@@ -95,6 +99,24 @@ func (h *Hub) RemoveEmitter(id string) {
 	if w != nil {
 		w.stop()
 	}
+}
+
+// EmitterQueueDepth returns how many envelopes wait for the emitter with the
+// given id, not counting the one it is handling. ok is false for an unknown id.
+//
+// The Hub never drops envelopes by itself, so the queue of a stuck emitter
+// grows without limit: the adapter that owns it watches the depth and calls
+// RemoveEmitter. Like RemoveEmitter it never waits on the emitter.
+func (h *Hub) EmitterQueueDepth(id string) (depth int, ok bool) {
+	h.mu.RLock()
+	w := h.emitters[id]
+	h.mu.RUnlock()
+	if w == nil {
+		return 0, false
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return len(w.queue), true
 }
 
 // Publish sends payload on topic. origin is the originating window ID, or ""
@@ -164,6 +186,7 @@ func (h *Hub) Subscribe(topic string, fn func(Envelope)) (unsubscribe func()) {
 // emitterWorker owns an unbounded FIFO and one goroutine that drains it into
 // an Emitter, so enqueue never blocks and per-emitter order is preserved.
 type emitterWorker struct {
+	id     string // for the log
 	e      Emitter
 	mu     sync.Mutex
 	queue  []Envelope
@@ -171,8 +194,8 @@ type emitterWorker struct {
 	wake   chan struct{} // capacity 1: "queue may be non-empty or closed"
 }
 
-func newEmitterWorker(e Emitter) *emitterWorker {
-	w := &emitterWorker{e: e, wake: make(chan struct{}, 1)}
+func newEmitterWorker(id string, e Emitter) *emitterWorker {
+	w := &emitterWorker{id: id, e: e, wake: make(chan struct{}, 1)}
 	go w.run()
 	return w
 }
@@ -219,7 +242,20 @@ func (w *emitterWorker) run() {
 			w.queue[0] = Envelope{} // release payload for GC
 			w.queue = w.queue[1:]
 			w.mu.Unlock()
-			w.e.Emit(env.Topic, env)
+			w.emit(env)
 		}
 	}
+}
+
+// emit hands env to the emitter. A panic there would end the process, as
+// nothing else recovers on this goroutine. The payload is not logged: it can
+// hold the author's text.
+func (w *emitterWorker) emit(env Envelope) {
+	defer func() {
+		if r := recover(); r != nil {
+			slog.Error("events: emitter panicked", "emitter", w.id, "topic", env.Topic, "seq", env.Seq,
+				"panic", r, "stack", string(debug.Stack()))
+		}
+	}()
+	w.e.Emit(env.Topic, env)
 }
