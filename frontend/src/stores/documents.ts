@@ -253,15 +253,25 @@ export const useDocumentsStore = defineStore('documents', () => {
     if (i.refs > 0) return
     // A remote reload decides first: it replaces the document or raises a conflict. Saving the
     // held-back edits before that would write over the remote version (LW-217).
-    // A reload that does not end in time keeps the entry (and its edits) instead (LW-227).
-    if (!(await reloadSettled(i))) return
+    // A reload that does not end in time keeps the entry (and its edits) instead (LW-227), until it
+    // ends (LW-228).
+    if (await reloadSettled(i)) return letGo(nodeId, i)
+    void (async () => {
+      while (i.reloading && i.loading) await i.loading
+      await letGo(nodeId, i)
+    })()
+  }
+
+  /** Saves and drops the entry of a node that no pane uses, unless its edits could not be saved. */
+  async function letGo(nodeId: string, i: Internal): Promise<void> {
     if (i.refs > 0) return
     const entry = entries.get(nodeId)
     if (entry?.conflict) await i.inflight
     // Also the save of a Keep mine that was waiting for that one: Go may refuse it (LW-272).
     if (!entry?.conflict) await flush(nodeId)
     if (entry?.dirty) return
-    if (i.refs === 0) {
+    // Not a new entry of the node, made after a project switch dropped this one.
+    if (i.refs === 0 && internals.get(nodeId) === i) {
       cancelTimer(nodeId)
       entries.delete(nodeId)
       internals.delete(nodeId)
@@ -322,6 +332,8 @@ export const useDocumentsStore = defineStore('documents', () => {
           if (i.edits === edits && !entry.conflict) entry.dirty = false
         } catch (e) {
           failed = true
+          // The node was deleted meanwhile: nothing is left to save or to report (LW-228).
+          if (entries.get(nodeId) !== entry) return
           const err = toBridgeError(e)
           if (err.code === 'ERR_REVISION_CONFLICT') {
             // Not an error to show: the conflict notice asks the author. With no pane left to
@@ -426,7 +438,7 @@ export const useDocumentsStore = defineStore('documents', () => {
 
   function unsavedReason(e: DocumentEntry): string {
     if (e.conflict) return 'it was also changed in another window: open it and choose Keep mine or Load theirs'
-    if (internals.get(e.nodeId)?.reloading) return 'it is still reloading a change from another window'
+    if (internals.get(e.nodeId)?.reloading) return 'it is still loading'
     if (e.saving) return 'it is still being saved'
     return e.error?.message ?? 'it is not saved yet'
   }
@@ -445,7 +457,7 @@ export const useDocumentsStore = defineStore('documents', () => {
     const reloading = unsaved.filter((e) => internals.get(e.nodeId)?.reloading)
     if (reloading.length > 0) {
       const titles = reloading.map((e) => `“${nodeTitle(e.nodeId)}”`).join(', ')
-      return `${titles} is still reloading a change from another window: try again in a moment.`
+      return `${titles} is still loading: try again in a moment.`
     }
     // Conflicts too: without a project, neither Keep mine nor Load theirs can work (LW-284).
     const lost = (e: DocumentEntry) => !e.conflict && e.error?.code === 'ERR_PROJECT_NOT_OPEN'
