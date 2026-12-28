@@ -155,6 +155,8 @@ type LuaCache struct {
 	// inUseGrace and orphanAge override the defaults in tests.
 	inUseGrace time.Duration
 	orphanAge  time.Duration
+	// rename replaces os.Rename and fsutil.Rename in tests, for the moves of whole entries.
+	rename func(oldpath, newpath string) error
 
 	locks sync.Map // key -> *sync.Mutex
 }
@@ -223,6 +225,19 @@ func (c *LuaCache) maxEntries() int {
 		return c.MaxEntries
 	}
 	return DefaultLuaCacheMaxEntries
+}
+
+// move moves an entry, a stage or a tomb in the root (renameLuaEntry). With retry it rides out
+// the short locks of Windows (fsutil.Rename).
+func (c *LuaCache) move(from, to string, retry bool) error {
+	rename := os.Rename
+	if retry {
+		rename = fsutil.Rename
+	}
+	if c.rename != nil {
+		rename = c.rename
+	}
+	return renameLuaEntry(rename, from, to)
 }
 
 // checkLuaFontSet validates set for the warm-up document.
@@ -367,7 +382,8 @@ func waitLuaEntrySealed(entry string) bool {
 
 // luaEntrySealed reports whether the top directory of entry is read-only. Publishing makes the
 // whole tree read-only, deepest first, before the rename, and renameLuaEntry unseals only the
-// top directory, so a read-only top means a sealed tree. Windows has no directory modes, and its runs are not given the entry writable.
+// top directory, so a read-only top means a sealed tree. Windows has no directory modes, and its
+// runs are not given the entry writable.
 func luaEntrySealed(entry string) bool {
 	if runtime.GOOS == "windows" {
 		return true
@@ -402,12 +418,12 @@ func renameLuaEntry(rename func(oldpath, newpath string) error, from, to string)
 // entry, which must then stay, and the next export tries again.
 func (c *LuaCache) bury(p string, spareInUse bool) error {
 	tomb := filepath.Join(c.Root, luaTombPrefix+rand.Text())
-	if err := renameLuaEntry(os.Rename, p, tomb); err != nil {
+	if err := c.move(p, tomb, false); err != nil {
 		return err
 	}
 	if spareInUse {
 		if info, err := os.Lstat(tomb); err == nil && time.Since(info.ModTime()) < c.grace() {
-			if err := renameLuaEntry(fsutil.Rename, tomb, p); err == nil {
+			if err := c.move(tomb, p, true); err == nil {
 				return errLuaEntryInUse
 			}
 			// A new entry was published at p meanwhile; the tomb is a duplicate.
@@ -585,7 +601,7 @@ func (c *LuaCache) warmUp(ctx context.Context, r engines.EnvRunner, binary strin
 	if strings.Contains(res.Log, luaWarmupMissingMarker) {
 		return errLuaFontMissing
 	}
-	return publishLuaEntry(filepath.Join(ws.Dir, texVarDirName), entry)
+	return c.publish(filepath.Join(ws.Dir, texVarDirName), entry)
 }
 
 // copyFontFile copies an imported font from wsRoot into the warm-up workspace at the same path.
@@ -602,12 +618,12 @@ func copyFontFile(wsRoot *os.Root, ws *BuildWorkspace, name string) error {
 	return ws.WriteFile(name, data) // slash-separated, as WriteFile requires
 }
 
-// publishLuaEntry publishes the warm-up cache src as entry, after checking that src holds only
+// publish publishes the warm-up cache src as entry, after checking that src holds only
 // directories and regular files and a names database. It moves src next to the entries
 // (<dir of entry>/.stage-<random>), makes it read-only there, top directory included, and then
 // renames it to entry, so an entry is not visible writable (but see renameLuaEntry for macOS). An
 // entry published meanwhile by another warm-up wins; the stage is then removed.
-func publishLuaEntry(src, entry string) (err error) {
+func (c *LuaCache) publish(src, entry string) (err error) {
 	if err := checkLuaCacheTree(src); err != nil {
 		return err
 	}
@@ -633,14 +649,14 @@ func publishLuaEntry(src, entry string) (err error) {
 		return err
 	}
 	// Only a missing entry is worth a retry: Windows refuses to rename over a directory.
-	err = renameLuaEntry(os.Rename, stage, entry)
+	err = c.move(stage, entry, false)
 	if err == nil || luaEntryReady(entry) {
 		return nil
 	}
 	if _, lerr := os.Lstat(entry); !errors.Is(lerr, fs.ErrNotExist) {
 		return err
 	}
-	if err := renameLuaEntry(fsutil.Rename, stage, entry); err != nil && !luaEntryReady(entry) {
+	if err := c.move(stage, entry, true); err != nil && !luaEntryReady(entry) {
 		return err
 	}
 	return nil
