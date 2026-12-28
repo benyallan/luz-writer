@@ -10,10 +10,11 @@ import (
 
 const (
 	// maxRenderWork is the work one emitByEngine template may do in one render, in bytes: what it
-	// writes, what its print functions build, and stepWork for each step.
-	maxRenderWork = 1 << 20
-	// stepWork is the work of one turn of a range or one call of a defined template.
-	stepWork = 64
+	// writes, what its print functions build, and the size of each step it takes.
+	maxRenderWork = 128 << 10
+	// stepWork is the work of one turn of a range or one call of a defined template, on top of
+	// the length of the source it runs.
+	stepWork = 16
 )
 
 var errRenderWork = errors.New("the template does more work than a preamble option may")
@@ -48,22 +49,19 @@ func (b *renderBudget) Write(p []byte) (int, error) {
 
 // execute runs t, which must not be used again: its trees are changed to count the steps.
 func (b *renderBudget) execute(t *template.Template, data any) error {
-	step, err := parse.Parse(t.Name(), "{{"+stepFunc+"}}", "", "", map[string]any{stepFunc: ""})
-	if err != nil {
-		return err
-	}
-	call := step[t.Name()].Root.Nodes[0]
 	for _, d := range t.Templates() {
 		if d.Tree != nil {
-			countSteps(d.Root, call, true)
+			if err := countBody(d.Root); err != nil {
+				return err
+			}
 		}
 	}
 	// The builtins that can build a string longer than what they are given.
 	print := func(f func(...any) string) func(...any) (string, error) {
-		return func(args ...any) (string, error) { return b.build(1, args, func() string { return f(args...) }) }
+		return func(args ...any) (string, error) { return b.build(1, 0, args, func() string { return f(args...) }) }
 	}
 	t.Funcs(template.FuncMap{
-		stepFunc:   func() (string, error) { return "", b.spend(stepWork) },
+		stepFunc:   func(n int) (string, error) { return "", b.spend(n) },
 		"print":    print(fmt.Sprint),
 		"println":  print(fmt.Sprintln),
 		"html":     print(template.HTMLEscaper),
@@ -71,17 +69,23 @@ func (b *renderBudget) execute(t *template.Template, data any) error {
 		"urlquery": print(template.URLQueryEscaper),
 		"printf": func(format string, args ...any) (string, error) {
 			// Each verb may repeat the longest argument, as in "%[1]s%[1]s".
-			return b.build(1+strings.Count(format, "%"), args, func() string { return fmt.Sprintf(format, args...) })
+			return b.build(1+strings.Count(format, "%"), padding(format, args), args, func() string { return fmt.Sprintf(format, args...) })
 		},
 	})
 	return t.Execute(b, data)
 }
 
-// build returns f(), a string made of args, each used at most times over. It is refused before
-// it is built when the arguments alone are over the budget.
-func (b *renderBudget) build(times int, args []any, f func() string) (string, error) {
+// build returns f(), a string made of args, each used at most times over, and of pad bytes of
+// padding. It is refused before it is built when these are over the budget.
+func (b *renderBudget) build(times, pad int, args []any, f func() string) (string, error) {
+	if pad > b.left {
+		return "", errRenderWork
+	}
 	n := 0
 	for _, a := range args {
+		if d, ok := a.(renderData); ok {
+			a = d.Value
+		}
 		if s, ok := a.(string); ok {
 			n += len(s)
 		}
@@ -93,26 +97,90 @@ func (b *renderBudget) build(times int, args []any, f func() string) (string, er
 	return s, b.spend(len(s))
 }
 
-// countSteps puts call at the start of the body of every range below l, and of l itself when
-// body is set.
-func countSteps(l *parse.ListNode, call parse.Node, body bool) {
-	if l == nil {
-		return
-	}
-	for _, n := range l.Nodes {
-		switch n := n.(type) {
-		case *parse.IfNode:
-			countSteps(n.List, call, false)
-			countSteps(n.ElseList, call, false)
-		case *parse.WithNode:
-			countSteps(n.List, call, false)
-			countSteps(n.ElseList, call, false)
-		case *parse.RangeNode:
-			countSteps(n.List, call, true)
-			countSteps(n.ElseList, call, false)
+// padding returns the sum of the widths and precisions in a printf format, each of which may
+// make fmt write that many bytes. A "*" counts as the largest int in args.
+func padding(format string, args []any) int {
+	star := 0
+	for _, a := range args {
+		if n, ok := a.(int); ok {
+			star = max(star, n, -n)
 		}
 	}
-	if body {
-		l.Nodes = append([]parse.Node{call}, l.Nodes...)
+	sum := 0
+	add := func(n int) { sum = min(sum+min(n, maxRenderWork+1), maxRenderWork+1) }
+	for i := 0; i < len(format); i++ {
+		if format[i] != '%' {
+			continue
+		}
+		n := 0
+		for i++; i < len(format) && strings.IndexByte("+-# 0123456789.[]*", format[i]) >= 0; i++ {
+			switch c := format[i]; {
+			case c >= '0' && c <= '9':
+				n = min(n*10+int(c-'0'), maxRenderWork+1)
+				continue
+			case c == '*':
+				add(star)
+			}
+			add(n)
+			n = 0
+		}
+		add(n)
 	}
+	return sum
+}
+
+// countBody puts a call of stepFunc at the start of l, the body of a range or of a template,
+// with the work of running it once.
+func countBody(l *parse.ListNode) error {
+	if l == nil {
+		return nil
+	}
+	n, err := countSteps(l)
+	if err != nil {
+		return err
+	}
+	src := fmt.Sprintf("{{%s %d}}", stepFunc, stepWork+n)
+	step, err := parse.Parse("step", src, "", "", map[string]any{stepFunc: ""})
+	if err != nil {
+		return err
+	}
+	l.Nodes = append(step["step"].Root.Nodes, l.Nodes...)
+	return nil
+}
+
+// countSteps calls countBody for every range in l and returns the length of the source of l,
+// which bounds what running it once does, whatever it calls: a node costs at least a byte.
+func countSteps(l *parse.ListNode) (int, error) {
+	if l == nil {
+		return 0, nil
+	}
+	total := 0
+	for _, n := range l.Nodes {
+		var b *parse.BranchNode
+		switch n := n.(type) {
+		case *parse.IfNode:
+			b = &n.BranchNode
+		case *parse.WithNode:
+			b = &n.BranchNode
+		case *parse.RangeNode:
+			b = &n.BranchNode
+		default:
+			total += len(n.String())
+			continue
+		}
+		total += len("{{if }}{{end}}") + len(b.Pipe.String())
+		for _, body := range []*parse.ListNode{b.List, b.ElseList} {
+			w, err := countSteps(body)
+			if err != nil {
+				return 0, err
+			}
+			total += w
+		}
+		if b.NodeType == parse.NodeRange {
+			if err := countBody(b.List); err != nil {
+				return 0, err
+			}
+		}
+	}
+	return total, nil
 }
