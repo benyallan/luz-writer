@@ -51,7 +51,7 @@ type pkgLoad struct {
 // Check reports every package ordering mistake in in.Source. The result is
 // nil when the source is clean.
 func (PackageOrderRule) Check(in Input) []PreFlightDiagnostic {
-	loads := firstPackageLoads(Lex(in.Source))
+	loads := firstPackageLoads(Lex(in.Source), in.EngineID)
 
 	var out []PreFlightDiagnostic
 	report := func(sev DiagnosticSeverity, at pkgLoad, msg, sugg string) {
@@ -96,7 +96,7 @@ func (PackageOrderRule) Check(in Input) []PreFlightDiagnostic {
 // firstPackageLoads returns the first `\usepackage` / `\RequirePackage`
 // load of every package in toks, skipping the bodies of `comment`
 // environments. Loads whose package list is not literal text are ignored.
-func firstPackageLoads(toks []Token) map[string]pkgLoad {
+func firstPackageLoads(toks []Token, engineID string) map[string]pkgLoad {
 	loads := map[string]pkgLoad{}
 	seq := 0
 	inComment := false
@@ -106,14 +106,14 @@ func firstPackageLoads(toks []Token) map[string]pkgLoad {
 		}
 		switch t.Value {
 		case `\begin`, `\end`:
-			if _, names, ok := packageArgs(toks, i+1); ok && len(names) == 1 && names[0] == "comment" {
+			if _, names, ok := packageArgs(toks, i+1, engineID); ok && len(names) == 1 && names[0] == "comment" {
 				inComment = t.Value == `\begin`
 			}
 		case `\usepackage`, `\RequirePackage`:
 			if inComment {
 				continue
 			}
-			opts, names, ok := packageArgs(toks, i+1)
+			opts, names, ok := packageArgs(toks, i+1, engineID)
 			if !ok {
 				continue
 			}
