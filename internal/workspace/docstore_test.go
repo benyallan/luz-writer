@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -28,8 +29,13 @@ const (
 func newTestDocStore(t *testing.T, roles ast.RoleCatalog) (*DocStore, *NodeLockRegistry, string) {
 	t.Helper()
 	root := t.TempDir()
+	fsys, err := os.OpenRoot(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = fsys.Close() })
 	locks := NewNodeLockRegistry()
-	return NewDocStore(root, locks, roles), locks, root
+	return NewDocStore(fsys, locks, roles), locks, root
 }
 
 func dsNodeFile(root, id string) string {
@@ -270,6 +276,115 @@ func TestDocStore_SaveRefusesNodesSymlinkOutsideRoot(t *testing.T) {
 	if entries, _ := os.ReadDir(outside); len(entries) != 0 {
 		t.Fatalf("wrote %d entries outside the project root", len(entries))
 	}
+}
+
+// LW-142: nodes/ may be replaced by a symlink while the project is open; nothing reads, writes or
+// removes a file through it.
+func TestDocStore_NodesSwappedForSymlink(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("symlinks need privileges on Windows")
+	}
+	t.Parallel()
+	s, _, root := newTestDocStore(t, nil)
+	if err := s.Create(dsNodeA); err != nil {
+		t.Fatal(err)
+	}
+	outside := filepath.Join(t.TempDir(), "nodes")
+	if err := os.Rename(filepath.Join(root, "nodes"), outside); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(root, "nodes")); err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(outside, dsNodeA+".ast.json")
+	before := readFile(t, file)
+
+	for op, err := range allOperations(s) {
+		if !errors.Is(err, fsutil.ErrPathTraversal) {
+			t.Errorf("%s: err = %v, want ErrPathTraversal", op, err)
+		}
+	}
+	if !bytes.Equal(readFile(t, file), before) {
+		t.Error("the file outside the project changed")
+	}
+	if entries, _ := os.ReadDir(outside); len(entries) != 1 {
+		t.Errorf("%d entries outside the project, want 1", len(entries))
+	}
+}
+
+// A node file that is a symlink out of the project is not read, and a save replaces the link.
+func TestDocStore_NodeFileSymlinkOutsideRoot(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("symlinks need privileges on Windows")
+	}
+	t.Parallel()
+	s, _, root := newTestDocStore(t, nil)
+	if err := s.Create(dsNodeA); err != nil {
+		t.Fatal(err)
+	}
+	outside := filepath.Join(t.TempDir(), "victim.json")
+	if err := os.Rename(dsNodeFile(root, dsNodeA), outside); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, dsNodeFile(root, dsNodeA)); err != nil {
+		t.Fatal(err)
+	}
+	before := readFile(t, outside)
+
+	if _, err := s.Load(dsNodeA); !errors.Is(err, fsutil.ErrPathTraversal) {
+		t.Fatalf("Load: err = %v, want ErrPathTraversal", err)
+	}
+	if _, err := s.Save(docWithText(dsNodeA, "x")); err != nil {
+		t.Fatalf("Save: %v", err)
+	}
+	if doc, err := s.Load(dsNodeA); err != nil || !slices.Equal(paragraphTexts(doc), []string{"x"}) {
+		t.Fatalf("Load after Save = %v, %v", paragraphTexts(doc), err)
+	}
+	if !bytes.Equal(readFile(t, outside), before) {
+		t.Error("the file outside the project changed")
+	}
+}
+
+// A window may keep the store of a project that was closed: every operation fails, none panics.
+func TestDocStore_ClosedRoot(t *testing.T) {
+	t.Parallel()
+	s, _, root := newTestDocStore(t, nil)
+	if err := s.Create(dsNodeA); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.root.Close(); err != nil {
+		t.Fatal(err)
+	}
+	for op, err := range allOperations(s) {
+		if !errors.Is(err, os.ErrClosed) {
+			t.Errorf("%s: err = %v, want os.ErrClosed", op, err)
+		}
+	}
+	if rev := s.Revision(dsNodeA); rev != 0 {
+		t.Errorf("revision = %d after writes that failed, want 0", rev)
+	}
+	if _, err := os.Stat(dsNodeFile(root, dsNodeA)); err != nil {
+		t.Error(err)
+	}
+}
+
+// allOperations runs every method of s that touches the file of dsNodeA and returns their errors.
+func allOperations(s *DocStore) map[string]error {
+	doc := docWithText(dsNodeA, "x")
+	errs := map[string]error{}
+	_, errs["Load"] = s.Load(dsNodeA)
+	_, _, errs["LoadWithRevision"] = s.LoadWithRevision(dsNodeA)
+	_, errs["Save"] = s.Save(doc)
+	errs["SaveIfRevision"] = s.SaveIfRevision(dsNodeA, &doc, 0)
+	_, errs["Replace"] = s.Replace(doc)
+	_, errs["ReplaceIfRevision"] = s.ReplaceIfRevision(doc, 0)
+	_, errs["Update"] = s.Update(dsNodeA, func(*ast.NodeDocument) error { return nil })
+	errs["Create"] = s.Create(dsNodeA)
+	errs["Delete"] = s.Delete(dsNodeA)
+	_, errs["BuildAnchorIndex"] = BuildAnchorIndex(workspace.ProjectManifest{
+		Tree: []workspace.NodeItem{{ID: dsNodeA, HasContent: true}},
+	}, s)
+	return errs
 }
 
 func TestDocStore_LoadRejectsMismatchingNodeID(t *testing.T) {

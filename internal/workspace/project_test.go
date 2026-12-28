@@ -589,6 +589,70 @@ func TestService_ReopenRefusesASaveOfTheOldStore(t *testing.T) {
 	}
 }
 
+// LW-142: a save of the old store that is still running when the project is opened again lands, and
+// closing the project then closes the root of both stores.
+func TestService_ReopenKeepsTheRootOfTheOldStore(t *testing.T) {
+	t.Parallel()
+	s, dir, m := createProject(t)
+	id := m.Tree[0].ID
+	old := s.Docs()
+	entered, release, saved := make(chan struct{}), make(chan struct{}), make(chan error)
+	go func() {
+		_, err := old.Update(id, func(doc *ast.NodeDocument) error {
+			close(entered)
+			<-release
+			*doc = docWithText(id, "kept")
+			return nil
+		})
+		saved <- err
+	}()
+	<-entered
+	if _, err := s.Open(dir); err != nil {
+		t.Fatal(err)
+	}
+	close(release)
+	if err := <-saved; err != nil {
+		t.Fatalf("save that was running during the re-open: %v", err)
+	}
+	current := s.Docs()
+	if doc, err := current.Load(id); err != nil || !slices.Equal(paragraphTexts(doc), []string{"kept"}) {
+		t.Fatalf("Load = %v, %v", paragraphTexts(doc), err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	for name, store := range map[string]*DocStore{"old": old, "current": current} {
+		if _, err := store.Load(id); !errors.Is(err, os.ErrClosed) {
+			t.Errorf("%s store after Close: err = %v, want os.ErrClosed", name, err)
+		}
+	}
+}
+
+// Another directory put at the path of the active project is another project.
+func TestService_OpenReplacedDirectory(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows does not move a directory that is open")
+	}
+	t.Parallel()
+	s, dir, first := createProject(t)
+	if err := os.Rename(dir, dir+"-moved"); err != nil {
+		t.Fatal(err)
+	}
+	second, err := NewService(nil, nil).Create(dir, "Second", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Open(dir); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Docs().Load(second.Tree[0].ID); err != nil {
+		t.Errorf("node of the new project: %v", err)
+	}
+	if _, err := s.Docs().Load(first.Tree[0].ID); !errors.Is(err, ErrNodeFileMissing) {
+		t.Errorf("node of the moved project: err = %v, want ErrNodeFileMissing", err)
+	}
+}
+
 // LW-279: the active project's writers may be using their temp files, so a re-open leaves them.
 func TestService_ReopenDoesNotSweep(t *testing.T) {
 	t.Parallel()

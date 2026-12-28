@@ -51,7 +51,14 @@ var ErrRevisionConflict = errors.New("workspace: node revision conflict")
 // Every access to a node file goes through the per-node locks of a NodeLockRegistry
 // (specs/06 §5): Load takes RLock on that node, Save, Create and Delete take Lock on that node
 // only, so documents of different nodes are read and written in parallel. Writes use
-// fsutil.WriteJSONAtomic, so readers always see a complete file.
+// fsutil.WriteJSONAtomicInRoot, so readers always see a complete file.
+//
+// Every file access goes through the project's *os.Root, which the OS enforces at each open: a
+// symlink put in place of nodes/ or of a node file cannot redirect it out of the project, also when
+// it appears between two steps (LW-142). Such an access fails with fsutil.ErrPathTraversal. The
+// owner of the root closes it; from then on every method that reads or writes a file fails with an
+// error wrapping os.ErrClosed, and a write cut off by it leaves the stored file as it was (its temp
+// file is swept when the project is opened again).
 //
 // A DocStore never holds more than one node lock at a time and never re-enters a lock it holds.
 //
@@ -78,7 +85,7 @@ var ErrRevisionConflict = errors.New("workspace: node revision conflict")
 // Publishing
 // document:updated with the revision is the bridge's job (LW-078), not the store's.
 type DocStore struct {
-	root  string
+	root  *os.Root
 	locks *NodeLockRegistry
 	roles ast.RoleCatalog
 	revs  *revisions
@@ -114,9 +121,10 @@ func (r *revisions) startAt(first uint64) {
 	r.first = first
 }
 
-// NewDocStore returns a store for the project at root. locks must be the registry shared by every
-// reader and writer of the project. A nil roles validates against ast.CoreRoles.
-func NewDocStore(root string, locks *NodeLockRegistry, roles ast.RoleCatalog) *DocStore {
+// NewDocStore returns a store for the project whose directory is open as root; it never closes root.
+// locks must be the registry shared by every reader and writer of the project. A nil roles validates
+// against ast.CoreRoles.
+func NewDocStore(root *os.Root, locks *NodeLockRegistry, roles ast.RoleCatalog) *DocStore {
 	if roles == nil {
 		roles = ast.CoreRoles{}
 	}
@@ -316,11 +324,7 @@ func (s *DocStore) replace(doc ast.NodeDocument, expected *uint64) (uint64, erro
 	unlock := s.locks.Lock(nodeID)
 	defer unlock()
 
-	path, err := s.nodePath(nodeID)
-	if err != nil {
-		return 0, err
-	}
-	if _, err := os.Lstat(path); err != nil {
+	if _, err := s.root.Lstat(nodeFile(nodeID)); err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
 			s.locks.Forget(nodeID)
 		}
@@ -418,11 +422,7 @@ func (s *DocStore) writeLocked(doc ast.NodeDocument) (revision uint64, err error
 	if err := s.ensureNodesDir(); err != nil {
 		return 0, err
 	}
-	path, err := s.nodePath(doc.NodeID)
-	if err != nil {
-		return 0, err
-	}
-	if err := fsutil.WriteJSONAtomic(path, doc); err != nil {
+	if err := fsutil.WriteJSONAtomicInRoot(s.root, nodeFile(doc.NodeID), doc); err != nil {
 		return 0, fmt.Errorf("workspace: save node %s: %w", doc.NodeID, err)
 	}
 	return s.revs.bump(doc.NodeID), nil
@@ -439,19 +439,16 @@ func (s *DocStore) Create(nodeID string) error {
 	unlock := s.locks.Lock(nodeID)
 	defer unlock()
 
-	path, err := s.nodePath(nodeID)
-	if err != nil {
-		return err
-	}
-	if _, err := os.Lstat(path); err == nil {
+	file := nodeFile(nodeID)
+	if _, err := s.root.Lstat(file); err == nil {
 		return fmt.Errorf("workspace: create node %s: %w", nodeID, ErrNodeFileExists)
 	} else if !errors.Is(err, fs.ErrNotExist) {
-		return fmt.Errorf("workspace: create node %s: %w", nodeID, err)
+		return fmt.Errorf("workspace: create node %s: %w", nodeID, fsutil.AsTraversal(err, file))
 	}
 	if err := s.ensureNodesDir(); err != nil {
 		return err
 	}
-	if err := fsutil.WriteJSONAtomic(path, ast.NewEmptyDocument(nodeID)); err != nil {
+	if err := fsutil.WriteJSONAtomicInRoot(s.root, file, ast.NewEmptyDocument(nodeID)); err != nil {
 		return fmt.Errorf("workspace: create node %s: %w", nodeID, err)
 	}
 	return nil
@@ -469,11 +466,7 @@ func (s *DocStore) Delete(nodeID string) error {
 	unlock := s.locks.Lock(nodeID)
 	defer unlock()
 
-	path, err := s.nodePath(nodeID)
-	if err != nil {
-		return err
-	}
-	if err := os.Remove(path); err != nil {
+	if err := s.root.Remove(nodeFile(nodeID)); err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
 			s.locks.Forget(nodeID)
 		}
@@ -502,37 +495,24 @@ func checkNodeID(nodeID string) error {
 	return nil
 }
 
-// nodePath returns <root>/nodes/<nodeID>.ast.json, resolved through fsutil.SafeJoin as a second
-// guard after checkNodeID (it also rejects a nodes/ symlink that leaves root).
-//
-// The caller must hold the node's lock (RLock or Lock). SafeJoin inspects the file and resolves
-// symlinks in several steps, so a concurrent Delete of the same node between those steps would
-// make it fail with a bare lstat error; holding the lock rules that out.
-func (s *DocStore) nodePath(nodeID string) (string, error) {
-	p, err := fsutil.SafeJoin(s.root, path.Join(nodesDir, nodeID+nodeFileSuffix))
-	if err != nil {
-		return "", fmt.Errorf("workspace: node %s: %w", nodeID, err)
-	}
-	return p, nil
-}
+// nodeFile returns nodes/<nodeID>.ast.json, relative to the project root. nodeID must have passed
+// checkNodeID.
+func nodeFile(nodeID string) string { return path.Join(nodesDir, nodeID+nodeFileSuffix) }
 
-// readNode resolves and reads the node file. The caller must hold at least RLock on nodeID.
+// readNode reads the node file. The caller must hold at least RLock on nodeID.
 func (s *DocStore) readNode(nodeID string) ([]byte, error) {
-	path, err := s.nodePath(nodeID)
-	if err != nil {
-		return nil, err
-	}
-	return os.ReadFile(path)
+	return s.root.ReadFile(nodeFile(nodeID))
 }
 
-// ensureNodesDir creates <root>/nodes if it is missing.
+// ensureNodesDir creates nodes/ if it is missing.
 func (s *DocStore) ensureNodesDir() error {
-	dir, err := fsutil.SafeJoin(s.root, nodesDir)
-	if err != nil {
-		return fmt.Errorf("workspace: nodes dir: %w", err)
+	// Stat first: for a symlink out of the project, MkdirAll says only that the name exists.
+	_, err := s.root.Stat(nodesDir)
+	if errors.Is(err, fs.ErrNotExist) {
+		err = s.root.MkdirAll(nodesDir, 0o755)
 	}
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return fmt.Errorf("workspace: nodes dir: %w", err)
+	if err != nil {
+		return fmt.Errorf("workspace: nodes dir: %w", fsutil.AsTraversal(err, nodesDir))
 	}
 	return nil
 }
@@ -542,5 +522,5 @@ func missingOr(nodeID, op string, err error) error {
 	if errors.Is(err, fs.ErrNotExist) {
 		return fmt.Errorf("workspace: %s node %s: %w", op, nodeID, ErrNodeFileMissing)
 	}
-	return fmt.Errorf("workspace: %s node %s: %w", op, nodeID, err)
+	return fmt.Errorf("workspace: %s node %s: %w", op, nodeID, fsutil.AsTraversal(err, nodeFile(nodeID)))
 }

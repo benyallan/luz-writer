@@ -56,7 +56,12 @@ type proposalFixture struct {
 func newProposalFixture(t *testing.T) *proposalFixture {
 	t.Helper()
 	f := &proposalFixture{root: t.TempDir(), nodeID: ids.New(), hub: events.NewHub()}
-	f.store = workspace.NewDocStore(f.root, workspace.NewNodeLockRegistry(), nil)
+	fsys, err := os.OpenRoot(f.root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = fsys.Close() })
+	f.store = workspace.NewDocStore(fsys, workspace.NewNodeLockRegistry(), nil)
 	f.svc = workspace.NewProposalService(f.store, f.hub)
 
 	var doc ast.NodeDocument
