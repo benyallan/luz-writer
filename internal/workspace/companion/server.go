@@ -1,0 +1,396 @@
+package companion
+
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"crypto/subtle"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"log/slog"
+	"net"
+	"net/http"
+	"net/url"
+	"path"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/benyallan/luz-writer/internal/events"
+	"github.com/benyallan/luz-writer/internal/platform/ids"
+)
+
+const (
+	tokenBytes = 32
+	// tokenHeader may carry the token of a window in place of ?token= (specs/01 §4.2).
+	tokenHeader = "X-Luz-Session-Token"
+	// assetCookie is followed by the window id. See window.assetToken.
+	assetCookie = "luz_asset_"
+
+	indexFile    = "index.html"
+	pluginPrefix = "plugins/"
+
+	readHeaderTimeout = 5 * time.Second
+	idleTimeout       = 2 * time.Minute
+	// maxHeaderBytes is far below the 1 MiB default: a page sends a short URL and one cookie for
+	// each window.
+	maxHeaderBytes = 32 << 10
+
+	// writeTimeout bounds the sending of one message. A page that does not read is disconnected.
+	writeTimeout = 10 * time.Second
+	// maxQueuedEvents is how many events may wait for a page that reads too slowly. The hub drops
+	// none by itself, so the page is disconnected beyond that.
+	maxQueuedEvents = 4096
+)
+
+// CallHandler runs a bridge call of a companion window. method is "<Service>.<Method>", as in
+// "ProjectBridge.CreateNode", and args is a JSON array. originWindowID is the window that calls, as
+// the server knows it: a window id inside args is the client's claim, and must not be trusted.
+//
+// An error whose JSON form has a "code", such as a *bridge.BridgeError, is sent to the window as it
+// is. Any other error is logged, and the window gets ERR_INTERNAL without its text.
+//
+// ctx ends when the server stops, not when the window closes, so that closing a window does not cut
+// a save in two. Calls run at the same time as each other.
+type CallHandler func(ctx context.Context, method string, args json.RawMessage, originWindowID string) (any, error)
+
+// Server serves the built frontend to the companion windows on 127.0.0.1, and carries their bridge
+// calls and the events of the hub over a WebSocket each. Its methods may be called at any time and
+// from any goroutine.
+//
+// Who may do what:
+//   - Only requests to 127.0.0.1:<port> itself are served, which stops DNS rebinding, and none
+//     from a page of another origin. There are no CORS headers.
+//   - The page and the WebSocket need the token of an open window.
+//   - The other files need the cookie that came with the page, because the browser asks for them
+//     without the token. That cookie does not open the WebSocket: browsers send cookies of
+//     127.0.0.1 to the servers on its other ports too.
+type Server struct {
+	assets fs.FS
+	hub    *events.Hub
+	call   CallHandler
+
+	// Set by NewServer; tests change them before Start.
+	writeTimeout    time.Duration
+	maxQueuedEvents int
+
+	mu      sync.Mutex
+	run     *running // nil while stopped
+	windows map[string]*window
+	plugins func(pluginID string) (fs.FS, bool)
+}
+
+// running is what lives from Start to Stop.
+type running struct {
+	host   string // 127.0.0.1:<port>
+	port   int
+	http   *http.Server
+	ctx    context.Context // of the bridge calls
+	cancel context.CancelFunc
+	calls  sync.WaitGroup // bridge calls; Add only with Server.mu held and run set
+}
+
+type window struct {
+	token string
+	// assetToken lets the page load files, and nothing else.
+	assetToken string
+	tab        json.RawMessage
+	conn       *conn // nil while the page is not connected
+}
+
+// NewServer returns a stopped server. assets is the built frontend with index.html at its root.
+func NewServer(assets fs.FS, hub *events.Hub, call CallHandler) *Server {
+	return &Server{
+		assets: assets, hub: hub, call: call, windows: map[string]*window{},
+		writeTimeout: writeTimeout, maxQueuedEvents: maxQueuedEvents,
+	}
+}
+
+// SetPluginAssets sets where the files under /plugins/<id>/ come from (D-14). files returns the
+// frontend files of an enabled plugin, and must not follow a symlink out of them (os.Root.FS does
+// not). Without it every such path is not found.
+func (s *Server) SetPluginAssets(files func(pluginID string) (fs.FS, bool)) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.plugins = files
+}
+
+// Start listens on a free port of 127.0.0.1 and returns it. A server that is already running keeps
+// its port. A stopped server can start again.
+func (s *Server) Start() (port int, err error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.run != nil {
+		return s.run.port, nil
+	}
+	ln, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		return 0, fmt.Errorf("companion: listen: %w", err)
+	}
+	run := &running{host: ln.Addr().String(), port: ln.Addr().(*net.TCPAddr).Port}
+	run.ctx, run.cancel = context.WithCancel(context.Background())
+	run.http = &http.Server{
+		Handler:           http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { s.serve(run, w, r) }),
+		ReadHeaderTimeout: readHeaderTimeout,
+		IdleTimeout:       idleTimeout,
+		MaxHeaderBytes:    maxHeaderBytes,
+		ErrorLog:          slog.NewLogLogger(slog.Default().Handler(), slog.LevelWarn),
+	}
+	s.run = run
+	go func() {
+		if err := run.http.Serve(ln); !errors.Is(err, http.ErrServerClosed) {
+			slog.Error("companion: serve", "err", err)
+		}
+	}()
+	return run.port, nil
+}
+
+// Stop closes every window and stops listening. It waits for the bridge calls in progress, such as
+// a save, until ctx ends; then it cancels them and returns the error of ctx.
+func (s *Server) Stop(ctx context.Context) error {
+	s.mu.Lock()
+	run := s.run
+	if run == nil {
+		s.mu.Unlock()
+		return nil
+	}
+	s.run = nil
+	for id := range s.windows {
+		s.closeWindowLocked(id)
+	}
+	s.mu.Unlock()
+
+	defer run.cancel()
+	err := run.http.Shutdown(ctx)
+	if err != nil {
+		_ = run.http.Close()
+	}
+	done := make(chan struct{})
+	go func() { run.calls.Wait(); close(done) }()
+	select {
+	case <-done:
+	case <-ctx.Done():
+		err = ctx.Err()
+	}
+	if err != nil {
+		return fmt.Errorf("companion: stop: %w", err)
+	}
+	return nil
+}
+
+// NewWindow registers a window that shows tab, and returns its id and the URL to open. The URL
+// holds the token of the window: do not log it. Both are empty when the server is not running.
+func (s *Server) NewWindow(tab json.RawMessage) (windowID, pageURL string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.run == nil {
+		return "", ""
+	}
+	windowID = ids.New()
+	w := &window{token: newToken(), assetToken: newToken(), tab: bytes.Clone(tab)}
+	s.windows[windowID] = w
+	q := url.Values{"companion": {"true"}, "windowId": {windowID}, "token": {w.token}}
+	return windowID, "http://" + s.run.host + "/?" + q.Encode()
+}
+
+// Tab returns the tab that NewWindow was given for an open window.
+func (s *Server) Tab(windowID string) (tab json.RawMessage, ok bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	w := s.windows[windowID]
+	if w == nil {
+		return nil, false
+	}
+	return bytes.Clone(w.tab), true
+}
+
+// CloseWindow disconnects the window and ends its token. A bridge call in progress goes on. Unknown
+// ids are ignored.
+func (s *Server) CloseWindow(windowID string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.closeWindowLocked(windowID)
+}
+
+func (s *Server) closeWindowLocked(windowID string) {
+	w := s.windows[windowID]
+	if w == nil {
+		return
+	}
+	delete(s.windows, windowID)
+	if w.conn != nil {
+		s.hub.RemoveEmitter(windowID)
+		w.conn.close(statusWindowClosed, "window closed")
+	}
+}
+
+func newToken() string {
+	b := make([]byte, tokenBytes)
+	_, _ = rand.Read(b) // never fails: it ends the program instead
+	return base64.RawURLEncoding.EncodeToString(b)
+}
+
+func sameToken(a, b string) bool { return subtle.ConstantTimeCompare([]byte(a), []byte(b)) == 1 }
+
+// serve answers every request. It does not use http.ServeMux, which redirects a path with "..".
+func (s *Server) serve(run *running, w http.ResponseWriter, r *http.Request) {
+	h := w.Header()
+	h.Set("X-Content-Type-Options", "nosniff")
+	h.Set("Referrer-Policy", "no-referrer") // the URL of the page holds the token
+	h.Set("Cross-Origin-Resource-Policy", "same-origin")
+	h.Set("Content-Security-Policy", "frame-ancestors 'self'")
+	h.Set("Cache-Control", "no-store")
+
+	if r.Host != run.host {
+		http.Error(w, "forbidden host", http.StatusForbidden)
+		return
+	}
+	if o := r.Header.Values("Origin"); len(o) > 1 || len(o) == 1 && o[0] != "http://"+run.host {
+		http.Error(w, "forbidden origin", http.StatusForbidden)
+		return
+	}
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		h.Set("Allow", "GET, HEAD")
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+
+	switch r.URL.Path {
+	case "/ws":
+		if id, _, ok := s.authWindow(r); ok {
+			s.serveWS(run, w, r, id)
+			return
+		}
+	case "/", "/" + indexFile:
+		if id, assetToken, ok := s.authWindow(r); ok {
+			http.SetCookie(w, &http.Cookie{
+				Name: assetCookie + id, Value: assetToken, Path: "/", HttpOnly: true, SameSite: http.SameSiteStrictMode,
+			})
+			serveFile(w, r, s.assets, indexFile)
+			return
+		}
+	default:
+		if s.authAsset(r) {
+			s.serveAsset(w, r)
+			return
+		}
+	}
+	http.Error(w, "unauthorized", http.StatusUnauthorized)
+}
+
+// authWindow checks the window id and the token of r.
+func (s *Server) authWindow(r *http.Request) (windowID, assetToken string, ok bool) {
+	q := r.URL.Query()
+	windowID = q.Get("windowId")
+	token := r.Header.Get(tokenHeader)
+	if token == "" {
+		token = q.Get("token")
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	w := s.windows[windowID]
+	if w == nil || !sameToken(token, w.token) {
+		return "", "", false
+	}
+	return windowID, w.assetToken, true
+}
+
+// authAsset checks that r has the cookie of an open window.
+func (s *Server) authAsset(r *http.Request) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, c := range r.Cookies() {
+		id, ok := strings.CutPrefix(c.Name, assetCookie)
+		if w := s.windows[id]; ok && w != nil && sameToken(c.Value, w.assetToken) {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *Server) serveAsset(w http.ResponseWriter, r *http.Request) {
+	name := strings.TrimPrefix(r.URL.Path, "/")
+	files := s.assets
+	if rest, ok := strings.CutPrefix(name, pluginPrefix); ok {
+		var id string
+		id, name, _ = strings.Cut(rest, "/")
+		s.mu.Lock()
+		plugins := s.plugins
+		s.mu.Unlock()
+		if plugins == nil || !validName(id) {
+			http.NotFound(w, r)
+			return
+		}
+		if files, ok = plugins(id); !ok || files == nil {
+			http.NotFound(w, r)
+			return
+		}
+	}
+	serveFile(w, r, files, name)
+}
+
+// validName reports whether name is a relative slash path that means the same on every system: no
+// "..", no empty part, and no backslash or colon, which Windows reads as a separator or a drive.
+func validName(name string) bool {
+	return fs.ValidPath(name) && name != "." && !strings.ContainsAny(name, "\\:\x00")
+}
+
+// serveFile sends a regular file of files; anything else is not found.
+func serveFile(w http.ResponseWriter, r *http.Request, files fs.FS, name string) {
+	if !validName(name) {
+		http.NotFound(w, r)
+		return
+	}
+	f, err := files.Open(name)
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil || !info.Mode().IsRegular() {
+		http.NotFound(w, r)
+		return
+	}
+	content, ok := f.(io.ReadSeeker)
+	if !ok {
+		b, err := io.ReadAll(f)
+		if err != nil {
+			http.Error(w, "read error", http.StatusInternalServerError)
+			return
+		}
+		content = bytes.NewReader(b)
+	}
+	if t := contentTypes[strings.ToLower(path.Ext(name))]; t != "" {
+		w.Header().Set("Content-Type", t)
+	}
+	http.ServeContent(w, r, "", time.Time{}, content)
+}
+
+// contentTypes are fixed here because Go asks the registry on Windows, where another program may
+// have made .js "text/plain"; with nosniff the browser would then refuse the script.
+var contentTypes = map[string]string{
+	".css":   "text/css; charset=utf-8",
+	".gif":   "image/gif",
+	".html":  "text/html; charset=utf-8",
+	".ico":   "image/x-icon",
+	".jpeg":  "image/jpeg",
+	".jpg":   "image/jpeg",
+	".js":    "text/javascript; charset=utf-8",
+	".json":  "application/json",
+	".map":   "application/json",
+	".mjs":   "text/javascript; charset=utf-8",
+	".otf":   "font/otf",
+	".png":   "image/png",
+	".svg":   "image/svg+xml",
+	".ttf":   "font/ttf",
+	".txt":   "text/plain; charset=utf-8",
+	".wasm":  "application/wasm",
+	".webp":  "image/webp",
+	".woff":  "font/woff",
+	".woff2": "font/woff2",
+}

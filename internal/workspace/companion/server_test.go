@@ -1,0 +1,664 @@
+package companion
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"net"
+	"net/http"
+	"net/http/cookiejar"
+	"net/url"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"testing/fstest"
+	"time"
+
+	"github.com/coder/websocket"
+
+	"github.com/benyallan/luz-writer/internal/events"
+)
+
+const waitTime = 10 * time.Second
+
+// codedError has the JSON form of a *bridge.BridgeError.
+type codedError struct {
+	Code    string `json:"code"`
+	Message string `json:"message"`
+}
+
+func (e *codedError) Error() string { return e.Message }
+
+func testAssets() fstest.MapFS {
+	return fstest.MapFS{
+		"index.html":       {Data: []byte("<title>Luz</title>")},
+		"assets/app.js":    {Data: []byte("app()")},
+		"assets/style.css": {Data: []byte("a{}")},
+	}
+}
+
+func startServer(t *testing.T, call CallHandler, edit ...func(*Server)) (*Server, *events.Hub, string) {
+	t.Helper()
+	hub := events.NewHub()
+	s := NewServer(testAssets(), hub, call)
+	for _, e := range edit {
+		e(s)
+	}
+	port, err := s.Start()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), waitTime)
+		defer cancel()
+		_ = s.Stop(ctx)
+	})
+	return s, hub, fmt.Sprintf("http://127.0.0.1:%d", port)
+}
+
+// get sends a GET request as edited by edit, and returns the status, the headers and the body.
+func get(t *testing.T, c *http.Client, target string, edit func(*http.Request)) (int, http.Header, string) {
+	t.Helper()
+	req, err := http.NewRequest(http.MethodGet, target, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if edit != nil {
+		edit(req)
+	}
+	resp, err := c.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	b, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return resp.StatusCode, resp.Header, string(b)
+}
+
+// browser is a client with cookies that does not follow redirects.
+func browser(t *testing.T) *http.Client {
+	t.Helper()
+	jar, err := cookiejar.New(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &http.Client{Jar: jar, Timeout: waitTime, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+}
+
+func wsURL(page string) string {
+	u, err := url.Parse(page)
+	if err != nil {
+		panic(err)
+	}
+	u.Scheme, u.Path = "ws", "/ws"
+	return u.String()
+}
+
+func dial(t *testing.T, page string) *websocket.Conn {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), waitTime)
+	defer cancel()
+	c, _, err := websocket.Dial(ctx, wsURL(page), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.SetReadLimit(maxMessageBytes)
+	t.Cleanup(func() { _ = c.CloseNow() })
+	return c
+}
+
+// dialStatus returns the HTTP status of a refused WebSocket request.
+func dialStatus(t *testing.T, target string, header http.Header) int {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), waitTime)
+	defer cancel()
+	c, resp, err := websocket.Dial(ctx, target, &websocket.DialOptions{HTTPHeader: header})
+	if err == nil {
+		_ = c.CloseNow()
+		return http.StatusSwitchingProtocols
+	}
+	if resp == nil {
+		t.Fatal(err)
+	}
+	return resp.StatusCode
+}
+
+func send(t *testing.T, c *websocket.Conn, msg string) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), waitTime)
+	defer cancel()
+	if err := c.Write(ctx, websocket.MessageText, []byte(msg)); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func receive(t *testing.T, c *websocket.Conn) string {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), waitTime)
+	defer cancel()
+	_, b, err := c.Read(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
+}
+
+// closed waits for the server to close c and returns the reason.
+func closed(t *testing.T, c *websocket.Conn) websocket.CloseError {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), waitTime)
+	defer cancel()
+	for {
+		_, _, err := c.Read(ctx)
+		var ce websocket.CloseError
+		if errors.As(err, &ce) {
+			return ce
+		}
+		if err != nil {
+			t.Fatalf("connection ended without a close message: %v", err)
+		}
+	}
+}
+
+func eventually(t *testing.T, what string, cond func() bool) {
+	t.Helper()
+	for end := time.Now().Add(waitTime); time.Now().Before(end); time.Sleep(2 * time.Millisecond) {
+		if cond() {
+			return
+		}
+	}
+	t.Fatalf("not reached: %s", what)
+}
+
+func connected(hub *events.Hub, id string) func() bool {
+	return func() bool { _, ok := hub.EmitterQueueDepth(id); return ok }
+}
+
+func TestServer_PageAndAssets(t *testing.T) {
+	t.Parallel()
+	s, _, base := startServer(t, nil)
+	id, page := s.NewWindow(json.RawMessage(`{"id":"t1"}`))
+	u, _ := url.Parse(page)
+	if q := u.Query(); !strings.HasPrefix(page, base+"/?") || q.Get("companion") != "true" || q.Get("windowId") != id || len(q.Get("token")) != 43 {
+		t.Fatalf("page URL %q", page)
+	}
+	if tab, ok := s.Tab(id); !ok || string(tab) != `{"id":"t1"}` {
+		t.Errorf("Tab = %s, %v", tab, ok)
+	}
+
+	b := browser(t)
+	if code, _, _ := get(t, b, base+"/assets/app.js", nil); code != http.StatusUnauthorized {
+		t.Errorf("asset before the page: %d, want 401", code)
+	}
+	code, h, body := get(t, b, page, nil)
+	if code != http.StatusOK || body != "<title>Luz</title>" || h.Get("Content-Type") != "text/html; charset=utf-8" {
+		t.Errorf("page: %d %q %q", code, h.Get("Content-Type"), body)
+	}
+	for k, want := range map[string]string{
+		"Referrer-Policy": "no-referrer", "X-Content-Type-Options": "nosniff", "Cache-Control": "no-store",
+		"Cross-Origin-Resource-Policy": "same-origin", "Content-Security-Policy": "frame-ancestors 'self'", "Access-Control-Allow-Origin": "",
+	} {
+		if h.Get(k) != want {
+			t.Errorf("header %s = %q, want %q", k, h.Get(k), want)
+		}
+	}
+	cookie := h.Get("Set-Cookie")
+	if !strings.Contains(cookie, "HttpOnly") || !strings.Contains(cookie, "SameSite=Strict") || strings.Contains(cookie, u.Query().Get("token")) {
+		t.Errorf("cookie %q", cookie)
+	}
+	for name, want := range map[string]struct {
+		code int
+		typ  string
+	}{
+		"assets/app.js": {200, "text/javascript; charset=utf-8"}, "assets/style.css": {200, "text/css; charset=utf-8"},
+		"assets/none.js": {404, ""}, "assets": {404, ""}, "assets/": {404, ""}, "plugins/p/x.js": {404, ""},
+	} {
+		code, h, _ := get(t, b, base+"/"+name, nil)
+		if code != want.code || want.typ != "" && h.Get("Content-Type") != want.typ {
+			t.Errorf("%s: %d %q, want %d %q", name, code, h.Get("Content-Type"), want.code, want.typ)
+		}
+	}
+	// The token may come in the header instead.
+	code, _, _ = get(t, browser(t), base+"/?windowId="+id, func(r *http.Request) { r.Header.Set(tokenHeader, u.Query().Get("token")) })
+	if code != http.StatusOK {
+		t.Errorf("token in the header: %d", code)
+	}
+
+	s.CloseWindow(id)
+	if code, _, _ := get(t, b, base+"/assets/app.js", nil); code != http.StatusUnauthorized {
+		t.Errorf("asset of a closed window: %d, want 401", code)
+	}
+	if _, ok := s.Tab(id); ok {
+		t.Error("a closed window still has a tab")
+	}
+}
+
+func TestServer_Refuses(t *testing.T) {
+	t.Parallel()
+	s, _, base := startServer(t, nil)
+	idA, pageA := s.NewWindow(nil)
+	idB, pageB := s.NewWindow(nil)
+	idC, pageC := s.NewWindow(nil)
+	s.CloseWindow(idC)
+	tok := func(page string) string { u, _ := url.Parse(page); return u.Query().Get("token") }
+	if tok(pageA) == tok(pageB) || idA == idB {
+		t.Fatal("two windows share a token or an id")
+	}
+	query := func(id, token string) string { return url.Values{"windowId": {id}, "token": {token}}.Encode() }
+	b := browser(t)
+	get(t, b, pageA, nil)
+	origin, _ := url.Parse(base)
+	assetToken := b.Jar.Cookies(origin)[0].Value
+
+	for name, q := range map[string]string{
+		"nothing": "", "no token": "windowId=" + idA, "empty token": query(idA, ""), "wrong token": query(idA, strings.Repeat("A", 43)),
+		"token of another window": query(idA, tok(pageB)), "unknown window": query("x", tok(pageA)), "closed window": query(idC, tok(pageC)),
+		"asset cookie as token": query(idA, assetToken),
+	} {
+		for _, p := range []string{"/", "/index.html"} {
+			if code, _, body := get(t, b, base+p+"?"+q, nil); code != http.StatusUnauthorized || strings.Contains(body, "Luz") {
+				t.Errorf("%s %s: %d %q, want 401", p, name, code, body)
+			}
+		}
+		h := http.Header{"Cookie": {assetCookie + idA + "=" + assetToken}}
+		if code := dialStatus(t, strings.Replace(base, "http", "ws", 1)+"/ws?"+q, h); code != http.StatusUnauthorized {
+			t.Errorf("ws %s: %d, want 401", name, code)
+		}
+	}
+
+	for name, cookie := range map[string]string{
+		"wrong value": assetCookie + idA + "=" + strings.Repeat("A", 43), "value of another window": assetCookie + idB + "=" + assetToken,
+		"unknown window": assetCookie + "x=" + assetToken, "other name": "x=" + assetToken,
+	} {
+		if code, _, _ := get(t, browser(t), base+"/assets/app.js", func(r *http.Request) { r.Header.Set("Cookie", cookie) }); code != http.StatusUnauthorized {
+			t.Errorf("asset, cookie with %s: %d, want 401", name, code)
+		}
+	}
+
+	port := origin.Port()
+	for _, o := range []string{"https://evil.example", "null", "http://127.0.0.1", "http://localhost:" + port, "https://127.0.0.1:" + port, "http://127.0.0.1:1"} {
+		if code, _, _ := get(t, b, pageA, func(r *http.Request) { r.Header.Set("Origin", o) }); code != http.StatusForbidden {
+			t.Errorf("page, origin %s: %d, want 403", o, code)
+		}
+		if code := dialStatus(t, wsURL(pageA), http.Header{"Origin": {o}}); code != http.StatusForbidden {
+			t.Errorf("ws, origin %s: %d, want 403", o, code)
+		}
+	}
+	if code := dialStatus(t, wsURL(pageA), http.Header{"Origin": {base}}); code != http.StatusSwitchingProtocols {
+		t.Errorf("ws, own origin: %d", code)
+	}
+	for _, host := range []string{"evil.example:" + port, "localhost:" + port, "127.0.0.1"} {
+		if code, _, _ := get(t, b, pageA, func(r *http.Request) { r.Host = host }); code != http.StatusForbidden {
+			t.Errorf("host %s: %d, want 403", host, code)
+		}
+	}
+	if code, _, _ := get(t, b, pageA, func(r *http.Request) { r.Header.Set("Connection", strings.Repeat(",", 64<<10)) }); code != http.StatusRequestHeaderFieldsTooLarge {
+		t.Errorf("64 KiB header: %d, want 431", code)
+	}
+	if code, h, _ := get(t, b, pageA, func(r *http.Request) { r.Method = http.MethodPost }); code != http.StatusMethodNotAllowed || h.Get("Allow") == "" {
+		t.Errorf("POST: %d", code)
+	}
+}
+
+func TestServer_PluginAssets(t *testing.T) {
+	t.Parallel()
+	s, _, base := startServer(t, nil)
+	files := fstest.MapFS{"dist/panel.js": {Data: []byte("panel()")}, "secret": {Data: []byte("s")}}
+	sub, err := fs.Sub(files, "dist")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.SetPluginAssets(func(id string) (fs.FS, bool) {
+		if id == "" || id == ".." {
+			t.Errorf("asked for the files of plugin %q", id)
+		}
+		return sub, id == "dev.example"
+	})
+	_, page := s.NewWindow(nil)
+	b := browser(t)
+	get(t, b, page, nil)
+
+	host := strings.TrimPrefix(base, "http://")
+	for p, want := range map[string]int{
+		"/plugins/dev.example/panel.js":                200,
+		"/plugins/other/panel.js":                      404,
+		"/plugins/dev.example":                         404,
+		"/plugins/dev.example/":                        404,
+		"/plugins/":                                    404,
+		"/plugins//panel.js":                           404,
+		"/plugins/dev.example/../dev.example/panel.js": 404,
+		"/plugins/dev.example/../secret":               404,
+		"/plugins/dev.example/%2e%2e/secret":           404,
+		"/plugins/dev.example/..%2fsecret":             404,
+		"/plugins/dev.example/..%5csecret":             404,
+		"/plugins/dev.example/C:%5csecret":             404,
+		"/plugins/dev.example/%2fetc/passwd":           404,
+		"/plugins/../index.html":                       404,
+		"/plugins/..":                                  404,
+		"/assets/../index.html":                        404,
+		"//assets/app.js":                              404,
+	} {
+		// An opaque URL reaches the server as it is written.
+		code, _, _ := get(t, b, base, func(r *http.Request) {
+			for _, c := range b.Jar.Cookies(r.URL) {
+				r.AddCookie(c)
+			}
+			u := *r.URL
+			u.Opaque = "//" + host + p
+			r.URL = &u
+		})
+		if code != want {
+			t.Errorf("%s: %d, want %d", p, code, want)
+		}
+	}
+	if code, _, _ := get(t, browser(t), base+"/plugins/dev.example/panel.js", nil); code != http.StatusUnauthorized {
+		t.Errorf("plugin asset without a cookie: %d, want 401", code)
+	}
+}
+
+func TestValidName(t *testing.T) {
+	t.Parallel()
+	for name, want := range map[string]bool{
+		"a": true, "a/b.js": true, ".vite/x": true, "": false, ".": false, "..": false, "../a": false, "a/../b": false,
+		"/a": false, "a/": false, "a//b": false, `a\b`: false, "C:a": false, "a\x00": false,
+	} {
+		if validName(name) != want {
+			t.Errorf("validName(%q) = %v", name, !want)
+		}
+	}
+}
+
+func TestServer_ListensOnLoopbackOnly(t *testing.T) {
+	t.Parallel()
+	s, _, base := startServer(t, nil)
+	port := base[strings.LastIndex(base, ":")+1:]
+	if again, err := s.Start(); err != nil || fmt.Sprint(again) != port {
+		t.Errorf("second Start = %d, %v; want port %s", again, err, port)
+	}
+	addrs, err := net.InterfaceAddrs()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, a := range addrs {
+		ip := a.(*net.IPNet).IP
+		if ip.IsLoopback() && ip.To4() != nil || ip.IsLinkLocalUnicast() {
+			continue
+		}
+		if c, err := net.DialTimeout("tcp", net.JoinHostPort(ip.String(), port), time.Second); err == nil {
+			_ = c.Close()
+			t.Errorf("the server answers on %s", ip)
+		}
+	}
+}
+
+func TestServer_Calls(t *testing.T) {
+	t.Parallel()
+	s, _, _ := startServer(t, func(_ context.Context, method string, args json.RawMessage, origin string) (any, error) {
+		switch method {
+		case "Svc.Echo":
+			return map[string]any{"args": args, "origin": origin}, nil
+		case "Svc.Nothing":
+			return nil, nil
+		case "Svc.Coded":
+			return nil, fmt.Errorf("wrapped: %w", &codedError{"ERR_VALIDATION_FAILED", "no"})
+		case "Svc.Plain":
+			return nil, errors.New("secret text")
+		case "Svc.Panic":
+			panic("secret text")
+		case "Svc.BadResult":
+			return func() {}, nil
+		}
+		return nil, errors.New("unknown")
+	})
+	id, page := s.NewWindow(nil)
+	c := dial(t, page)
+	const internal = `"error":{"code":"ERR_INTERNAL","message":"an unexpected internal error occurred"}}`
+	for _, tc := range []struct{ msg, want string }{
+		{`{"type":"call","id":1,"method":"Svc.Echo","args":["é",{"originWindowID":"main"}]}`,
+			`{"type":"result","id":1,"result":{"args":["é",{"originWindowID":"main"}],"origin":"` + id + `"}}`},
+		{`{"type":"call","id":0,"method":"Svc.Echo"}`, `{"type":"result","id":0,"result":{"args":[],"origin":"` + id + `"}}`},
+		{`{"type":"call","id":2,"method":"Svc.Nothing","args":[]}`, `{"type":"result","id":2,"result":null}`},
+		{`{"type":"call","id":3,"method":"Svc.Coded","args":[]}`, `{"type":"error","id":3,"error":{"code":"ERR_VALIDATION_FAILED","message":"no"}}`},
+		{`{"type":"call","id":4,"method":"Svc.Plain","args":[]}`, `{"type":"error","id":4,` + internal},
+		{`{"type":"call","id":5,"method":"Svc.Panic","args":[]}`, `{"type":"error","id":5,` + internal},
+		{`{"type":"call","id":6,"method":"Svc.BadResult","args":[]}`, `{"type":"error","id":6,` + internal},
+		{`{"type":"call","id":7,"method":"Svc","args":[]}`, `{"type":"error","id":7,"error":{"code":"ERR_INTERNAL","message":"invalid bridge call"}}`},
+		{`{"type":"call","id":8,"method":"Svc.Echo","args":{}}`, `{"type":"error","id":8,"error":{"code":"ERR_INTERNAL","message":"invalid bridge call"}}`},
+	} {
+		send(t, c, tc.msg)
+		if got := receive(t, c); got != tc.want {
+			t.Errorf("%s\n got %s\nwant %s", tc.msg, got, tc.want)
+		}
+	}
+	big := strings.Repeat("x", 4<<20) // a large document
+	send(t, c, `{"type":"call","id":9,"method":"Svc.Echo","args":["`+big+`"]}`)
+	if got := receive(t, c); !strings.Contains(got, big) {
+		t.Errorf("a 4 MiB call came back as %.80s", got)
+	}
+	for _, msg := range []string{`{`, `{"type":"other","id":1}`, `{"type":"call","method":"Svc.Echo"}`, `[]`} {
+		c := dial(t, page)
+		send(t, c, msg)
+		if ce := closed(t, c); ce.Code != websocket.StatusPolicyViolation {
+			t.Errorf("%s: closed with %v", msg, ce)
+		}
+	}
+}
+
+func TestServer_Events(t *testing.T) {
+	t.Parallel()
+	s, hub, _ := startServer(t, nil)
+	idA, pageA := s.NewWindow(nil)
+	idB, pageB := s.NewWindow(nil)
+	a, b := dial(t, pageA), dial(t, pageB)
+	eventually(t, "both windows connected", func() bool { return connected(hub, idA)() && connected(hub, idB)() })
+
+	hub.Publish("document:updated", idA, map[string]any{"n": 1}) // A caused it, so only B gets it
+	hub.Publish("export:started", "", "x")
+	hub.Publish("bad", "", func() {}) // cannot be encoded: skipped
+	hub.Publish("last", "main", nil)
+	const second = `{"type":"event","envelope":{"topic":"export:started","seq":2,"payload":"x"}}`
+	const last = `{"type":"event","envelope":{"topic":"last","originWindowId":"main","seq":4,"payload":null}}`
+	first := `{"type":"event","envelope":{"topic":"document:updated","originWindowId":"` + idA + `","seq":1,"payload":{"n":1}}}`
+	for _, want := range []string{second, last} {
+		if got := receive(t, a); got != want {
+			t.Errorf("window A got %s, want %s", got, want)
+		}
+	}
+	for _, want := range []string{first, second, last} {
+		if got := receive(t, b); got != want {
+			t.Errorf("window B got %s, want %s", got, want)
+		}
+	}
+
+	_ = a.CloseNow()
+	eventually(t, "emitter of a lost page removed", func() bool { return !connected(hub, idA)() })
+	a = dial(t, pageA) // the page may come back
+	eventually(t, "reconnected", connected(hub, idA))
+
+	s.CloseWindow(idA)
+	if connected(hub, idA)() {
+		t.Error("CloseWindow left the emitter")
+	}
+	if ce := closed(t, a); ce.Code != statusWindowClosed {
+		t.Errorf("closed with %v", ce)
+	}
+	if !connected(hub, idB)() {
+		t.Error("closing A disconnected B")
+	}
+}
+
+func TestServer_ReloadReplacesTheConnection(t *testing.T) {
+	t.Parallel()
+	s, hub, _ := startServer(t, nil)
+	id, page := s.NewWindow(nil)
+	old := dial(t, page)
+	eventually(t, "connected", connected(hub, id))
+	next := dial(t, page)
+	if ce := closed(t, old); ce.Code != websocket.StatusPolicyViolation {
+		t.Errorf("old connection closed with %v", ce)
+	}
+	// The end of the old connection must not end the events of the new one.
+	for i := range 20 {
+		hub.Publish("t", "", i)
+		if got := receive(t, next); !strings.Contains(got, fmt.Sprintf(`"payload":%d}`, i)) {
+			t.Fatalf("event %d: %s", i, got)
+		}
+		time.Sleep(2 * time.Millisecond)
+	}
+}
+
+// TestServer_StopWaitsForCalls: a save in progress ends also when its window is closed.
+func TestServer_StopWaitsForCalls(t *testing.T) {
+	t.Parallel()
+	started, release := make(chan struct{}), make(chan struct{})
+	var saved, cancelled atomic.Bool
+	s, hub, base := startServer(t, func(ctx context.Context, _ string, _ json.RawMessage, _ string) (any, error) {
+		started <- struct{}{}
+		select {
+		case <-release:
+			saved.Store(ctx.Err() == nil)
+		case <-ctx.Done():
+			cancelled.Store(true)
+		}
+		return nil, nil
+	})
+	id, page := s.NewWindow(nil)
+	c := dial(t, page)
+	send(t, c, `{"type":"call","id":1,"method":"Svc.Save","args":[]}`)
+	<-started
+	s.CloseWindow(id)
+	closed(t, c)
+	stopped := make(chan error, 1)
+	go func() { stopped <- s.Stop(context.Background()) }()
+	select {
+	case err := <-stopped:
+		t.Fatalf("Stop returned %v before the call ended", err)
+	case <-time.After(50 * time.Millisecond):
+	}
+	close(release)
+	if err := <-stopped; err != nil || !saved.Load() {
+		t.Errorf("Stop = %v, saved = %v", err, saved.Load())
+	}
+	if _, err := net.DialTimeout("tcp", strings.TrimPrefix(base, "http://"), time.Second); err == nil {
+		t.Error("the server still listens")
+	}
+	if id, page := s.NewWindow(nil); id != "" || page != "" {
+		t.Errorf("a stopped server gave window %q %q", id, page)
+	}
+	if err := s.Stop(context.Background()); err != nil {
+		t.Errorf("second Stop: %v", err)
+	}
+
+	// It can start again. A call that does not end is cancelled when the time of Stop is over.
+	if _, err := s.Start(); err != nil {
+		t.Fatal(err)
+	}
+	release = make(chan struct{})
+	id, page = s.NewWindow(nil)
+	c = dial(t, page)
+	send(t, c, `{"type":"call","id":1,"method":"Svc.Save","args":[]}`)
+	<-started
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Millisecond)
+	defer cancel()
+	if err := s.Stop(ctx); !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("Stop = %v, want the error of the context", err)
+	}
+	eventually(t, "call cancelled", cancelled.Load)
+	if connected(hub, id)() {
+		t.Error("Stop left the emitter")
+	}
+}
+
+// TestServer_StuckPageIsDisconnected: a page that does not read, or reads too slowly, cannot make
+// the queue of the hub grow without end.
+func TestServer_StuckPageIsDisconnected(t *testing.T) {
+	t.Parallel()
+	big := strings.Repeat("x", 1<<20)
+	for name, limits := range map[string]func(*Server){
+		"stuck": func(s *Server) { s.writeTimeout, s.maxQueuedEvents = 100*time.Millisecond, 1<<30 },
+		"slow":  func(s *Server) { s.writeTimeout, s.maxQueuedEvents = time.Hour, 10 },
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			s, hub, _ := startServer(t, nil, limits)
+			id, page := s.NewWindow(nil)
+			c := dial(t, page)
+			eventually(t, "connected", connected(hub, id))
+			for range 60 {
+				hub.Publish("t", "", big)
+			}
+			if name == "slow" {
+				if ce := closed(t, c); ce.Code != websocket.StatusTryAgainLater {
+					t.Errorf("closed with %v", ce)
+				}
+			}
+			eventually(t, "disconnected", func() bool { return !connected(hub, id)() })
+			c = dial(t, page) // the window itself is still open
+			eventually(t, "reconnected", connected(hub, id))
+			hub.Publish("t", "", "y")
+			if got := receive(t, c); !strings.Contains(got, `"y"`) {
+				t.Errorf("after reconnecting: %.80s", got)
+			}
+		})
+	}
+}
+
+// TestServer_AttachAfterClose: a window that closes, or a server that stops, between the check of
+// the token and the end of the handshake gets no connection.
+func TestServer_AttachAfterClose(t *testing.T) {
+	t.Parallel()
+	s, hub, _ := startServer(t, nil)
+	run := s.run
+	gone, _ := s.NewWindow(nil)
+	s.CloseWindow(gone)
+	open, _ := s.NewWindow(nil)
+	if s.attach(run, &conn{windowID: gone}) || s.attach(&running{}, &conn{windowID: open}) {
+		t.Error("attached")
+	}
+	if connected(hub, gone)() || connected(hub, open)() {
+		t.Error("an emitter was added")
+	}
+}
+
+func TestServer_ConcurrentUse(t *testing.T) {
+	t.Parallel()
+	var running, most atomic.Int64
+	s, hub, _ := startServer(t, func(context.Context, string, json.RawMessage, string) (any, error) {
+		n := running.Add(1)
+		defer running.Add(-1)
+		for m := most.Load(); n > m && !most.CompareAndSwap(m, n); m = most.Load() {
+		}
+		time.Sleep(time.Millisecond)
+		return 1, nil
+	})
+	var wg sync.WaitGroup
+	for range 4 {
+		id, page := s.NewWindow(nil)
+		c := dial(t, page)
+		wg.Go(func() {
+			for i := range 100 {
+				send(t, c, fmt.Sprintf(`{"type":"call","id":%d,"method":"Svc.X","args":[]}`, i))
+				hub.Publish("t", id, i)
+			}
+		})
+		wg.Go(func() {
+			for n := 0; n < 100; {
+				if strings.Contains(receive(t, c), `"type":"result"`) {
+					n++
+				}
+			}
+			s.CloseWindow(id)
+		})
+	}
+	wg.Wait()
+	if m := most.Load(); m > 4*maxCalls || m < 2 {
+		t.Errorf("%d calls ran at a time", m)
+	}
+}
