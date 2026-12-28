@@ -319,6 +319,11 @@ func TestSaveNodeDocument_InvalidASTLeavesFileUntouched(t *testing.T) {
 			d.Doc.Type = ast.NodeParagraph
 			return d
 		}(),
+		"not writable as JSON": func() ast.NodeDocument {
+			d := docParagraph(f.nodeID, "x")
+			d.Doc.Content[0].Attrs = map[string]any{ast.AttrAnchorID: func() {}}
+			return d
+		}(),
 	}
 	for name, doc := range cases {
 		t.Run(name, func(t *testing.T) {

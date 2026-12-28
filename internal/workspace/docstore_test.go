@@ -403,6 +403,10 @@ func TestDocStore_LoadRejectsMismatchingNodeID(t *testing.T) {
 	if !errors.Is(err, ErrNodeIDMismatch) || !errors.Is(err, ast.ErrValidationFailed) {
 		t.Fatalf("Load mismatching file: err = %v, want ErrNodeIDMismatch", err)
 	}
+	doc, rev, err := s.LoadWithRevision(dsNodeA)
+	if !errors.Is(err, ErrNodeIDMismatch) || !errors.Is(err, ast.ErrValidationFailed) || doc != nil || rev != 0 {
+		t.Fatalf("LoadWithRevision mismatching file = %v, %d, %v, want ErrNodeIDMismatch", doc, rev, err)
+	}
 }
 
 func TestDocStore_SaveWritesToFileNamedByDocNodeID(t *testing.T) {
@@ -437,6 +441,10 @@ func TestDocStore_LoadRejectsCorruptFile(t *testing.T) {
 	var syntaxErr *json.SyntaxError
 	if !errors.As(err, &syntaxErr) && !strings.Contains(err.Error(), "unexpected end of JSON input") {
 		t.Fatalf("Load of a truncated file lost the decode error: %v", err)
+	}
+	doc, rev, revErr := s.LoadWithRevision(dsNodeA)
+	if !errors.Is(revErr, ErrNodeFileCorrupt) || doc != nil || rev != 0 {
+		t.Fatalf("LoadWithRevision of a truncated file = %v, %d, %v, want ErrNodeFileCorrupt", doc, rev, revErr)
 	}
 	if errors.Is(err, ErrNodeFileMissing) {
 		t.Fatalf("corrupt file reported as missing: %v", err)

@@ -455,9 +455,9 @@ func (s *DocStore) Create(nodeID string) error {
 }
 
 // Delete removes nodes/<nodeID>.ast.json under an exclusive lock on nodeID, bumps the node's
-// revision (so a client's revision from before the delete never matches again) and then forgets the node's lock entry (the registry defers the removal until the last
-// holder or waiter releases it). It returns an error wrapping ErrNodeFileMissing when the file
-// does not exist.
+// revision (so a client's revision from before the delete never matches again) and then forgets
+// the node's lock entry (the registry defers the removal until the last holder or waiter releases
+// it). It returns an error wrapping ErrNodeFileMissing when the file does not exist.
 func (s *DocStore) Delete(nodeID string) error {
 	if err := checkNodeID(nodeID); err != nil {
 		return err
