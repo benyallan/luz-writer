@@ -51,7 +51,11 @@ func (b *renderBudget) Write(p []byte) (int, error) {
 func (b *renderBudget) execute(t *template.Template, data any) error {
 	for _, d := range t.Templates() {
 		if d.Tree != nil {
-			if err := countBody(d.Root); err != nil {
+			n, err := countSteps(d.Root)
+			if err != nil {
+				return err
+			}
+			if err := addStep(d.Root, n); err != nil {
 				return err
 			}
 		}
@@ -129,16 +133,9 @@ func padding(format string, args []any) int {
 	return sum
 }
 
-// countBody puts a call of stepFunc at the start of l, the body of a range or of a template,
-// with the work of running it once.
-func countBody(l *parse.ListNode) error {
-	if l == nil {
-		return nil
-	}
-	n, err := countSteps(l)
-	if err != nil {
-		return err
-	}
+// addStep puts a call of stepFunc at the start of l, the body of a range or of a template, for
+// running n bytes of source.
+func addStep(l *parse.ListNode, n int) error {
 	src := fmt.Sprintf("{{%s %d}}", stepFunc, stepWork+n)
 	step, err := parse.Parse("step", src, "", "", map[string]any{stepFunc: ""})
 	if err != nil {
@@ -148,7 +145,7 @@ func countBody(l *parse.ListNode) error {
 	return nil
 }
 
-// countSteps calls countBody for every range in l and returns the length of the source of l,
+// countSteps calls addStep for every range in l and returns the length of the source of l,
 // which bounds what running it once does, whatever it calls: a node costs at least a byte.
 func countSteps(l *parse.ListNode) (int, error) {
 	if l == nil {
@@ -169,15 +166,18 @@ func countSteps(l *parse.ListNode) (int, error) {
 			continue
 		}
 		total += len("{{if }}{{end}}") + len(b.Pipe.String())
-		for _, body := range []*parse.ListNode{b.List, b.ElseList} {
-			w, err := countSteps(body)
-			if err != nil {
-				return 0, err
-			}
-			total += w
+		w, err := countSteps(b.List)
+		if err != nil {
+			return 0, err
 		}
+		orElse, err := countSteps(b.ElseList)
+		if err != nil {
+			return 0, err
+		}
+		total += w + orElse
+		// After w is known: a body measured again here would double the time at each level.
 		if b.NodeType == parse.NodeRange {
-			if err := countBody(b.List); err != nil {
+			if err := addStep(b.List, w); err != nil {
 				return 0, err
 			}
 		}

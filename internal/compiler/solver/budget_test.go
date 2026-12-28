@@ -2,9 +2,11 @@ package solver
 
 import (
 	"errors"
+	"fmt"
 	"runtime"
 	"strings"
 	"testing"
+	"text/template"
 	"time"
 )
 
@@ -65,6 +67,7 @@ func TestRenderOption_BudgetKeepsTheTemplateLanguage(t *testing.T) {
 		`{{define "a"}}<{{.}}>{{end}}{{template "a" .Value}}{{template "a" 2}}`:              "<abc><2>",
 		`{{print "a" 1 2 "b"}}|{{printf "%s-%03d" .Value 7}}|{{println "x"}}`:                "a1 2b|abc-007|x\n",
 		`{{html "<a>"}}|{{js "'"}}|{{urlquery "a b"}}|{{.Value | printf "%q"}}|{{len "ab"}}`: `&lt;a&gt;|\'|a+b|"abc"|2`,
+		strings.Repeat("{{range 1}}", 50) + "x" + strings.Repeat("{{end}}", 50):              "x",
 		`{{range 2000}}{{end}}` + strings.Repeat("x", 40_000):                                strings.Repeat("x", 40_000),
 	} {
 		got, ok, err := RenderOption(budgetOption(src), "xelatex", "abc")
@@ -134,6 +137,8 @@ func TestRenderOption_SmallTemplatesStaySmall(t *testing.T) {
 		"wide printf":  `{{printf "` + strings.Repeat("%999999[1]d", 1000) + `" 1}}`,
 		"star printf":  `{{printf "` + strings.Repeat("%[2]*[1]d", 1000) + `" 1 999999}}`,
 		"precise":      `{{printf "` + strings.Repeat("%.999999[1]d", 1000) + `" 1}}`,
+		"deep ranges":  strings.Repeat("{{range 1}}", 3000) + strings.Repeat("{{end}}", 3000),
+		"deep in else": strings.Repeat("{{range 0}}{{else}}", 3000) + `{{range 1000000}}{{end}}` + strings.Repeat("{{end}}", 3000),
 		"many compare": long + `{{range 1000000}}{{eq $a` + strings.Repeat(" $a", 1000) + `}}{{end}}`,
 	} {
 		var before, after runtime.MemStats
@@ -150,5 +155,19 @@ func TestRenderOption_SmallTemplatesStaySmall(t *testing.T) {
 		if d > 10*time.Second || mb > 200 {
 			t.Errorf("%s took %v and %d MB", name, d, mb)
 		}
+	}
+}
+
+// The work of a turn is the length of the source of its body, counted once at any depth.
+func TestCountSteps(t *testing.T) {
+	t.Parallel()
+	tmpl := template.Must(template.New("a").Parse(`ab{{range 2}}{{range 3}}cde{{end}}{{end}}`))
+	n, err := countSteps(tmpl.Root)
+	inner := len("{{if }}{{end}}3cde")
+	if want := len("ab{{if }}{{end}}2") + inner; err != nil || n != want {
+		t.Fatalf("countSteps = %d, %v, want %d", n, err, want)
+	}
+	if got, want := tmpl.Root.String(), fmt.Sprintf(`ab{{range 2}}{{luzStep %d}}{{range 3}}{{luzStep %d}}cde{{end}}{{end}}`, stepWork+inner, stepWork+3); got != want {
+		t.Errorf("tree = %s, want %s", got, want)
 	}
 }
