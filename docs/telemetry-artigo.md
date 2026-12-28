@@ -28,6 +28,18 @@ with SCAD. Newest batch first. Update it at the end of every batch, in a few lin
 
 ## Batches
 
+### Batch 40: 2026-12-28 (00:04 to 00:14), preamble templates checked early and a careful cleanup
+- **PRs:** #298, #299 (2 code; +183 / -21)
+- **Cards closed:** LW-147, LW-265; new: LW-306, LW-307
+- **Decisions:** a default that means "no value" has its template parsed but not rendered; D-33 does not mention that case
+- **Challenges and reviews:** both approved first time.
+  - Checking templates early has a cost the author did not see: a plugin package now runs its templates before its signature is checked. The
+    reviewer measured 0.94 s for a small manifest with an invalid signature. The app installs no plugins yet; LW-306 must come before it does.
+  - The reviewer ran 400 failing project creations against a program writing in the same folder: in the 28 where its file got in, it was kept.
+  - A mutation survived: the test of an empty path accepted any error. The test is now stricter.
+- **Effort:** about 10 min of wall-clock time; 1 human prompt; 28 API calls; output 32 k / cache write 0.35 M / cache read 8.2 M
+- **Not verified:** the failure of LW-307 (a required option with no default) was only read in the code
+
 ### Batch 39: 2026-12-27 23:44 to 2026-12-28 00:03, stricter preamble options and two flaky-test cards
 - **PRs:** #295, #296 (2 code; +169 / -3)
 - **Cards closed:** LW-130, LW-134, LW-137, LW-221, LW-233; new: none
