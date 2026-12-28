@@ -28,6 +28,104 @@ with SCAD. Newest batch first. Update it at the end of every batch, in a few lin
 
 ## Batches
 
+### Batch 55: 2026-12-28 (11:59 to 13:06), package names in `^^` notation and a stricter fuzz test
+- **PRs:** #338, #339, #340 (2 code, 1 contract; +160 / -26)
+- **Cards closed:** LW-156, LW-223; new: LW-317
+- **Decisions:** D-18 notes that lualatex may hyphenate the words that touch a run of hyphens, and that this is accepted (merged with the
+  user's approval).
+- **Challenges and reviews:** both code PRs approved first time; 9 mutations: 8 caught at first and the other after one more case.
+  - The expected names came from 23 forms of the argument run in the three engines. The reviewer compared 750 random ones: one differed,
+    in a form that affects no package name.
+  - One local test run failed under load and the author did not keep its output. The reviewer reproduced a failure of the same kind, on
+    main too: a test that compares two short timings (LW-317).
+- **Effort:** about 67 min of wall-clock time, most of it waiting for macOS (four attempts of #338, one of #339); 82 API calls; output
+  64 k / cache write 1.0 M / cache read 17.2 M. This includes the merges of batches 47 to 54.
+
+### Batch 54: 2026-12-28 (11:44 to 13:12), includepdfmerge lists and the slug of an export profile
+- **PRs:** #336, #337 (2 code; +310 / -54)
+- **Cards closed:** LW-180, LW-224; new: LW-316
+- **Decisions:** the slug rule is checked when the profiles are saved, not when a project is opened as the card suggested, so that an old
+  project with another slug still opens.
+- **Challenges and reviews:** both approved first time; 19 mutations, all caught after three more cases.
+  - The list reader was compared with the code of pdfpages on 1,412 lists. That covered the names it stores, not the files it opens, and
+    the reviewer found a difference there: for doubled braces the check can report a missing file (LW-316).
+  - Three old expectations changed, because the card asks for the opposite of what they said.
+- **Effort:** about 15 min until the next batch started, then waiting for macOS (two attempts of #336, five of #337); 33 API calls;
+  output 54 k / cache write 0.65 M / cache read 7.4 M
+- **Not verified:** the slug refusal was seen only in tests, not in the running app
+
+### Batch 53: 2026-12-28 (11:20 to 12:06), one copy of a saved document and the font cache of macOS
+- **PRs:** #334, #335 (2 code; +198 / -40)
+- **Cards closed:** LW-234, LW-294; new: none
+- **Decisions:** the four renames of the font cache go through one method, so that a test on Linux can refuse them as macOS 15 does.
+- **Challenges and reviews:** both approved first time, with no findings; 10 mutations, all caught. The new cache tests passed 60 times
+  in a row.
+- **Effort:** about 24 min until the next batch started, then waiting for macOS (two attempts of #334, three of #335); 21 API calls;
+  output 24 k / cache write 0.73 M / cache read 5.2 M
+
+### Batch 52: 2026-12-28 (10:56 to 12:04), settings on quit and the EPUB pipeline tests
+- **PRs:** #331, #332, #333 (2 code, 1 contract; +259 / -32)
+- **Cards closed:** LW-289, LW-239; new: none
+- **Decisions:** the contract text of LW-289 went in its own PR, merged with the user's approval after the code.
+- **Challenges and reviews:** both code PRs approved first time; 19 mutations, 15 caught.
+  - Three of the other four are in a size limit that is checked twice on purpose: only removing both checks fails a test, and it does.
+  - The fourth showed a check in #331 that was not needed. It was removed.
+- **Effort:** about 24 min until the next batch started, then waiting for macOS (four attempts of #331, three of #332); 36 API calls;
+  output 46 k / cache write 0.25 M / cache read 8.0 M
+- **Not verified:** a settings save that takes longer than 3 s on quit is still asked about
+
+### Batch 51: 2026-12-28 (10:46 to 11:37), end of a late reload and the import package
+- **PRs:** #329, #330 (2 code; +474 / -103)
+- **Cards closed:** LW-228, LW-315; new: none
+- **Decisions:** a path with `..` stays refused even inside the project, because TeX refuses it too. Only the message was wrong.
+- **Challenges and reviews:** both approved first time, with one nit each; 26 mutations: 21 caught at first, 3 more after adding cases, and
+  2 that only change the speed.
+  - 80 files that all import each other took 32 s to collect in the review of batch 50, and now take 0.4 s.
+- **Effort:** about 9 min until the next batch started, then waiting for macOS (three attempts of #329); 18 API calls; output 40 k /
+  cache write 0.28 M / cache read 4.8 M
+
+### Batch 50: 2026-12-28 (10:13 to 10:54), engine conditionals and files read with import
+- **PRs:** #327, #328 (2 code; +704 / -68)
+- **Cards closed:** LW-314, LW-295; new: LW-315
+- **Decisions:** a branch is left out of the engine check only when nothing in the file makes its meaning or its end uncertain.
+- **Challenges and reviews:** 1 of 2 approved first time; 39 mutations, all caught after adding the missing cases.
+  - #327 was rejected once: it dropped branches that TeX runs, for example after `\let\iftutex\iftrue`. The reviewer found this by
+    comparing it with the real engines on random sources. After the fix, the reviewer's 498 runs lost no branch.
+  - #328 was approved with 3 minor findings, parked as LW-315.
+- **Effort:** about 34 min until the next batch started; the final head of #327 was green on the first attempt, #328 needed two;
+  53 API calls; output 109 k / cache write 0.87 M / cache read 10.6 M
+- **Not verified:** each file is read on its own, so a conditional redefined in another file of the preamble is not seen
+
+### Batch 49: 2026-12-28 (09:52 to 10:22), engine capabilities and reopening a project
+- **PRs:** #325, #326 (2 code; +253 / -24)
+- **Cards closed:** LW-155, LW-288; new: LW-314
+- **Decisions:** the font and Lua checks ask what the engine can do, not its name. Reopening a project holds the window for 5 s at most.
+- **Challenges and reviews:** both approved first time; 14 mutations: 13 caught, and the other showed a redundant condition, now removed.
+  - The reviewer saw that the check reads branches the engine skips, which could refuse a preamble that compiles (LW-314, batch 50).
+- **Effort:** about 20 min until the next batch started (two attempts of #326 on macOS); 46 API calls; output 46 k / cache write 0.43 M /
+  cache read 13.7 M
+
+### Batch 48: 2026-12-28 (09:41 to 10:07), plugin packages with a false directory and file access in the project
+- **PRs:** #323, #324 (2 code; +452 / -81)
+- **Cards closed:** LW-160, LW-142; new: none
+- **Decisions:** node files are read and written through the open project folder, so an absolute symlink is refused even inside it.
+- **Challenges and reviews:** 1 of 2 approved first time.
+  - #323 was rejected once, for two major findings. A crafted zip64 record bypassed the new limit: 451 MiB allocated for a 57 MiB file, as
+    before the change. And packages streamed by `zip -r -`, which main accepted, were refused.
+  - On #324 the reviewer swapped a folder for a link to the outside during 4,000 operations: nothing outside was read or changed.
+  - The mutations of #323 were all caught, and 9 of 10 on #324. The other leaks a file descriptor, which no test measures.
+- **Effort:** about 11 min until the next batch started (two attempts of #324 on macOS); 32 API calls; output 53 k / cache write 0.46 M /
+  cache read 6.3 M
+
+### Batch 47: 2026-12-28 (09:20 to 13:00), size of plugin.json and an emitter that panics
+- **PRs:** #321, #322 (2 code; +162 / -9)
+- **Cards closed:** LW-313, LW-131; new: none
+- **Decisions:** the log of a panic in an emitter leaves out the content of the event, which can hold the author's text.
+- **Challenges and reviews:** both approved first time; one minor finding on #321 was fixed before the merge; 9 mutations, all caught.
+  - #322 waited 3 h 37 min for a macOS machine: its CI needed 13 attempts, while the next eight batches were started.
+- **Effort:** about 21 min until the next batch started; 38 API calls; output 32 k / cache write 0.26 M / cache read 9.5 M
+- **Not verified:** nothing reads the new queue depth of an emitter yet; the companion windows will (LW-076)
+
 ### Batch 46: 2026-12-28 (09:03 to 09:19), one reading of plugin.json and features of the generated TeX
 - **PRs:** #318, #319 (2 code; +394 / -103)
 - **Cards closed:** LW-138, LW-145; new: LW-313 (size limit for plugin.json)
