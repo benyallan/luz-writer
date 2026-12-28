@@ -6,6 +6,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+
+	"github.com/benyallan/luz-writer/internal/domain/workspace"
 )
 
 // ErrInvalidDescriptor is wrapped by every error ValidateDescriptor returns.
@@ -145,6 +147,8 @@ func ValidateDescriptor(d PropertyDescriptor) error {
 //   - number: null or a finite number;
 //   - text and url: null or a string;
 //   - anchor-picker: null or an anchor id as Validate accepts it (D-24).
+//
+// A number outside ±(2^53-1) is refused: a save would refuse it too (D-47).
 func checkDefault(d PropertyDescriptor) error {
 	v := d.DefaultValue
 	bad := func(want string) error {
@@ -158,6 +162,9 @@ func checkDefault(d PropertyDescriptor) error {
 	}
 	if v == nil {
 		return nil
+	}
+	if _, n, found := workspace.FindUnsafeNumber(v); found {
+		return invalidDescriptor("key %q: the default %s is outside ±(2^53-1)", d.Key, n)
 	}
 	s, isString := v.(string)
 	switch d.Control {
