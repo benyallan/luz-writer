@@ -922,6 +922,73 @@ func TestService_CreateCleansUpParents(t *testing.T) {
 	}
 }
 
+// LW-265: a path that goes through a directory that does not exist and back is cleaned first.
+func TestService_CreateCleansThePath(t *testing.T) {
+	t.Parallel()
+	base := t.TempDir()
+	s := NewService(nil, nil)
+	sep := string(filepath.Separator)
+	if _, err := s.Create(base+sep+"missing"+sep+".."+sep+"book"+sep, "Book", ""); err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if got := listTree(t, base); !slices.Contains(got, "book/project.luz.json") || slices.Contains(got, "missing/") {
+		t.Fatalf("on disk: %v", got)
+	}
+	if want := filepath.Join(base, "book"); s.root != want {
+		t.Fatalf("root = %q, want %q", s.root, want)
+	}
+	if _, err := NewService(nil, nil).Create("", "Book", ""); err == nil || errors.Is(err, ErrProjectExists) {
+		t.Fatalf("Create with no path = %v, want an error of its own, not of the working directory", err)
+	}
+}
+
+// LW-265: a Create that fails after it claimed the folder removes its own files by name, and
+// nothing that another program put there meanwhile.
+func TestService_CreateFailureKeepsFilesOfOthers(t *testing.T) {
+	t.Parallel()
+	write := func(t *testing.T, name string) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Dir(name), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(name, []byte("mine"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s := NewService(nil, nil)
+
+	t.Run("in place of the manifest", func(t *testing.T) {
+		// A directory with that name makes the last write fail.
+		dir := t.TempDir()
+		write(t, filepath.Join(dir, manifestFile, "keep.txt"))
+		before := listTree(t, dir)
+		if _, err := s.createIn(dir, s.newManifest("Book", "en")); err == nil {
+			t.Fatal("createIn succeeded")
+		}
+		if got := listTree(t, dir); !slices.Equal(got, before) {
+			t.Fatalf("disk changed: %v -> %v", before, got)
+		}
+	})
+
+	t.Run("inside the new directories", func(t *testing.T) {
+		dir := t.TempDir()
+		p, err := s.createIn(dir, s.newManifest("Book", "en"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer p.fsys.Close()
+		node := nodesDir + "/" + p.manifest.Tree[0].ID + nodeFileSuffix
+		write(t, filepath.Join(dir, nodesDir, "keep.txt"))
+		write(t, filepath.Join(dir, assetsDir, "sub", "keep.png"))
+		removeCreated(p.fsys, append(slices.Clone(projectDirs), gitignoreFile, node, manifestFile))
+		want := []string{"assets/", "assets/sub/", "assets/sub/keep.png", "nodes/", "nodes/keep.txt"}
+		if got := listTree(t, dir); !slices.Equal(got, want) {
+			t.Fatalf("on disk: %v, want %v", got, want)
+		}
+	})
+}
+
 // LW-143: of many Creates on one directory one succeeds, and its project is intact.
 func TestService_ConcurrentCreatesOnOneDir(t *testing.T) {
 	t.Parallel()
