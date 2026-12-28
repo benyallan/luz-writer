@@ -1,6 +1,7 @@
 package exporter
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"io/fs"
@@ -137,9 +138,10 @@ func TestLuaCacheKey_StableAndSensitive(t *testing.T) {
 		t.Fatal(err)
 	}
 	root, _ := ws.rootHandle()
+	version := "2023/08/31 v3.26"
 	key := func(set LuaFontSet) string {
 		t.Helper()
-		k, err := luaCacheKey(bin, root, set)
+		k, err := luaCacheKey(bin, version, root, set)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -169,6 +171,92 @@ func TestLuaCacheKey_StableAndSensitive(t *testing.T) {
 	if k2 := key(LuaFontSet{Names: []string{"A"}}); k1 == k2 {
 		t.Errorf("key ignores an engine update")
 	}
+	k1 = key(LuaFontSet{Names: []string{"A"}})
+	version = "2024/02/14 v3.28"
+	if k2 := key(LuaFontSet{Names: []string{"A"}}); k1 == k2 {
+		t.Errorf("key ignores a luaotfload update")
+	}
+}
+
+// kpseRunner answers kpsewhich with the path in sty and gives every other call to EnvRunner.
+type kpseRunner struct {
+	engines.EnvRunner
+	sty  string
+	err  error
+	runs []engines.RunOptions
+}
+
+func (k *kpseRunner) RunWith(ctx context.Context, opts engines.RunOptions, name string, args ...string) ([]byte, []byte, error) {
+	if !strings.HasPrefix(filepath.Base(name), "kpsewhich") {
+		return k.EnvRunner.RunWith(ctx, opts, name, args...)
+	}
+	k.runs = append(k.runs, opts)
+	return []byte(k.sty + "\n"), nil, k.err
+}
+
+// fakeKpsewhich puts a file named like kpsewhich next to binary.
+func fakeKpsewhich(t *testing.T, binary string) {
+	t.Helper()
+	name := "kpsewhich"
+	if runtime.GOOS == "windows" {
+		name += ".exe"
+	}
+	put(t, filepath.Dir(binary), name, "")
+}
+
+// LW-184: a luaotfload update gets a new entry, although the engine and the font set are the same.
+func TestRunTex_LuaotfloadUpdateMakesANewEntry(t *testing.T) {
+	cache, bin, warmups := newTestLuaCache(t), fakeLuaBinary(t), 0
+	fakeKpsewhich(t, bin)
+	dir := t.TempDir()
+	k := &kpseRunner{EnvRunner: &fakeTexRunner{pass: luaPass(t, &warmups)}, sty: filepath.Join(dir, "luaotfload.sty")}
+	run := func(version string) {
+		t.Helper()
+		put(t, dir, "luaotfload.sty", "\\ifdefined\\ProvidesPackage\n  \\ProvidesPackage{luaotfload}%\n    ["+version+"  OpenType layout system]\n\\fi\n")
+		ws := texWS(t)
+		if _, err := RunTex(context.Background(), k, bin, ws, "main.tex", TexRunOptions{LuaCache: cache}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	run("2023/08/31 v3.26")
+	run("2023/08/31 v3.26")
+	if warmups != 1 {
+		t.Fatalf("%d warm-ups for one luaotfload version, want 1", warmups)
+	}
+	run("2024/02/14 v3.28")
+	if entries, _ := luaEntries(cache.Root); warmups != 2 || len(entries) != 2 {
+		t.Errorf("%d warm-ups and entries %q after the update, want 2 of each", warmups, entries)
+	}
+	for _, o := range k.runs {
+		if o.Dir != cache.Root || envMap(o.Env)["HOME"] != cache.Root {
+			t.Errorf("kpsewhich ran in %s with HOME %s, want the cache root %s", o.Dir, envMap(o.Env)["HOME"], cache.Root)
+		}
+	}
+}
+
+func TestLuaCache_LuaotfloadVersion(t *testing.T) {
+	cache, bin, dir := newTestLuaCache(t), fakeLuaBinary(t), t.TempDir()
+	k := &kpseRunner{sty: filepath.Join(dir, "luaotfload.sty")}
+	check := func(what, want string) {
+		t.Helper()
+		if got := cache.luaotfloadVersion(context.Background(), k, bin); got != want {
+			t.Errorf("%s: version %q, want %q", what, got, want)
+		}
+	}
+	put(t, dir, "luaotfload.sty", "\\ProvidesPackage{luaotfload}[2020/01/01 v3.1 x]")
+	check("no kpsewhich next to the engine", "")
+	if len(k.runs) != 0 {
+		t.Errorf("a missing kpsewhich was run")
+	}
+	fakeKpsewhich(t, bin)
+	check("version on the same line", "2020/01/01 v3.1 x")
+	k.err = errors.New("exit status 1")
+	check("kpsewhich fails", "")
+	k.err = nil
+	put(t, dir, "luaotfload.sty", "\\ProvidesPackage{other}[2020/01/01 v3.1 x]")
+	check("no version", "")
+	k.sty = filepath.Join(dir, "missing.sty")
+	check("missing file", "")
 }
 
 func TestLuaWarmupTeX(t *testing.T) {
@@ -744,11 +832,68 @@ func TestLuaCache_EvictionSparesEntriesInUse(t *testing.T) {
 	}
 }
 
+// LW-184: the grace grows with the time limits of the run that uses the entry, whatever the limits
+// of the run that evicts.
+func TestLuaCache_GraceScalesWithTheRunLimits(t *testing.T) {
+	const passes = MaxTexPasses
+	for _, tc := range []struct{ pass, want time.Duration }{
+		{0, 0},
+		{time.Second, 0},
+		{DefaultTexPassTimeout, 0},
+		{time.Hour, passes * (time.Hour - DefaultTexPassTimeout)},
+		{24 * time.Hour, passes * (24*time.Hour - DefaultTexPassTimeout)},
+		{1<<63 - 1, maxLuaClaim},
+	} {
+		if got := luaClaim(TexRunOptions{PassTimeout: tc.pass}); got != tc.want {
+			t.Errorf("pass timeout %v: claim %v, want %v", tc.pass, got, tc.want)
+		}
+	}
+
+	cache := newTestLuaCache(t)
+	cache.MaxEntries = 1
+	bin, warmups := fakeLuaBinary(t), 0
+	f := &fakeTexRunner{pass: luaPass(t, &warmups)}
+	run := func(font string, pass time.Duration) {
+		t.Helper()
+		opts := TexRunOptions{LuaCache: cache, PassTimeout: pass, FontSet: LuaFontSet{Names: []string{font}}}
+		if _, err := RunTex(context.Background(), f, bin, texWS(t), "main.tex", opts); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// ageAll makes every entry look as if its run had started d earlier.
+	ageAll := func(d time.Duration) {
+		t.Helper()
+		entries, _ := luaEntries(cache.Root)
+		for _, e := range entries {
+			info, err := os.Lstat(e)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Chtimes(e, time.Time{}, info.ModTime().Add(-d)); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	run("Long", 2*time.Hour) // may take 6 h, with the entry it has just made
+	run("Cached", 0)
+	run("Cached", 2*time.Hour) // may take 6 h, with an entry of an earlier run
+	ageAll(5 * time.Hour)
+	run("Short", 0)
+	if entries, _ := luaEntries(cache.Root); len(entries) != 3 {
+		t.Fatalf("%d entries, want 3: a run that may take 6 h lost its entry after 5 h", len(entries))
+	}
+	ageAll(2*time.Hour + time.Minute)
+	run("Other", 0)
+	if entries, _ := luaEntries(cache.Root); len(entries) != 1 {
+		t.Errorf("%d entries, want only the new one once the grace is over", len(entries))
+	}
+}
+
 func TestLuaCache_BuryPutsBackAClaimedEntry(t *testing.T) {
 	cache := newTestLuaCache(t)
 	runFontSets(t, cache, "A")
 	entries, _ := luaEntries(cache.Root)
-	touchLuaEntry(entries[0]) // a concurrent run claims it while the eviction decides
+	touchLuaEntry(entries[0], TexRunOptions{}) // a concurrent run claims it while the eviction decides
 	if err := cache.bury(entries[0], true); !errors.Is(err, errLuaEntryInUse) {
 		t.Fatalf("bury = %v, want errLuaEntryInUse", err)
 	}
@@ -1148,7 +1293,7 @@ func TestLuaCache_MovesEntriesWhereASealedDirectoryIsNotRenamed(t *testing.T) {
 	check("publish", "stage>entry")
 
 	entries, _ := luaEntries(cache.Root)
-	touchLuaEntry(entries[0])
+	touchLuaEntry(entries[0], TexRunOptions{})
 	if err := cache.bury(entries[0], true); !errors.Is(err, errLuaEntryInUse) {
 		t.Fatalf("bury = %v, want errLuaEntryInUse", err)
 	}
@@ -1241,5 +1386,123 @@ func TestLuaCache_EntryForWarmsUpWhenTheWritableEntryIsGone(t *testing.T) {
 	}
 	if got, ok := entryFor(); !ok || got != entry || warmups != 2 {
 		t.Errorf("entry %q, ok %v after %d warm-ups; want it built again", got, ok, warmups)
+	}
+}
+
+// localTexInstall is a TeX installation made of the real engine and an own local tree: a link to the
+// engine and, next to it, a kpsewhich that runs the real one with TEXMFLOCAL set to the tree. The
+// sandbox derives its read grants from this kpsewhich, so they cover the tree as in production.
+// The engine must run with a localTreeRunner.
+func localTexInstall(t *testing.T, bin string) (engine, tree string) {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("shell scripts")
+	}
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	engine, tree = filepath.Join(dir, "bin", filepath.Base(bin)), filepath.Join(dir, "texmf-local")
+	for _, d := range []string{filepath.Dir(engine), tree} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink(bin, engine); err != nil {
+		t.Fatal(err)
+	}
+	script := "#!/bin/sh\nTEXMFLOCAL='" + tree + "' exec '" + filepath.Join(filepath.Dir(bin), "kpsewhich") + "' \"$@\"\n"
+	if err := os.WriteFile(filepath.Join(filepath.Dir(engine), "kpsewhich"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return engine, tree
+}
+
+// localTreeRunner runs programs with TEXMFLOCAL set to tree.
+type localTreeRunner struct {
+	engines.ExecRunner
+	tree string
+}
+
+func (l localTreeRunner) RunWith(ctx context.Context, opts engines.RunOptions, name string, args ...string) ([]byte, []byte, error) {
+	opts.Env = append(slices.Clone(opts.Env), "TEXMFLOCAL="+l.tree)
+	return l.ExecRunner.RunWith(ctx, opts, name, args...)
+}
+
+// LW-184: a font installed in the TeX trees between two exports is found by the second one, although
+// the font set, and so the cache key, is the same.
+func TestLuaCacheSmoke_FontInstalledUnderTheSameKey(t *testing.T) {
+	bin, tree := localTexInstall(t, texSmoke(t, "lualatex"))
+	cache := smokeLuaCache(t)
+
+	// A font that no TeX installation has: Comfortaa with another name of the same length.
+	const oldName, newName = "Comfortaa", "ZzLuzLate"
+	src, err := exec.Command("kpsewhich", "Comfortaa-Regular.ttf").Output()
+	if err != nil {
+		t.Skip("no Comfortaa-Regular.ttf in the TeX trees")
+	}
+	font, err := os.ReadFile(strings.TrimSpace(string(src)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	utf16 := func(s string) []byte { return []byte("\x00" + strings.Join(strings.Split(s, ""), "\x00")) }
+	font = bytes.ReplaceAll(font, []byte(oldName), []byte(newName))
+	font = bytes.ReplaceAll(font, utf16(oldName), utf16(newName))
+
+	doc := strings.Replace(luaFontDoc, "TeX Gyre Pagella", newName, 1)
+	opts := TexRunOptions{LuaCache: cache, FontSet: LuaFontSet{Names: []string{newName}}}
+	key := func() string {
+		t.Helper()
+		version := cache.luaotfloadVersion(context.Background(), engines.ExecRunner{}, bin)
+		if version == "" {
+			t.Error("the real luaotfload has no version")
+		}
+		k, err := luaCacheKey(bin, version, nil, opts.FontSet)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return k
+	}
+	export := func() (TexRunResult, error) {
+		t.Helper()
+		ws := newWS(t, t.TempDir(), "smoke")
+		if err := ws.WriteFile("main.tex", []byte(doc)); err != nil {
+			t.Fatal(err)
+		}
+		return RunTex(context.Background(), localTreeRunner{tree: tree}, bin, ws, "main.tex", opts)
+	}
+	before := key()
+	res, err := export()
+	if !errors.Is(err, ErrTexFailed) || !strings.Contains(flatFontspec(res.Log), `The font "`+newName+`" cannot be found`) {
+		t.Fatalf("before the installation: err = %v, want a clean fontspec error:\n%s", err, lastLines(res.Log, 20))
+	}
+
+	dir := filepath.Join(tree, "fonts", "truetype", "luz")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, newName+"-Regular.ttf"), font, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// TeX finds files of this tree only through its index, which mktexlsr writes.
+	index := "% ls-R -- filename database for kpathsea; do not change this line.\n./:\nfonts\n\n./fonts:\ntruetype\n\n" +
+		"./fonts/truetype:\nluz\n\n./fonts/truetype/luz:\n" + newName + "-Regular.ttf\n"
+	if err := os.WriteFile(filepath.Join(tree, "ls-R"), []byte(index), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if after := key(); after != before {
+		t.Fatalf("key %s after the installation, %s before", after, before)
+	}
+	res, err = export()
+	if err != nil {
+		t.Fatalf("after the installation: %v\n%s", err, lastLines(res.Log, 30))
+	}
+	entries, _ := luaEntries(cache.Root)
+	if len(entries) != 1 || filepath.Base(entries[0]) != before {
+		t.Errorf("entries %q, want only %s", entries, before)
+	}
+	t.Logf("sandbox %s", res.SandboxLevel)
+	if lvl := engines.SandboxLevel(); res.SandboxLevel != lvl {
+		t.Errorf("run level %s, machine level %s", res.SandboxLevel, lvl)
 	}
 }
