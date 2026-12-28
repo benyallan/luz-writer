@@ -2,6 +2,7 @@ package preflight
 
 import (
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -408,4 +409,65 @@ func TestEngineCompatRule_SolverOutputIsClean(t *testing.T) {
 			t.Errorf("%s: %+v\n%s", eng.ID, got, res.PreambleTex)
 		}
 	}
+}
+
+// LW-314: a preamble for several engines is judged by the branch that the engine runs.
+func TestEngineCompatRule_EngineConditionals(t *testing.T) {
+	t.Parallel()
+	const uni, enc = `\usepackage{unicode-math}`, `\usepackage[utf8]{inputenc}`
+	all := []string{"pdflatex", "xelatex", "lualatex"}
+	cases := []struct {
+		name, src string
+		want      []string // the engines with one diagnostic; the others have none
+	}{
+		{"tutex", `\iftutex` + uni + `\fi`, nil},
+		{"TUTeX with else", `\ifTUTeX` + uni + `\else` + enc + `\fi`, nil},
+		{"wrong way round", `\iftutex` + enc + `\fi`, []string{"xelatex", "lualatex"}},
+		{"wrong else", `\iftutex\else` + uni + `\fi`, []string{"pdflatex"}},
+		{"pdftex", `\ifpdftex ` + enc + ` \else ` + uni + ` \fi`, nil},
+		{"PDFTeX wrong", `\ifPDFTeX` + uni + `\fi`, []string{"pdflatex"}},
+		{"xetex", `\ifxetex` + uni + `\fi\ifXeTeX` + uni + `\fi`, nil},
+		{"luatex", `\ifluatex\directlua{x()}\fi\ifLuaTeX\usepackage{luacode}\fi`, nil},
+		{"luatex else", `\ifluatex\else\directlua{x()}\fi`, []string{"pdflatex", "xelatex"}},
+		{"unless", `\unless\ifpdftex` + uni + `\else` + enc + `\fi`, nil},
+		{"after the end", `\iftutex\fi` + uni, []string{"pdflatex"}},
+		{"nested", `\iftutex\ifnum1=1 a\else b\fi` + uni + `\fi`, nil},
+		{"nested engines", `\ifpdftex` + enc + `\else\ifxetex` + uni + `\else\directlua{x()}\fi\fi`, nil},
+		{"inside an undecided one", `\ifdefined\x\iftutex` + uni + `\fi\fi`, nil},
+		{"undecided", `\ifdefined\x` + uni + `\fi`, []string{"pdflatex"}},
+		{"newif", `\newif\ifdraft\iftutex\ifdraft\else\fi` + uni + `\fi`, nil},
+		{"newif of an engine name", `\newif \iftutex\iftutex` + uni + `\fi`, []string{"pdflatex"}},
+		{"compared", `\ifx\iftutex\undefined` + uni + `\fi`, []string{"pdflatex"}},
+		{"compared second", `\ifx\undefined\iftutex` + uni + `\fi`, []string{"pdflatex"}},
+		{"defined", `\ifdefined\iftutex` + uni + `\fi`, []string{"pdflatex"}},
+		{"let", `\let\ifx\iftutex\let\iftutex\x` + uni + `\fi`, []string{"pdflatex"}},
+		{"let to it", `\let\x\iftutex` + uni + `\fi`, []string{"pdflatex"}},
+		{"let to it with =", `\let\x = \iftutex` + uni + `\fi`, []string{"pdflatex"}},
+		{"unknown \\if command", `\iftutex\ifdef{\x}{a}{b}` + uni + `\fi`, []string{"pdflatex"}},
+		{"no end", `\iftutex` + uni, []string{"pdflatex"}},
+		{"end in a comment", `\iftutex` + uni + "% \\fi", []string{"pdflatex"}},
+		{"stray", `\else\fi` + uni, []string{"pdflatex"}},
+		{"characters", `\iftutex 中\fi`, nil},
+		{"characters that run", `\ifpdftex 中\fi`, []string{"pdflatex"}},
+		{"CJK package in the other branch", `\iftutex\usepackage{CJKutf8}\fi 中`, []string{"pdflatex"}},
+		{"argument split by a branch", `\usepackage\iftutex{fontspec}\else{unicode-math}\fi`, nil},
+	}
+	for _, c := range cases {
+		for _, eng := range all {
+			want := 0
+			if slices.Contains(c.want, eng) {
+				want = 1
+			}
+			if got := checkEng(eng, c.src); len(got) != want {
+				t.Errorf("%s / %s: %d diagnostics, want %d: %+v", c.name, eng, len(got), want, got)
+			}
+		}
+	}
+}
+
+// \directlua in a luacode environment is one problem, not two.
+func TestEngineCompatRule_LuaInLuacode(t *testing.T) {
+	t.Parallel()
+	src := "\\begin{luacode}\n\\directlua{x()}\n\\end{luacode}\n\\directlua{y()}\n"
+	assertEng(t, checkEng("xelatex", src), []engHit{{1, 1, "luacode"}, {4, 1, `\directlua`}})
 }

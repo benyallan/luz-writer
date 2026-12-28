@@ -2,6 +2,7 @@ package preflight
 
 import (
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode"
@@ -36,6 +37,9 @@ import (
 //     included;
 //   - an unknown engine ID: one error and nothing else. An empty ID selects
 //     the default engine, as the solver does.
+//
+// Nothing is reported in a branch that the engine skips, such as
+// `\iftutex ... \fi` on pdflatex (see runTokens).
 //
 // The source is read with Lex, so matches inside `%` comments are ignored.
 // Verbatim material is still typeset, so its characters are checked; the
@@ -100,7 +104,7 @@ func (EngineCompatRule) Check(in Input) []PreFlightDiagnostic {
 	unicodeEngine := eng.ID == engines.EngineLuaLaTeX || eng.ID == engines.EngineXeLaTeX
 	checkChars := !eng.Has(engines.CapNativeUTF8)
 
-	toks := Lex(in.Source)
+	toks := runTokens(Lex(in.Source), eng.ID)
 	var declared map[rune]bool
 	if checkChars {
 		var cjk bool
@@ -109,6 +113,7 @@ func (EngineCompatRule) Check(in Input) []PreFlightDiagnostic {
 	}
 	lastCharLine := 0  // last line with a character diagnostic
 	inComment := false // inside a `comment` environment body
+	inLua := false     // inside a `luacode` or `luacode*` environment body
 	cjkDepth := 0      // nesting of `CJK` / `CJK*` environments
 	for i, t := range toks {
 		switch t.Kind {
@@ -127,6 +132,7 @@ func (EngineCompatRule) Check(in Input) []PreFlightDiagnostic {
 							cjkDepth--
 						}
 					case "luacode", "luacode*":
+						inLua = begin
 						if begin && !lua {
 							reportLua(t, `\begin{`+names[0]+`}`)
 						}
@@ -158,7 +164,7 @@ func (EngineCompatRule) Check(in Input) []PreFlightDiagnostic {
 					reportFonts(t, t.Value)
 				}
 			case `\directlua`:
-				if !lua {
+				if !lua && !inLua { // the environment is reported already
 					reportLua(t, t.Value)
 				}
 			}
@@ -172,6 +178,110 @@ func (EngineCompatRule) Check(in Input) []PreFlightDiagnostic {
 		return nil
 	}
 	SortDiagnostics(out)
+	return out
+}
+
+// engineConditionals maps the conditionals of the iftex package (and of ifluatex and ifxetex before
+// it) that tell the built-in engines apart to the engines on which they are true.
+var engineConditionals = map[string][]string{
+	`\ifpdftex`: {engines.EnginePDFLaTeX},
+	`\ifPDFTeX`: {engines.EnginePDFLaTeX},
+	`\ifxetex`:  {engines.EngineXeLaTeX},
+	`\ifXeTeX`:  {engines.EngineXeLaTeX},
+	`\ifluatex`: {engines.EngineLuaLaTeX},
+	`\ifLuaTeX`: {engines.EngineLuaLaTeX},
+	`\iftutex`:  {engines.EngineLuaLaTeX, engines.EngineXeLaTeX},
+	`\ifTUTeX`:  {engines.EngineLuaLaTeX, engines.EngineXeLaTeX},
+}
+
+// otherConditionals are the TeX, e-TeX and pdfTeX conditionals, and those of iftex and ifpdf that
+// this rule does not decide. Each is closed by \fi.
+var otherConditionals = func() map[string]bool {
+	m := map[string]bool{}
+	for _, n := range strings.Fields(`if ifcat ifx ifcase ifnum ifdim ifodd ifvmode ifhmode ifmmode
+		ifinner ifvoid ifhbox ifvbox ifeof iftrue iffalse ifdefined ifcsname iffontchar ifincsname
+		ifpdfprimitive ifpdfabsnum ifpdfabsdim ifprimitive ifabsnum ifabsdim ifcondition
+		ifetex ifeTeX ifluahbtex ifLuaHBTeX ifptex ifpTeX ifuptex ifupTeX ifptexng ifpTeXng ifvtex
+		ifVTeX ifalephtex ifAlephTeX iftexpadtex ifTexpadTeX ifpdf`) {
+		m[`\`+n] = true
+	}
+	return m
+}()
+
+// runTokens returns toks without the branches that engineID skips: the ones that a conditional of
+// engineConditionals, with or without \unless, turns off. The conditional, its \else and its \fi
+// stay. A branch is left in when its end is not certain: the \fi is missing, or a command between
+// them starts with \if and may be a conditional or not (etoolbox's \ifdef takes no \fi).
+func runTokens(toks []Token, engineID string) []Token {
+	type open struct {
+		start, alt int  // token of the conditional, and of its \else (-1 without one)
+		decided    bool // it tells the engines apart
+		value      bool // whether its first branch runs
+	}
+	declared := map[string]bool{} // conditionals made with \newif
+	var stack []open
+	skip := make([]bool, len(toks))
+	drop := func(from, to int) {
+		for k := from + 1; k < to; k++ {
+			skip[k] = true
+		}
+	}
+	prev, prev2 := "", "" // the last two commands with only spaces after each
+	for i, t := range toks {
+		if t.Kind == Comment || t.Kind == Text && strings.Trim(t.Value, " \t\r\n=") == "" {
+			continue
+		}
+		if t.Kind != Command {
+			prev, prev2 = "", ""
+			continue
+		}
+		name := t.Value
+		// Named, not run: \newif\ifx, \let\ifx..., \let\x\ifx, \def\ifx, \ifx\ifx\undefined.
+		named := prev2 == `\let` || prev2 == `\ifx`
+		switch prev {
+		case `\newif`:
+			declared[name] = true
+			named = true
+		case `\let`, `\def`, `\gdef`, `\edef`, `\xdef`, `\string`, `\noexpand`, `\ifx`, `\ifdefined`:
+			named = true
+		}
+		negated := prev == `\unless`
+		prev, prev2 = name, prev
+		if named {
+			continue
+		}
+		on, decided := engineConditionals[name]
+		switch {
+		case decided && !declared[name]: // the project's own \iftutex may mean anything
+			stack = append(stack, open{i, -1, true, slices.Contains(on, engineID) != negated})
+		case otherConditionals[name] || declared[name]:
+			stack = append(stack, open{start: i, alt: -1})
+		case strings.HasPrefix(name, `\if`):
+			for k := range stack {
+				stack[k].decided = false
+			}
+		case name == `\else` && len(stack) > 0:
+			stack[len(stack)-1].alt = i
+		case name == `\fi` && len(stack) > 0:
+			c := stack[len(stack)-1]
+			stack = stack[:len(stack)-1]
+			switch {
+			case !c.decided:
+			case c.value && c.alt >= 0:
+				drop(c.alt, i)
+			case !c.value && c.alt >= 0:
+				drop(c.start, c.alt)
+			case !c.value:
+				drop(c.start, i)
+			}
+		}
+	}
+	out := toks[:0:0]
+	for i, t := range toks {
+		if !skip[i] {
+			out = append(out, t)
+		}
+	}
 	return out
 }
 
