@@ -57,17 +57,11 @@ func ValidateProfile(p workspace.ExportProfile, comps []workspace.BuildCompositi
 	var tokens map[string]bool
 	if p.OutputPattern == "" {
 		add("outputPattern", nil, "must not be empty")
-	} else if t, err := patternTokens(p.OutputPattern); err != nil {
-		errs = append(errs, fmt.Errorf("%w: outputPattern: %w", ErrInvalidProfile, err))
 	} else {
-		tokens = t
-		if err := checkPatternShape(p.OutputPattern); err != nil {
-			errs = append(errs, fmt.Errorf("%w: outputPattern: %w", ErrInvalidProfile, err))
-		} else if err := checkPatternExt(p.OutputPattern, p.TargetFormat); err != nil {
-			errs = append(errs, fmt.Errorf("%w: outputPattern: %w", ErrInvalidProfile, err))
-		} else if err := checkPatternTarget(p.OutputPattern, p.TargetFormat); err != nil {
+		if err := ValidateOutputPattern(p.OutputPattern, p.TargetFormat); err != nil {
 			errs = append(errs, fmt.Errorf("%w: outputPattern: %w", ErrInvalidProfile, err))
 		}
+		tokens, _ = patternTokens(p.OutputPattern) // nil after an error, reported above
 	}
 
 	comp, found := findComposition(comps, p.CompositionID)

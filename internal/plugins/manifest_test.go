@@ -248,6 +248,57 @@ func TestValidateManifest_Rules(t *testing.T) {
 		{"preset epub zero geometry ok (D-23)", func(m *plugins.PluginManifest) {
 			m.Contributes.ExportPresets[0].TargetFormat = workspace.FormatEPUB
 			m.Contributes.ExportPresets[0].PageGeometry = workspace.PageGeometry{}
+			m.Contributes.ExportPresets[0].OutputPattern = "exports/{projectSlug}.epub"
+		}, ""},
+		{"preset pattern leaves the project", func(m *plugins.PluginManifest) {
+			m.Contributes.ExportPresets[0].OutputPattern = `../../x.pdf`
+		}, "contributes.exportPresets[0].outputPattern: "},
+		{"preset pattern leaves from inside", func(m *plugins.PluginManifest) {
+			m.Contributes.ExportPresets[0].OutputPattern = `exports/../../x.pdf`
+		}, "contributes.exportPresets[0].outputPattern: "},
+		{"preset pattern absolute", func(m *plugins.PluginManifest) {
+			m.Contributes.ExportPresets[0].OutputPattern = `/tmp/x.pdf`
+		}, "contributes.exportPresets[0].outputPattern: "},
+		{"preset pattern empty", func(m *plugins.PluginManifest) {
+			m.Contributes.ExportPresets[0].OutputPattern = ``
+		}, "contributes.exportPresets[0].outputPattern: "},
+		{"preset pattern unknown token", func(m *plugins.PluginManifest) {
+			m.Contributes.ExportPresets[0].OutputPattern = `{title}.pdf`
+		}, "contributes.exportPresets[0].outputPattern: "},
+		{"preset pattern backslash", func(m *plugins.PluginManifest) {
+			m.Contributes.ExportPresets[0].OutputPattern = `exports\x.pdf`
+		}, "contributes.exportPresets[0].outputPattern: "},
+		{"preset pattern folder", func(m *plugins.PluginManifest) {
+			m.Contributes.ExportPresets[0].OutputPattern = `exports/`
+		}, "contributes.exportPresets[0].outputPattern: "},
+		{"preset pattern extension", func(m *plugins.PluginManifest) {
+			m.Contributes.ExportPresets[0].OutputPattern = `exports/x.epub`
+		}, "contributes.exportPresets[0].outputPattern: "},
+		{"preset pattern reserved", func(m *plugins.PluginManifest) {
+			m.Contributes.ExportPresets[0].OutputPattern = `assets/x.pdf`
+		}, "contributes.exportPresets[0].outputPattern: "},
+		{"preset pattern manifest", func(m *plugins.PluginManifest) {
+			m.Contributes.ExportPresets[0].OutputPattern = `project.luz.json`
+			m.Contributes.ExportPresets[0].TargetFormat = "tex-bundle"
+		}, "contributes.exportPresets[0].outputPattern: "},
+		{"preset pattern node slug ok", func(m *plugins.PluginManifest) {
+			m.Contributes.ExportPresets[0].OutputPattern = `exports/{profileSlug}/{nodeSlug}-{date}.pdf`
+		}, ""},
+		{"preset pattern zip ok", func(m *plugins.PluginManifest) {
+			m.Contributes.ExportPresets[0].OutputPattern = `exports/{projectSlug}.zip`
+			m.Contributes.ExportPresets[0].TargetFormat = "tex-bundle"
+		}, ""},
+		{"preset values of core and of another plugin ok", func(m *plugins.PluginManifest) {
+			m.Contributes.ExportPresets[0].PreambleValues = map[string]any{"core.document_class": "book", "org.other.plugin.size": 1}
+		}, ""},
+		{"preset value without namespace", func(m *plugins.PluginManifest) {
+			m.Contributes.ExportPresets[0].PreambleValues = map[string]any{"core.babel": "english", "babel": "english"}
+		}, `contributes.exportPresets[0].preambleValues: "babel" is not an option id`},
+		{"preset data of another plugin", func(m *plugins.PluginManifest) {
+			m.Contributes.ExportPresets[0].PluginData = workspace.PluginDataMap{ns: {"a": 1}, "org.other.plugin": {"a": 1}}
+		}, `contributes.exportPresets[0].pluginData: must only hold data of the plugin itself, "com.example.cover-studio", got "org.other.plugin"`},
+		{"preset without values and data ok", func(m *plugins.PluginManifest) {
+			m.Contributes.ExportPresets[0].PreambleValues, m.Contributes.ExportPresets[0].PluginData = nil, nil
 		}, ""},
 
 		// structural roles
