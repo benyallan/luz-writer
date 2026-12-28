@@ -95,19 +95,20 @@ func NewService(gen ids.Generator, roles ast.RoleCatalog) *Service {
 
 // Create makes a new project in dir and makes it the active project, closing the previous one.
 //
-// dir must not exist or be an empty directory; otherwise Create returns ErrProjectExists. Create
-// writes the layout of specs/01 §1: nodes/, assets/, preambles/ and exports/, one content node
-// "Untitled" with role "chapter" and its nodes/<id>.ast.json (I-WS-01), a default composition
-// "Full work" (merged, strategy all), and a .gitignore that ignores .luz-workspace.json (UI
-// state, I-WS-02). An empty lang means "pt-BR". The node file is written before
-// project.luz.json (see the Service doc).
+// dir is cleaned first (filepath.Clean), so "missing/../book" is "book". It must not exist or be
+// an empty directory; otherwise Create returns ErrProjectExists. Create writes the layout of
+// specs/01 §1: nodes/, assets/, preambles/ and exports/, one content node "Untitled" with role
+// "chapter" and its nodes/<id>.ast.json (I-WS-01), a default composition "Full work" (merged,
+// strategy all), and a .gitignore that ignores .luz-workspace.json (UI state, I-WS-02). An empty
+// lang means "pt-BR". The node file is written before project.luz.json (see the Service doc).
 //
 // The manifest is validated before the first write, so Create never leaves a project that Open
 // rejects. Missing parents of dir are created too. When Create fails it removes what it created,
 // parents included, so the disk is left as it was found, and the previously active project stays
-// open. Of several Creates on one dir, in this process or another, one succeeds: making nodes/
-// claims the directory, the others get ErrProjectExists, and their cleanup only removes
-// directories that are empty (LW-143).
+// open. A directory in which another program put something meanwhile stays, with what is in it.
+// Of several Creates on one dir, in this process or another, one succeeds: making nodes/ claims
+// the directory, the others get ErrProjectExists, and their cleanup only removes directories
+// that are empty (LW-143).
 func (s *Service) Create(dir, title, lang string) (*workspace.ProjectManifest, error) {
 	if lang == "" {
 		lang = defaultLanguage
@@ -118,6 +119,9 @@ func (s *Service) Create(dir, title, lang string) (*workspace.ProjectManifest, e
 		return nil, fmt.Errorf("workspace: create project: %w", err)
 	}
 
+	if dir != "" { // Clean would make it ".", the working directory
+		dir = filepath.Clean(dir)
+	}
 	createdDirs, err := prepareEmptyDir(dir)
 	var p *project
 	if err == nil {
@@ -135,7 +139,8 @@ func (s *Service) Create(dir, title, lang string) (*workspace.ProjectManifest, e
 }
 
 // createIn writes the new project m into the empty directory dir and returns it, not yet active.
-// On failure it removes every entry it created inside dir.
+// On failure it removes the files it wrote inside dir, and the directories it made if nothing else
+// is in them.
 func (s *Service) createIn(dir string, m *workspace.ProjectManifest) (_ *project, err error) {
 	fsys, err := os.OpenRoot(dir)
 	if err != nil {
@@ -146,9 +151,7 @@ func (s *Service) createIn(dir string, m *workspace.ProjectManifest) (_ *project
 		if err == nil {
 			return
 		}
-		for i := len(created) - 1; i >= 0; i-- {
-			_ = fsys.RemoveAll(created[i])
-		}
+		removeCreated(fsys, created)
 		_ = fsys.Close()
 	}()
 
@@ -165,18 +168,27 @@ func (s *Service) createIn(dir string, m *workspace.ProjectManifest) (_ *project
 
 	p := newProject(dir, fsys, m, s.roles)
 
-	created = append(created, gitignoreFile)
+	// A write that fails leaves no file, so a file is listed only once it is written.
 	if err := fsutil.AtomicWriteFileInRoot(fsys, gitignoreFile, []byte(sessionFile+"\n"), 0o644); err != nil {
 		return nil, fmt.Errorf("workspace: create project: %w", err)
 	}
+	created = append(created, gitignoreFile)
 	if err := p.docs.Create(m.Tree[0].ID); err != nil {
 		return nil, fmt.Errorf("workspace: create project: %w", err)
 	}
-	created = append(created, manifestFile)
+	created = append(created, path.Join(nodesDir, m.Tree[0].ID+nodeFileSuffix))
 	if err := writeManifest(fsys, *m); err != nil {
 		return nil, fmt.Errorf("workspace: create project: %w", err)
 	}
 	return p, nil
+}
+
+// removeCreated removes the files and the empty directories of created (relative to fsys), last
+// first. A directory that holds anything else stays.
+func removeCreated(fsys *os.Root, created []string) {
+	for _, name := range slices.Backward(created) {
+		_ = fsys.Remove(name)
+	}
 }
 
 // newManifest returns the manifest of a new project with one content node and the default
