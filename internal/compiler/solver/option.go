@@ -237,6 +237,13 @@ func scalar(v any) bool {
 	return false
 }
 
+// ValidOptionID reports whether id has the form of an option ID, "<namespace>.<name>". It does
+// not say that such an option exists.
+func ValidOptionID(id string) bool {
+	i := strings.LastIndexByte(id, '.')
+	return i > 0 && validNamespace(id[:i]) && validSegment(id[i+1:])
+}
+
 // validNamespace reports whether ns is one or more dot-separated valid
 // segments, e.g. "core" or "com.example.plugin".
 func validNamespace(ns string) bool {

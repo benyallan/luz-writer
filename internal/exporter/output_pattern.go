@@ -128,6 +128,27 @@ func ResolveOutputPath(projectRoot, pattern string, v PatternVars) (string, erro
 	return out, nil
 }
 
+// ValidateOutputPattern checks what can be known of an outputPattern before its tokens have
+// values: known tokens, a file name of the extension of targetFormat, and a portable path inside
+// the project that is not one of its reserved locations. It returns the first problem; the errors
+// are those of ValidateProfile for outputPattern. ValidateProfile uses it, and so does the
+// manifest of a plugin for its presets, which have no composition yet.
+func ValidateOutputPattern(pattern, targetFormat string) error {
+	if pattern == "" {
+		return fmt.Errorf("%w: pattern is empty", ErrInvalidOutputPattern)
+	}
+	if _, err := patternTokens(pattern); err != nil {
+		return err
+	}
+	if err := checkPatternShape(pattern); err != nil {
+		return err
+	}
+	if err := checkPatternExt(pattern, targetFormat); err != nil {
+		return err
+	}
+	return checkPatternTarget(pattern, targetFormat)
+}
+
 // checkPatternShape returns an error wrapping ErrInvalidOutputPattern when pattern cannot name a
 // file on every OS: it holds a backslash (a separator on Windows, part of a file name elsewhere),
 // or its last segment is empty, "." or "..", so that it names a directory.

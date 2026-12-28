@@ -6,13 +6,16 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"path"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/benyallan/luz-writer/internal/compiler/ast"
 	"github.com/benyallan/luz-writer/internal/compiler/solver"
 	"github.com/benyallan/luz-writer/internal/domain/workspace"
+	"github.com/benyallan/luz-writer/internal/exporter"
 )
 
 // ManifestSchemaVersion is the only plugin.json schemaVersion accepted
@@ -183,7 +186,9 @@ func decodeManifest(b []byte) (PluginManifest, error) {
 //     solver.ValidateOption; ids are unique within their list;
 //   - export presets have a name, a known targetFormat, a solver or
 //     plugin_preset preamble source and, for TeX formats, a valid page
-//     geometry (D-23);
+//     geometry (D-23), an outputPattern that exporter.ValidateOutputPattern
+//     accepts, preambleValues keyed by well-formed option ids, and
+//     pluginData of the plugin itself only;
 //   - panels have a non-empty title and need entrypoints.frontend (D-29).
 func ValidateManifest(m PluginManifest) error {
 	v := &manifestValidator{}
@@ -381,6 +386,20 @@ func (v *manifestValidator) checkPreset(path, pluginID string, p workspace.Expor
 	if p.UsesTeX() {
 		if err := p.PageGeometry.Validate(); err != nil {
 			v.wrap(path+".pageGeometry", err)
+		}
+	}
+	if err := exporter.ValidateOutputPattern(p.OutputPattern, p.TargetFormat); err != nil {
+		v.wrap(path+".outputPattern", err)
+	}
+	// Whether the options exist is seen when the preset is cloned: they may be of another plugin.
+	for _, id := range slices.Sorted(maps.Keys(p.PreambleValues)) {
+		if !solver.ValidOptionID(id) {
+			v.add(path+".preambleValues", "%q is not an option id (<namespace>.<name>)", id)
+		}
+	}
+	for _, id := range slices.Sorted(maps.Keys(p.PluginData)) {
+		if id != pluginID {
+			v.add(path+".pluginData", "must only hold data of the plugin itself, %q, got %q", pluginID, id)
 		}
 	}
 }
