@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -118,6 +119,80 @@ func TestParseManifest_RejectsMalformedInput(t *testing.T) {
 	}
 }
 
+// A manifest has one reading: Go's decoder would take the last duplicate and ignore the case of a
+// field name, JSON.parse would not (LW-138).
+func TestParseManifest_RejectsAmbiguousKeys(t *testing.T) {
+	t.Parallel()
+	valid := string(readFixture(t, "valid.json"))
+	cases := []struct{ name, old, new, want string }{
+		{"top-level duplicate", `"name": "Cover Studio",`, `"name": "Cover Studio", "name": "Cover Studio",`, "name: duplicate key"},
+		{"duplicate written with an escape", `"name": "Cover Studio",`, `"name": "Cover Studio", "n\u0061me": "Other",`, "name: duplicate key"},
+		{"top-level case", `"schemaVersion"`, `"SCHEMAVERSION"`, `SCHEMAVERSION: key must be written "schemaVersion"`},
+		{"id in capitals", `"id": "com.example.cover-studio",`, `"ID": "com.example.cover-studio",`, `ID: key must be written "id"`},
+		{"both spellings", `"id": "com.example.cover-studio",`, `"id": "com.example.cover-studio", "Id": "com.example.other",`, `Id: key must be written "id"`},
+		{"letter that folds to ASCII", `"sku"`, `"\u017fku"`, `pricing.ſku: key must be written "sku"`},
+		{"nested object", `"model": "paid",`, `"Model": "paid",`, `pricing.Model: key must be written "model"`},
+		{"object in a list", `"slug": "a5-novel",`, `"slug": "a5-novel", "slug": "b",`, "contributes.exportPresets[0].slug: duplicate key"},
+		{"struct below a list", `"bleedMm"`, `"bleedMM"`, `contributes.exportPresets[0].pageGeometry.bleedMM: key must be written "bleedMm"`},
+		{"list in a list", `"value": "3"`, `"Value": "3"`, `contributes.propertySchemas[0].options[1].Value: key must be written "value"`},
+		{"behind a pointer", `"equals": true`, `"Equals": true`, `contributes.propertySchemas[0].visibleWhen.Equals: key must be written "equals"`},
+		{"map key", `"*": "`, `"*": "", "*": "`, "contributes.preambleOptions[0].emitByEngine.*: duplicate key"},
+		{"free-form data", `"spine": "auto"`, `"spine": "auto", "deep": [{"a": 1, "a": 2}]`,
+			"contributes.exportPresets[0].pluginData.com.example.cover-studio.deep[0].a: duplicate key"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			b := strings.Replace(valid, tc.old, tc.new, 1)
+			if b == valid {
+				t.Fatalf("fixture lacks %q", tc.old)
+			}
+			_, err := plugins.ParseManifest([]byte(b))
+			assertInvalid(t, err, plugins.ErrInvalidManifest.Error()+": "+tc.want)
+		})
+	}
+}
+
+// Keys of free-form data are not fields: two that differ in case are two keys. The same key may
+// also be used in two different objects.
+func TestParseManifest_FreeFormKeysKeepTheirCase(t *testing.T) {
+	t.Parallel()
+	b := strings.Replace(string(readFixture(t, "valid.json")), `"spine": "auto"`,
+		`"spine": "auto", "Spine": 1, "ID": "x", "list": [{"id": 1}, {"id": 2}]`, 1)
+	m, err := plugins.ParseManifest([]byte(b))
+	if err != nil {
+		t.Fatal(err)
+	}
+	data := m.Contributes.ExportPresets[0].PluginData["com.example.cover-studio"]
+	if len(data) != 4 || data["spine"] != "auto" || data["ID"] != "x" {
+		t.Fatalf("pluginData = %#v", data)
+	}
+}
+
+// Nesting that encoding/json refuses fails before the keys are walked.
+func TestParseManifest_RejectsDeepNesting(t *testing.T) {
+	t.Parallel()
+	const depth = 1_000_000
+	b := []byte(`{"id":` + strings.Repeat("[", depth) + strings.Repeat("]", depth) + `}`)
+	_, err := plugins.ParseManifest(b)
+	assertInvalid(t, err, "exceeded max depth")
+}
+
+// A long key above many levels must not be copied once per level: that would take gigabytes.
+func TestParseManifest_LongKeyAboveDeepNesting(t *testing.T) {
+	const depth = 9_000
+	key := strings.Repeat("k", 1<<20)
+	b := []byte(`{"` + key + `":` + strings.Repeat("[", depth) + strings.Repeat("]", depth) + `}`)
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	_, err := plugins.ParseManifest(b)
+	runtime.ReadMemStats(&after)
+	assertInvalid(t, err, "unknown field")
+	if got := after.TotalAlloc - before.TotalAlloc; got > 200<<20 {
+		t.Fatalf("allocated %d MiB", got>>20)
+	}
+}
+
 func assertInvalid(t *testing.T, err error, want string) {
 	t.Helper()
 	if err == nil {
@@ -206,6 +281,8 @@ func TestValidateManifest_Rules(t *testing.T) {
 		{"entry double slash", func(m *plugins.PluginManifest) { m.Entrypoints.Backend = "dist//backend.js" }, "entrypoints.backend: must be a clean relative file path"},
 		{"entry dot", func(m *plugins.PluginManifest) { m.Entrypoints.Backend = "." }, "entrypoints.backend: must be a clean relative file path"},
 		{"entry trailing slash", func(m *plugins.PluginManifest) { m.Entrypoints.Backend = "dist/" }, "entrypoints.backend: must be a clean relative file path"},
+		{"entry spaces", func(m *plugins.PluginManifest) { m.Entrypoints.Backend = "  " }, "entrypoints.backend: must not be blank"},
+		{"entry tab", func(m *plugins.PluginManifest) { m.Entrypoints.Frontend = "\t" }, "entrypoints.frontend: must not be blank"},
 		{"entry NUL", func(m *plugins.PluginManifest) { m.Entrypoints.Backend = "dist/a\x00.js" }, "entrypoints.backend: must not contain NUL"},
 		{"entry dots in name ok", func(m *plugins.PluginManifest) { m.Entrypoints.Backend = "dist/..backend.js" }, ""},
 		{"entries absent", func(m *plugins.PluginManifest) {
