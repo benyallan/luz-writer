@@ -289,3 +289,17 @@ func TestPackageOrderRule_SolverOutputIsClean(t *testing.T) {
 		}
 	}
 }
+
+// LW-156: names and options in `^^` notation.
+func TestPackageOrderRule_EncodedNames(t *testing.T) {
+	assertOrd(t, checkOrd("\\usepackage{hyper^^72ef}\n\\usepackage{geo^^6detry}\n\\usepackage[normal^^65m]{ulem}"), []ordHit{
+		{SeverityWarning, 2, 1, "package geometry is loaded after hyperref", "load geometry before hyperref"},
+	})
+	assertOrd(t, checkOrd("\\usepackage{hyperref}\n\\usepackage{geo^^zmetry}\n\\usepackage{geometr^^}"), nil)
+	// Only pdflatex does not read ^^^^xxxx.
+	src := "\\usepackage{hyperref}\n\\usepackage{geo^^^^006detry}"
+	assertOrd(t, checkOrd(src), []ordHit{
+		{SeverityWarning, 2, 1, "package geometry is loaded after hyperref", "load geometry before hyperref"},
+	})
+	assertOrd(t, PackageOrderRule{}.Check(Input{EngineID: "pdflatex", FilePath: "preambles/custom.tex", Source: src}), nil)
+}

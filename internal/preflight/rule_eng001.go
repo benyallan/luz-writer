@@ -108,7 +108,7 @@ func (EngineCompatRule) Check(in Input) []PreFlightDiagnostic {
 	var declared map[rune]bool
 	if checkChars {
 		var cjk bool
-		cjk, declared = unicodeSetup(toks)
+		cjk, declared = unicodeSetup(toks, eng.ID)
 		checkChars = !cjk
 	}
 	lastCharLine := 0  // last line with a character diagnostic
@@ -120,7 +120,7 @@ func (EngineCompatRule) Check(in Input) []PreFlightDiagnostic {
 		case Command:
 			switch t.Value {
 			case `\begin`, `\end`:
-				if _, names, ok := packageArgs(toks, i+1); ok && len(names) == 1 {
+				if _, names, ok := packageArgs(toks, i+1, eng.ID); ok && len(names) == 1 {
 					begin := t.Value == `\begin`
 					switch names[0] {
 					case "comment":
@@ -139,7 +139,7 @@ func (EngineCompatRule) Check(in Input) []PreFlightDiagnostic {
 					}
 				}
 			case `\usepackage`, `\RequirePackage`:
-				opts, names, ok := packageArgs(toks, i+1)
+				opts, names, ok := packageArgs(toks, i+1, eng.ID)
 				if !ok {
 					continue
 				}
@@ -373,7 +373,7 @@ func runTokens(toks []Token, engineID string) []Token {
 			}
 			stack = append(stack, open{start: i, alt: -1, group: group, maybe: !redefined[name]})
 		case name == `\begin`:
-			if _, names, ok := packageArgs(toks, i+1); ok && slices.Contains(names, "comment") {
+			if _, names, ok := packageArgs(toks, i+1, engineID); ok && slices.Contains(names, "comment") {
 				unsure()
 			}
 		case name == `\else`, name == `\fi`, name == `\repeat`:
@@ -415,7 +415,7 @@ func runTokens(toks []Token, engineID string) []Token {
 // given to `\newunicodechar{<char>}` or `\DeclareUnicodeCharacter{<hex>}`.
 // Order does not matter: a declaration anywhere in the source exempts the
 // character everywhere.
-func unicodeSetup(toks []Token) (cjk bool, declared map[rune]bool) {
+func unicodeSetup(toks []Token, engineID string) (cjk bool, declared map[rune]bool) {
 	declared = map[rune]bool{}
 	for i, t := range toks {
 		if t.Kind != Command {
@@ -423,7 +423,7 @@ func unicodeSetup(toks []Token) (cjk bool, declared map[rune]bool) {
 		}
 		switch t.Value {
 		case `\usepackage`, `\RequirePackage`:
-			if _, names, ok := packageArgs(toks, i+1); ok {
+			if _, names, ok := packageArgs(toks, i+1, engineID); ok {
 				for _, n := range names {
 					if n == "CJK" || n == "CJKutf8" {
 						cjk = true
@@ -431,7 +431,7 @@ func unicodeSetup(toks []Token) (cjk bool, declared map[rune]bool) {
 				}
 			}
 		case `\newunicodechar`:
-			if _, args, ok := packageArgs(toks, i+1); ok {
+			if _, args, ok := packageArgs(toks, i+1, engineID); ok {
 				for _, a := range args {
 					for _, r := range a {
 						declared[r] = true
@@ -439,7 +439,7 @@ func unicodeSetup(toks []Token) (cjk bool, declared map[rune]bool) {
 				}
 			}
 		case `\DeclareUnicodeCharacter`:
-			if _, args, ok := packageArgs(toks, i+1); ok && len(args) == 1 {
+			if _, args, ok := packageArgs(toks, i+1, engineID); ok && len(args) == 1 {
 				if v, err := strconv.ParseUint(args[0], 16, 32); err == nil {
 					declared[rune(v)] = true
 				}
@@ -456,8 +456,13 @@ func unicodeSetup(toks []Token) (cjk bool, declared map[rune]bool) {
 // comma-separated package names. ok is false when the names argument is
 // missing or not literal text (a command inside it), as nothing can be
 // matched then.
-func packageArgs(toks []Token, i int) (opts string, names []string, ok bool) {
-	i, rest := skipArgSpace(toks, i, "")
+//
+// `^^` notation is decoded as engineID does (see decodeCarets), so
+// "geo^^6detry" is geometry, and an encoded comma, space or bracket
+// separates what it separates in TeX.
+func packageArgs(toks []Token, i int, engineID string) (opts string, names []string, ok bool) {
+	decode := func(s string) string { return decodeCarets(s, engineID) }
+	i, rest := skipArgSpaceIn(toks, i, "", decode)
 	if strings.HasPrefix(rest, "[") {
 		// Collect the options up to the first `]` outside braces.
 		var b strings.Builder
@@ -491,7 +496,7 @@ func packageArgs(toks []Token, i int) (opts string, names []string, ok bool) {
 				b.WriteByte('}')
 				s = ""
 			case Text:
-				s = t.Value
+				s = decode(t.Value)
 			case Command:
 				b.WriteString(t.Value)
 				s = ""
@@ -500,7 +505,7 @@ func packageArgs(toks []Token, i int) (opts string, names []string, ok bool) {
 			}
 		}
 		opts = b.String()
-		i, rest = skipArgSpace(toks, i, rest)
+		i, rest = skipArgSpaceIn(toks, i, rest, decode)
 	}
 	if rest != "" || i >= len(toks) || toks[i].Kind != BeginGroup {
 		return "", nil, false
@@ -510,7 +515,7 @@ func packageArgs(toks []Token, i int) (opts string, names []string, ok bool) {
 	for ; i < len(toks); i++ {
 		switch toks[i].Kind {
 		case Text:
-			b.WriteString(toks[i].Value)
+			b.WriteString(decode(toks[i].Value))
 		case Comment:
 		case EndGroup:
 			for _, n := range strings.Split(b.String(), ",") {
@@ -526,12 +531,46 @@ func packageArgs(toks []Token, i int) (opts string, names []string, ok bool) {
 	return "", nil, false
 }
 
+// decodeCarets returns s, the text of a Text token, with its `^^` notation
+// decoded as the lexer does. pdflatex reads bytes: it has no `^^^^xxxx`, and
+// `^^c3^^a9` is é there and two characters on the other engines. An encoded
+// line break does not end the line, as a real one does, so it becomes U+FFFD,
+// which no name holds. Malformed notation is left as it is.
+func decodeCarets(s, engineID string) string {
+	if !strings.Contains(s, "^^") {
+		return s
+	}
+	l := &lexer{src: s, eightBit: engineID == engines.EnginePDFLaTeX}
+	var b strings.Builder
+	for p := 0; p < len(s); {
+		c, next, enc := l.char(p)
+		switch {
+		case !enc:
+			b.WriteString(s[p:next])
+		case c == '\r' || c == '\n':
+			b.WriteRune(utf8.RuneError)
+		case l.eightBit:
+			b.WriteByte(byte(c))
+		default:
+			b.WriteRune(c)
+		}
+		p = next
+	}
+	return b.String()
+}
+
 // skipArgSpace skips the space TeX ignores before a macro argument:
 // spaces, tabs, comments and at most one line break. rest is the unread
 // tail of the previous Text token (empty when none); it is consumed first.
 // The result is the index of the next unread token and the unread tail of
 // the last Text token read ("" when it was consumed entirely).
 func skipArgSpace(toks []Token, i int, rest string) (int, string) {
+	return skipArgSpaceIn(toks, i, rest, func(s string) string { return s })
+}
+
+// skipArgSpaceIn is skipArgSpace on the text that decode gives for each Text
+// token. rest is decoded already.
+func skipArgSpaceIn(toks []Token, i int, rest string, decode func(string) string) (int, string) {
 	breaks := 0
 	for {
 		for len(rest) > 0 {
@@ -558,7 +597,7 @@ func skipArgSpace(toks []Token, i int, rest string) (int, string) {
 		}
 		switch toks[i].Kind {
 		case Text:
-			rest = toks[i].Value
+			rest = decode(toks[i].Value)
 			i++
 		case Comment:
 			i++

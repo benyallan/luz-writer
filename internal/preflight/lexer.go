@@ -208,6 +208,8 @@ type lexer struct {
 	verbConfig bool
 	// raw is set by LexRaw: nothing is verbatim.
 	raw bool
+	// eightBit is set to decode as pdflatex does (see decodeCarets).
+	eightBit bool
 
 	inText            bool
 	textPos           int
@@ -245,7 +247,7 @@ func (l *lexer) char(p int) (rune, int, bool) {
 	enc := false
 	for c == '^' && next+1 < len(s) && s[next] == '^' {
 		switch {
-		case next+6 < len(s) && s[next+1] == '^' && s[next+2] == '^' &&
+		case !l.eightBit && next+6 < len(s) && s[next+1] == '^' && s[next+2] == '^' &&
 			isHex(s[next+3]) && isHex(s[next+4]) && isHex(s[next+5]) && isHex(s[next+6]):
 			c, next = hexVal(s[next+3:next+7]), next+7
 		case next+2 < len(s) && isHex(s[next+1]) && isHex(s[next+2]):

@@ -503,3 +503,64 @@ func TestEngineCompatRule_LuaInLuacode(t *testing.T) {
 	src := "\\begin{luacode}\n\\directlua{x()}\n\\end{luacode}\n\\directlua{y()}\n"
 	assertEng(t, checkEng("xelatex", src), []engHit{{1, 1, "luacode"}, {4, 1, `\directlua`}})
 }
+
+// LW-156: `^^` notation in the arguments of \usepackage is read as TeX reads it. The expected names
+// were checked with the three engines.
+func TestPackageArgs_CaretNotation(t *testing.T) {
+	const pdf, uni = "pdflatex", "lualatex"
+	cases := []struct {
+		src, engine string
+		opts        string
+		names       []string // nil: not literal
+	}{
+		{`{fonts^^70ec}`, pdf, "", []string{"fontspec"}},
+		{`{^^66ontspec}`, uni, "", []string{"fontspec"}},
+		{`{luz^^0}`, pdf, "", []string{"luzp"}},
+		{`{luz^^5e^70}`, uni, "", []string{"luzp"}},
+		{`{luz^^^^0070}`, uni, "", []string{"luzp"}},
+		{`{luz^^^^0070}`, "xelatex", "", []string{"luzp"}},
+		{`{luz^^^^0070}`, "", "", []string{"luzp"}},
+		{`{luz^^^^0070}`, pdf, "", []string{"luz\x1e^0070"}},
+		{`{a^^2cb}`, pdf, "", []string{"a", "b"}},
+		{`{^^20a^^20,^^Ib}`, pdf, "", []string{"a", "b"}},
+		{`^^20{a}`, pdf, "", []string{"a"}},
+		{`^^5bT^^31^^5d^^20{fontenc}`, uni, "T1", []string{"fontenc"}},
+		{`[{^^5d}]{a}`, uni, "{]}", []string{"a"}},
+		{`{^^e9}`, uni, "", []string{"é"}},
+		{`{^^c3^^a9}`, pdf, "", []string{"é"}},
+		{`{^^c3^^a9}`, uni, "", []string{"Ã©"}},
+		// An encoded line break is not the end of a line.
+		{`{a^^J}`, uni, "", []string{"a\uFFFD"}},
+		{`^^J{a}`, uni, "", nil},
+		// Malformed or cut short.
+		{`{luz^^}p}`, uni, "", []string{"luz=p"}},
+		{`{luz^^zz}`, uni, "", []string{"luz:z"}},
+		{`{luz^^7}`, uni, "", []string{"luzw"}},
+		{"{luz^^\n}", uni, "", []string{"luz^^"}},
+		{`{luz^^é}`, uni, "", []string{"luz^^é"}},
+		{`{luz^p}`, uni, "", []string{"luz^p"}},
+		{`{luz^^`, uni, "", nil},
+		{`^^`, uni, "", nil},
+	}
+	for _, c := range cases {
+		opts, names, ok := packageArgs(Lex(`\usepackage`+c.src), 1, c.engine)
+		if ok != (c.names != nil) || opts != c.opts || !slices.Equal(names, c.names) {
+			t.Errorf("%s on %q: got %q %q %v, want %q %q", c.src, c.engine, opts, names, ok, c.opts, c.names)
+		}
+	}
+}
+
+func TestEngineCompatRule_EncodedPackageNames(t *testing.T) {
+	src := "\\usepackage{fonts^^70ec}\n\\usepackage{luaco^^64e}\n\\usepackage[T^^31]{font^^65nc}"
+	assertEng(t, EngineCompatRule{}.Check(Input{EngineID: "pdflatex", FilePath: "preambles/custom.tex", Source: src}), []engHit{
+		{1, 1, "fontspec needs OpenType fonts"},
+		{2, 1, "luacode needs Lua"},
+	})
+	assertEng(t, EngineCompatRule{}.Check(Input{EngineID: "lualatex", FilePath: "preambles/custom.tex", Source: src}), []engHit{
+		{3, 1, "fontenc with T1 encoding"},
+	})
+	// The bytes of 中 in a declaration, and an encoded CJK package.
+	for _, src := range []string{"\\newunicodechar{^^e4^^b8^^ad}{x}\n中", "\\usepackage{CJ^^4butf8}\n中"} {
+		assertEng(t, EngineCompatRule{}.Check(Input{EngineID: "pdflatex", FilePath: "preambles/custom.tex", Source: src}), nil)
+	}
+}
