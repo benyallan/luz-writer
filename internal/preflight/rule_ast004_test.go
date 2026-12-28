@@ -524,8 +524,8 @@ func TestAssetRule_IncludePDFMergeEntries(t *testing.T) {
 		`\includepdfmerge{assets/a,1-2-3}`,                    // 5: not a range, so a file, missing
 		`\includepdfmerge{docs/c,last}`,                       // 6: no extension: c.pdf, then c
 		`\includepdfmerge{assets/{a},{1,2},` + secret + `}`,   // 7: braces join, so {1,2} is the file "1,2", as in pdfpages
-		`\includepdfmerge{assets/a, \jobname, /etc/passwd}`,   // 8: a macro stops the list
-		`\includepdfmerge{/abs.pdf, \foo{x}, /etc/passwd}`,    // 9: entries before the macro are checked
+		`\includepdfmerge{assets/a, \jobname, /etc/passwd}`,   // 8: a macro entry is skipped, not the next one
+		`\includepdfmerge{/abs.pdf, \foo{x}, /etc/passwd}`,    // 9: likewise, before and after it
 		`\includepdfmerge{assets/a,%`, `  ../q.pdf}`,          // 10-11: comments ignored, the list spans lines
 		`\includepdfmerge{assets/a,^^2e^^2e/r.pdf,/etc/passwd}`,       // 12: ^^ is reported, then reading stops
 		`\includepdfmerge{#1,/etc/passwd}`,                            // 13: a macro parameter stops the list
@@ -540,7 +540,9 @@ func TestAssetRule_IncludePDFMergeEntries(t *testing.T) {
 		{astTex, 5, 1, `\includepdfmerge file "1-2-3" not found`},
 		{astTex, 7, 1, `\includepdfmerge file "1,2" not found (tried "1,2.pdf", "1,2")`},
 		{astTex, 7, 1, `\includepdfmerge file "` + secret + `.pdf" is outside project`},
+		{astTex, 8, 1, `\includepdfmerge file "/etc/passwd.pdf" is outside project`},
 		{astTex, 9, 1, `\includepdfmerge file "/abs.pdf.pdf" is outside project`},
+		{astTex, 9, 1, `\includepdfmerge file "/etc/passwd.pdf" is outside project`},
 		{astTex, 10, 1, `\includepdfmerge file "../q.pdf.pdf" is outside project`},
 		{astTex, 12, 1, `\includepdfmerge file argument "^^2e^^2e/r.pdf" uses ^^ notation`},
 		{astTex, 14, 1, `\includepdfmerge file "../s.pdf" is outside project`},
@@ -559,8 +561,25 @@ func TestMergeEntries(t *testing.T) {
 		{`\includepdfmerge{a,{1,2}}`, []string{"a", "1,2"}},
 		{`\includepdfmerge{a,last-,-3,x/1-2}`, []string{"a", "x/1-2"}},
 		{`\includepdfmerge{}`, nil},
-		{`\includepdfmerge{a,\x,b}`, []string{"a"}},
-		{`\includepdfmerge{a\x,b}`, nil},
+		// LW-180: a macro hides its own entry, and whether a later "1" is a file or a page.
+		{`\includepdfmerge{a.pdf,\empty,../x.pdf}`, []string{"a.pdf", "../x.pdf"}},
+		{`\includepdfmerge{a\x,b}`, []string{"b"}},
+		{`\includepdfmerge{\x,1,b,2}`, []string{"b"}},
+		{`\includepdfmerge{\x{p,q},b}`, []string{"b"}},
+		{`\includepdfmerge{a,{\x},b}`, []string{"a", "b"}},
+		{`\includepdfmerge{a,#1,b}`, []string{"a"}},
+		{`\includepdfmerge{a,\x#1,b}`, []string{"a"}},
+		{`\includepdfmerge{a,\x^^2cb,c}`, []string{"a", "^^2cb"}},
+		// LW-180: spaces as TeX reads them. An entry ends at the first one.
+		{"\\includepdfmerge{a,\n  b\t,\r\nc\n}", []string{"a", "b", "c"}},
+		{"\\includepdfmerge{my file.pdf,a\nb,1\n2}", []string{"my", "a"}},
+		{"\\includepdfmerge{a \\x,b}", []string{"a", "b"}},
+		{"\\includepdfmerge{\\x a,b}", []string{"b"}},
+		{"\\includepdfmerge{{a \\x},b}", []string{"a", "b"}},
+		{"\\includepdfmerge{\u00a0a\u00a0,b}", []string{"\u00a0a\u00a0", "b"}},
+		{"\\includepdfmerge{a%c\n  b,%\nc}", []string{"ab", "c"}},
+		{`\includepdfmerge{{my f}.pdf,{my f}, {my f}}`, []string{"my f.pdf", "my", "my f"}},
+		{`\includepdfmerge{{a}{b c},{},{ },{{my f}}}`, []string{"ab c", "my f"}},
 		{`\includepdfmerge x`, nil},
 		{`\includepdfmerge[nup=2x2]{a}`, []string{"a"}},
 	}
@@ -593,6 +612,32 @@ func TestAssetRule_AbsoluteSymlinkInsideProject(t *testing.T) {
 		if strings.Contains(d.Message, "escapes") || d.Suggestion != astAbsLinkSuggestion {
 			t.Errorf("message %q, suggestion %q", d.Message, d.Suggestion)
 		}
+	}
+}
+
+// LW-180: a relative symlink on the way to an absolute one gets the same message, which names the
+// absolute one.
+func TestAssetRule_RelativeSymlinkToAnAbsoluteOne(t *testing.T) {
+	root := astProject(t, "real/sub/fig.png", "assets/")
+	astSymlink(t, root, "links/abs", filepath.Join(root, "real"))
+	astSymlink(t, root, "assets/rel", "../links/./abs")
+	astSymlink(t, root, "assets/again", "rel/sub")
+	astSymlink(t, root, "assets/plain", "../real/sub")
+	astSymlink(t, root, "real/sub/abs.png", filepath.Join(root, "real", "sub", "fig.png"))
+	assertAst(t, checkAstTex(root, "\\includegraphics{assets/again/fig.png}\n\\includegraphics{assets/plain/abs.png}"), []astHit{
+		{astTex, 1, 1, `\includegraphics file "assets/again/fig.png" goes through the symlink "links/abs", whose target is an absolute path`},
+		{astTex, 2, 1, `\includegraphics file "assets/plain/abs.png" goes through the symlink "real/sub/abs.png", whose target is an absolute path`},
+	})
+
+	// A loop ends. SafeJoin refuses one before, unless it appears in between.
+	astSymlink(t, root, "assets/loop.png", "loop.png")
+	r := &assetResolver{rootPath: root}
+	defer r.close()
+	if _, err := r.resolve("real/sub/fig.png"); err != nil {
+		t.Fatal(err)
+	}
+	if link, ok := r.absoluteLink(filepath.Join("assets", "loop.png")); ok {
+		t.Errorf("a loop has the absolute link %q", link)
 	}
 }
 
