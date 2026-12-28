@@ -28,6 +28,20 @@ with SCAD. Newest batch first. Update it at the end of every batch, in a few lin
 
 ## Batches
 
+### Batch 43: 2026-12-28 (00:57 to 01:20), export presets of plugins and a false warning
+- **PRs:** #309, #310 (2 code; +147 / -16)
+- **Cards closed:** LW-139, LW-310; new: LW-311
+- **Decisions:** the presets of a plugin follow the same path rule as the profiles of a project, taken out of `ValidateProfile` instead
+  of copied. That touched more files than the card listed.
+- **Challenges and reviews:** both approved first time with no findings; 9 mutations, all caught.
+  - The reviewer compared old and new code on 20,000 random option catalogs and 400,000 random profiles: only the false warnings
+    changed, and no accepted path left the project.
+  - The first CI run of #309 failed on Windows in a test of another package: it saves while the project is opened again every 5 ms, and
+    there no save was accepted, so it had nothing to check. Only that job was repeated, and it passed; LW-311 is to mend the test.
+- **Effort:** about 23 min of wall-clock time, mostly waiting for CI; 1 human prompt; 40 API calls; output 28 k / cache write 0.42 M /
+  cache read 7.5 M
+- **Not verified:** the app cannot load plugins yet, so neither change can be seen in it; the cause of the Windows failure is a guess
+
 ### Batch 42: 2026-12-28 (00:47 to 00:56), limits of an option and solver warnings in the export
 - **PRs:** #305, #306 (2 code; +264 / -41), #307 (contract; +2 / -1)
 - **Cards closed:** LW-308, LW-309; new: LW-310
