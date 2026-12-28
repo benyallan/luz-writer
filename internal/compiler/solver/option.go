@@ -178,7 +178,7 @@ func ValidateOption(o PreambleOption) error {
 // first failure, in the order of the engine IDs, with its engine.
 func checkTemplates(o PreambleOption) (engine string, err error) {
 	var values []any
-	if _, err := NormalizeValue(o, o.DefaultValue); err == nil || isActiveValue(o.DefaultValue) {
+	if !noDefault(o) {
 		values = append(values, o.DefaultValue)
 	}
 	if o.Control == ControlSelect {
@@ -197,6 +197,13 @@ func checkTemplates(o PreambleOption) (engine string, err error) {
 		}
 	}
 	return "", nil
+}
+
+// noDefault reports whether the DefaultValue of o means "no value": nil, or "" where the control
+// takes no empty string. The option is then off until it is given one.
+func noDefault(o PreambleOption) bool {
+	_, err := NormalizeValue(o, o.DefaultValue)
+	return err != nil && !isActiveValue(o.DefaultValue)
 }
 
 // scalar reports whether v is nil, a bool, a string (json.Number too) or a number.
