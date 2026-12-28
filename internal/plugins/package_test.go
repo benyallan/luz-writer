@@ -505,6 +505,17 @@ func TestReadPackage_RejectsZipBombs(t *testing.T) {
 		t.Parallel()
 		mustReject(t, signedWith(t, entry{name: "big.bin", data: zeros(plugins.MaxEntrySize + 1), method: zip.Deflate}), trustTestKey())
 	})
+	t.Run("manifest over its own limit", func(t *testing.T) {
+		t.Parallel()
+		// Correctly signed: only the size is wrong.
+		files := validFiles(t)
+		m := files[plugins.ManifestFile]
+		files[plugins.ManifestFile] = append(m, bytes.Repeat([]byte(" "), plugins.MaxManifestSize+1-len(m))...)
+		err := mustReject(t, buildZip(t, entriesOf(files, sign(testKey, files))), trustTestKey())
+		if !strings.Contains(err.Error(), "plugin.json has 1048577 bytes") {
+			t.Fatalf("err = %v, want the size of plugin.json", err)
+		}
+	})
 	t.Run("entries over the total limit", func(t *testing.T) {
 		t.Parallel()
 		n := plugins.MaxUncompressedSize/3 + 1

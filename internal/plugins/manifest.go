@@ -136,7 +136,8 @@ type Entrypoints struct {
 // (pricing.offlineGraceDays) and validates the result with ValidateManifest.
 // Unknown fields, trailing data, duplicate object keys and keys that match a
 // field only when case is ignored are rejected, so that Go and JSON.parse
-// read the same manifest. Every failure wraps ErrInvalidManifest.
+// read the same manifest, and so is a manifest of more than MaxManifestSize
+// bytes. Every failure wraps ErrInvalidManifest.
 func ParseManifest(b []byte) (PluginManifest, error) {
 	m, err := decodeManifest(b)
 	if err != nil {
@@ -151,6 +152,9 @@ func ParseManifest(b []byte) (PluginManifest, error) {
 // decodeManifest is ParseManifest without ValidateManifest, which renders the templates of the
 // preamble options: nothing in b is run or checked here.
 func decodeManifest(b []byte) (PluginManifest, error) {
+	if len(b) > MaxManifestSize {
+		return PluginManifest{}, fmt.Errorf("%w: %s has %d bytes, limit is %d", ErrInvalidManifest, ManifestFile, len(b), MaxManifestSize)
+	}
 	// The raw value is read first: it is then known to be well formed and nested no deeper than
 	// encoding/json allows, which bounds the recursion of keyChecker.
 	var raw json.RawMessage

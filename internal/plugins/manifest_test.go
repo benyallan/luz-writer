@@ -172,7 +172,7 @@ func TestParseManifest_FreeFormKeysKeepTheirCase(t *testing.T) {
 // Nesting that encoding/json refuses fails before the keys are walked.
 func TestParseManifest_RejectsDeepNesting(t *testing.T) {
 	t.Parallel()
-	const depth = 1_000_000
+	const depth = 400_000 // the manifest stays below MaxManifestSize
 	b := []byte(`{"id":` + strings.Repeat("[", depth) + strings.Repeat("]", depth) + `}`)
 	_, err := plugins.ParseManifest(b)
 	assertInvalid(t, err, "exceeded max depth")
@@ -181,7 +181,7 @@ func TestParseManifest_RejectsDeepNesting(t *testing.T) {
 // A long key above many levels must not be copied once per level: that would take gigabytes.
 func TestParseManifest_LongKeyAboveDeepNesting(t *testing.T) {
 	const depth = 9_000
-	key := strings.Repeat("k", 1<<20)
+	key := strings.Repeat("k", 1<<19)
 	b := []byte(`{"` + key + `":` + strings.Repeat("[", depth) + strings.Repeat("]", depth) + `}`)
 	var before, after runtime.MemStats
 	runtime.ReadMemStats(&before)
@@ -190,6 +190,27 @@ func TestParseManifest_LongKeyAboveDeepNesting(t *testing.T) {
 	assertInvalid(t, err, "unknown field")
 	if got := after.TotalAlloc - before.TotalAlloc; got > 200<<20 {
 		t.Fatalf("allocated %d MiB", got>>20)
+	}
+}
+
+// White space counts: the limit is on the bytes of the file. One byte more is refused before
+// anything is decoded, so even a file that is not JSON gets the size error.
+func TestParseManifest_SizeLimit(t *testing.T) {
+	t.Parallel()
+	valid := readFixture(t, "valid.json")
+	full := append(valid, bytes.Repeat([]byte(" "), plugins.MaxManifestSize-len(valid))...)
+	if _, err := plugins.ParseManifest(full); err != nil {
+		t.Fatalf("a manifest of exactly the limit: %v", err)
+	}
+	for name, b := range map[string][]byte{
+		"valid JSON": append(full, ' '),
+		"not JSON":   bytes.Repeat([]byte("x"), plugins.MaxManifestSize+1),
+	} {
+		_, err := plugins.ParseManifest(b)
+		if err == nil {
+			t.Fatalf("%s: one byte over the limit was accepted", name)
+		}
+		assertInvalid(t, err, "plugin.json has 1048577 bytes, limit is 1048576")
 	}
 }
 
