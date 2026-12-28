@@ -15,6 +15,7 @@ import (
 
 	"github.com/benyallan/luz-writer/internal/compiler/ast"
 	"github.com/benyallan/luz-writer/internal/compiler/solver"
+	"github.com/benyallan/luz-writer/internal/domain/namespace"
 	"github.com/benyallan/luz-writer/internal/domain/workspace"
 	"github.com/benyallan/luz-writer/internal/exporter"
 )
@@ -343,7 +344,7 @@ func (v *manifestValidator) check(m PluginManifest) {
 	if m.SchemaVersion != ManifestSchemaVersion {
 		v.add("schemaVersion", "must be %q, got %q", ManifestSchemaVersion, m.SchemaVersion)
 	}
-	idOK := validPluginID(m.ID)
+	idOK := namespace.ValidPluginID(m.ID)
 	if !idOK {
 		v.add("id", "must be reverse-DNS (two or more dot-separated [a-z0-9-]+ segments), got %q", m.ID)
 	}
@@ -541,7 +542,7 @@ func (v *manifestValidator) checkPreset(path, pluginID string, p workspace.Expor
 // [a-z0-9-]+ segment, and unique among seen.
 func (v *manifestValidator) checkOwnedID(path, pluginID, s string, seen map[string]string) {
 	name, ok := strings.CutPrefix(s, pluginID+".")
-	if !ok || !validSegment(name) {
+	if !ok || !namespace.ValidSegment(name) {
 		v.add(path, "must be %q followed by one [a-z0-9-]+ segment, got %q", pluginID+".", s)
 		return
 	}
@@ -550,40 +551,6 @@ func (v *manifestValidator) checkOwnedID(path, pluginID, s string, seen map[stri
 		return
 	}
 	seen[s] = path
-}
-
-// validPluginID applies D-25: two or more dot-separated segments, each a
-// non-empty run of [a-z0-9-].
-//
-// TODO(LW-135): replace with the shared reverse-DNS validator once ast and
-// solver are unified; this local copy only exists to avoid exporting or
-// changing either package here.
-func validPluginID(id string) bool {
-	segs := strings.Split(id, ".")
-	if len(segs) < 2 {
-		return false
-	}
-	for _, s := range segs {
-		if !validSegment(s) {
-			return false
-		}
-	}
-	return true
-}
-
-// validSegment reports whether s is a non-empty run of [a-z0-9-].
-func validSegment(s string) bool {
-	if s == "" {
-		return false
-	}
-	for _, r := range s {
-		switch {
-		case r >= 'a' && r <= 'z', r >= '0' && r <= '9', r == '-':
-		default:
-			return false
-		}
-	}
-	return true
 }
 
 var (
