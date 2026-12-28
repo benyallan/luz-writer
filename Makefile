@@ -1,4 +1,4 @@
-.PHONY: fmt-check vet test fe-check check dev build
+.PHONY: fmt-check vet test fe-check notices notices-check check dev build
 
 # fmt-check: fail if any Go file is not gofmt-formatted.
 fmt-check:
@@ -16,8 +16,16 @@ test:
 fe-check:
 	cd frontend && npm run type-check && npm run test -- --run && npm run lint
 
+# notices: write THIRD_PARTY_NOTICES.md (run it after a change in the dependencies).
+notices:
+	go run ./tools/notices
+
+# notices-check: fail if THIRD_PARTY_NOTICES.md is stale. It uses no network.
+notices-check:
+	go run ./tools/notices -check
+
 # check: all mandatory gates (Go and frontend).
-check: fmt-check vet test fe-check
+check: fmt-check vet test fe-check notices-check
 
 # dev: run the app in Wails dev mode.
 dev:
