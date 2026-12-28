@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io/fs"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/benyallan/luz-writer/internal/compiler/ast"
@@ -215,7 +216,8 @@ func readSnapshot(docs *DocStore, nodeIDs []string) ([][]byte, error) {
 // A semanticSpan anchorId repeated on adjacent inline siblings is one anchor (TipTap splits a
 // mark across text nodes), matching the validator's label rule.
 func collectAnchors(root ast.Node, emit func(anchorID, preview, role string)) {
-	ast.Walk(root, func(_ []int, n ast.Node) bool {
+	var visit func(n ast.Node)
+	visit = func(n ast.Node) {
 		switch n.Type {
 		case ast.NodeParagraph, ast.NodeHeading, ast.NodeBlockquote, ast.NodeSemanticContainer:
 			if id := stringAttr(n.Attrs, ast.AttrAnchorID); id != "" {
@@ -240,9 +242,10 @@ func collectAnchors(root ast.Node, emit func(anchorID, preview, role string)) {
 				emit(id, *text, role)
 			}
 			prev = id
+			visit(c) // here, so that the anchors of a footnote come where the footnote is (LW-144)
 		}
-		return true
-	})
+	}
+	visit(root)
 }
 
 // spanAnchor returns the anchorId and role of the first semanticSpan mark of inline node c, or ""
@@ -273,7 +276,8 @@ func stringAttr(attrs map[string]any, key string) string {
 
 // plainText returns the visible text of n: text nodes concatenated, a hardBreak as one space,
 // child blocks separated by one space. Footnote bodies and annotationAnchors are left out.
-// Whitespace runs are collapsed and the result is trimmed.
+// Whitespace runs are collapsed and the result is trimmed. The no-break spaces U+00A0 and U+202F
+// are typography ("p.<U+00A0>12") and stay as they are, except at the ends.
 func plainText(n ast.Node) string {
 	var b strings.Builder
 	var visit func(ast.Node)
@@ -301,7 +305,10 @@ func plainText(n ast.Node) string {
 	} else {
 		visit(n)
 	}
-	return strings.Join(strings.Fields(b.String()), " ")
+	words := strings.FieldsFunc(b.String(), func(r rune) bool {
+		return unicode.IsSpace(r) && r != '\u00a0' && r != '\u202f'
+	})
+	return strings.TrimSpace(strings.Join(words, " "))
 }
 
 // preview truncates s to its first previewRunes runes.
