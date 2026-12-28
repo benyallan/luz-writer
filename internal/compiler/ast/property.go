@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/benyallan/luz-writer/internal/domain/namespace"
 	"github.com/benyallan/luz-writer/internal/domain/workspace"
 )
 
@@ -101,7 +102,7 @@ func ValidateDescriptor(d PropertyDescriptor) error {
 		if !isCoreKey(d.Target, d.Key) {
 			return invalidDescriptor("key %q is not a core %s attr", d.Key, d.Target)
 		}
-	} else if !validReverseDNS(d.Namespace) {
+	} else if !namespace.ValidPluginID(d.Namespace) {
 		return invalidDescriptor("key %q: namespace %q must be %q or reverse-DNS", d.Key, d.Namespace, NamespaceCore)
 	}
 	if !validControl(d.Control) {
@@ -219,31 +220,6 @@ func validPropertyKey(k string) bool {
 		case i > 0 && (r >= '0' && r <= '9' || r == '_'):
 		default:
 			return false
-		}
-	}
-	return true
-}
-
-// validReverseDNS reports whether ns is a reverse-DNS namespace per D-25: two or more
-// dot-separated segments, each [a-z0-9-]+ (lowercase only), e.g. "com.example.my-plugin". "core"
-// is the only single-segment namespace and is handled by the caller. This check is a deliberate
-// duplicate of the solver's namespace rule (ast must not import solver); a follow-up card makes
-// both packages share one validator.
-func validReverseDNS(ns string) bool {
-	segs := strings.Split(ns, ".")
-	if len(segs) < 2 {
-		return false
-	}
-	for _, s := range segs {
-		if s == "" {
-			return false
-		}
-		for _, r := range s {
-			switch {
-			case r >= 'a' && r <= 'z', r >= '0' && r <= '9', r == '-':
-			default:
-				return false
-			}
 		}
 	}
 	return true

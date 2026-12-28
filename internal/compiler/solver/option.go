@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/benyallan/luz-writer/internal/compiler/engines"
+	"github.com/benyallan/luz-writer/internal/domain/namespace"
 )
 
 // Control kinds a PreambleOption can be edited with (specs/03 §3).
@@ -100,7 +101,8 @@ const (
 )
 
 // ValidateOption checks the structural rules of a PreambleOption:
-//   - ID is "<namespace>.<name>", its prefix equals Namespace and name has no dot;
+//   - Namespace is "core" or a plugin id (D-25, namespace.Valid);
+//   - ID is "<namespace>.<name>", its prefix equals Namespace and name is [a-z0-9_-]+;
 //   - Control is one of toggle|select|text|number|dimension|font-picker;
 //   - DefaultValue is nil or a scalar (bool, string, number), so that a copy shares nothing;
 //   - a select control has 1 to maxChoices choices, no two with the same value, and a DefaultValue
@@ -120,12 +122,12 @@ func ValidateOption(o PreambleOption) error {
 		return fmt.Errorf("solver: %w %q: %s", ErrInvalidOption, o.ID, fmt.Sprintf(format, args...))
 	}
 
-	if !validNamespace(o.Namespace) {
-		return invalid("namespace %q must be dot-separated segments of [A-Za-z0-9_-]", o.Namespace)
+	if !namespace.Valid(o.Namespace) {
+		return invalid("namespace %q must be %q or reverse-DNS (two or more dot-separated [a-z0-9-]+ segments)", o.Namespace, namespace.Core)
 	}
 	name, ok := strings.CutPrefix(o.ID, o.Namespace+".")
-	if !ok || !validSegment(name) {
-		return invalid("id must be %q followed by a name of [A-Za-z0-9_-]", o.Namespace+".")
+	if !ok || !validName(name) {
+		return invalid("id must be %q followed by a name of [a-z0-9_-]", o.Namespace+".")
 	}
 	if !slices.Contains(validControls[:], o.Control) {
 		return invalid("unknown control %q", o.Control)
@@ -241,34 +243,11 @@ func scalar(v any) bool {
 // not say that such an option exists.
 func ValidOptionID(id string) bool {
 	i := strings.LastIndexByte(id, '.')
-	return i > 0 && validNamespace(id[:i]) && validSegment(id[i+1:])
+	return i > 0 && namespace.Valid(id[:i]) && validName(id[i+1:])
 }
 
-// validNamespace reports whether ns is one or more dot-separated valid
-// segments, e.g. "core" or "com.example.plugin".
-func validNamespace(ns string) bool {
-	if ns == "" {
-		return false
-	}
-	for seg := range strings.SplitSeq(ns, ".") {
-		if !validSegment(seg) {
-			return false
-		}
-	}
-	return true
-}
-
-// validSegment reports whether s is a non-empty run of [A-Za-z0-9_-].
-func validSegment(s string) bool {
-	if s == "" {
-		return false
-	}
-	for _, r := range s {
-		switch {
-		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9', r == '_', r == '-':
-		default:
-			return false
-		}
-	}
-	return true
+// validName reports whether s, the name of an option in its namespace, is one or more of the
+// characters [a-z0-9_-]. D-25 rules the namespace only, and the names of Core options have "_".
+func validName(s string) bool {
+	return namespace.ValidSegment(strings.ReplaceAll(s, "_", "-"))
 }

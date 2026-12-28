@@ -132,6 +132,11 @@ func TestValidateOption(t *testing.T) {
 		{"id prefix only partly matches", func(o *solver.PreambleOption) { o.ID = "corex.geometry" }, false},
 		{"name with extra dot", func(o *solver.PreambleOption) { o.ID = "core.a.b" }, false},
 		{"name with space", func(o *solver.PreambleOption) { o.ID = "core.a b" }, false},
+		{"namespace of one segment that is not core", func(o *solver.PreambleOption) { o.Namespace, o.ID = "bible", "bible.opt" }, false},
+		{"namespace in uppercase", func(o *solver.PreambleOption) { o.Namespace, o.ID = "com.Example", "com.Example.opt" }, false},
+		{"namespace with an underscore", func(o *solver.PreambleOption) { o.Namespace, o.ID = "com.my_plug", "com.my_plug.opt" }, false},
+		{"name in uppercase", func(o *solver.PreambleOption) { o.ID = "core.Geometry" }, false},
+		{"name with an underscore and a hyphen", func(o *solver.PreambleOption) { o.ID = "core.a_b-c1" }, true},
 		{"namespace empty segment", func(o *solver.PreambleOption) { o.Namespace, o.ID = "com..x", "com..x.opt" }, false},
 	}
 	for _, tc := range tests {
@@ -312,11 +317,11 @@ func TestCatalog_All_SortedByWeightThenIDRegardlessOfOrder(t *testing.T) {
 		opt("core", "geometry", 150),
 		opt("core", "babel", 230),
 		opt("core", "fontspec", 210),
-		opt("zz", "a", 210),
-		opt("aa", "z", 210),
+		opt("zz.x", "a", 210),
+		opt("aa.x", "z", 210),
 		opt("core", "document_class", 100),
 	}
-	want := []string{"core.document_class", "core.geometry", "aa.z", "core.fontspec", "zz.a", "core.babel", "core.hyperref"}
+	want := []string{"core.document_class", "core.geometry", "aa.x.z", "core.fontspec", "zz.x.a", "core.babel", "core.hyperref"}
 
 	rng := rand.New(rand.NewPCG(1, 2))
 	for i := range 20 {
@@ -432,7 +437,7 @@ func TestCatalog_ConcurrentRegisterAndRead(t *testing.T) {
 	for w := range writers {
 		wg.Go(func() {
 			for i := range perWriter {
-				o := opt(fmt.Sprintf("ns%d", w), fmt.Sprintf("o%d", i), 100+(w*perWriter+i)%900)
+				o := opt(fmt.Sprintf("ns.w%d", w), fmt.Sprintf("o%d", i), 100+(w*perWriter+i)%900)
 				if err := c.Register(o); err != nil {
 					t.Errorf("Register: %v", err)
 				}

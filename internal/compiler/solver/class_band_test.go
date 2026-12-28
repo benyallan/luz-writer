@@ -46,11 +46,11 @@ func TestSolver_SolveClassBand_CoreCatalog(t *testing.T) {
 
 func TestSolver_SolveClassBand_RequiresOutsideBandIgnored(t *testing.T) {
 	t.Parallel()
-	cls := svOpt("t.cls", 100, `\documentclass{book}`)
+	cls := svOpt("t.x.cls", 100, `\documentclass{book}`)
 	cls.DefaultValue = true
-	cls.Requires = []string{"t.pkg", "t.nowhere", "t.pass"}
-	pass := svOpt("t.pass", 149, `\PassOptionsToPackage{x}{y}`)
-	pkg := svOpt("t.pkg", 150, `\usepackage{pkg}`)
+	cls.Requires = []string{"t.x.pkg", "t.x.nowhere", "t.x.pass"}
+	pass := svOpt("t.x.pass", 149, `\PassOptionsToPackage{x}{y}`)
+	pkg := svOpt("t.x.pkg", 150, `\usepackage{pkg}`)
 	pkg.DefaultValue = true
 	s := NewSolver(svCatalog(t, []PreambleOption{cls, pass, pkg}), nil)
 	res, err := s.SolveClassBand(engines.EngineLuaLaTeX, nil)
@@ -61,25 +61,25 @@ func TestSolver_SolveClassBand_RequiresOutsideBandIgnored(t *testing.T) {
 		t.Errorf("PreambleTex = %q, want %q", res.PreambleTex, want)
 	}
 	// t.pass, in the band, is activated and comes first now; t.pkg is not missed.
-	if !slices.Equal(res.OrderedIDs, []string{"t.pass", "t.cls"}) {
+	if !slices.Equal(res.OrderedIDs, []string{"t.x.pass", "t.x.cls"}) {
 		t.Errorf("OrderedIDs = %v", res.OrderedIDs)
 	}
-	if len(res.Issues) != 1 || res.Issues[0].Code != IssueUnknownRequirement || res.Issues[0].OptionB != "t.nowhere" {
+	if len(res.Issues) != 1 || res.Issues[0].Code != IssueUnknownRequirement || res.Issues[0].OptionB != "t.x.nowhere" {
 		t.Errorf("Issues = %+v, want only the unknown t.nowhere", res.Issues)
 	}
 	// The catalog keeps the requirement.
-	if o, _ := s.cat.Get("t.cls"); !slices.Contains(o.Requires, "t.pkg") {
+	if o, _ := s.cat.Get("t.x.cls"); !slices.Contains(o.Requires, "t.x.pkg") {
 		t.Errorf("Requires of the catalog = %v", o.Requires)
 	}
 }
 
 func TestSolver_SolveClassBand_Errors(t *testing.T) {
 	t.Parallel()
-	a := svOpt("t.a", 110, `\a`)
-	a.ConflictsWith = []string{"t.b"}
-	b := svOpt("t.b", 120, `\b`)
+	a := svOpt("t.x.a", 110, `\a`)
+	a.ConflictsWith = []string{"t.x.b"}
+	b := svOpt("t.x.b", 120, `\b`)
 	s := NewSolver(svCatalog(t, []PreambleOption{a, b}), nil)
-	if _, err := s.SolveClassBand(engines.EngineLuaLaTeX, map[string]any{"t.a": true, "t.b": true}); !errors.Is(err, ErrPreambleConflict) {
+	if _, err := s.SolveClassBand(engines.EngineLuaLaTeX, map[string]any{"t.x.a": true, "t.x.b": true}); !errors.Is(err, ErrPreambleConflict) {
 		t.Errorf("conflict: err = %v, want ErrPreambleConflict", err)
 	}
 	if _, err := s.SolveClassBand("nope", nil); !errors.Is(err, engines.ErrEngineNotFound) {

@@ -15,6 +15,7 @@ import (
 
 	"golang.org/x/mod/semver"
 
+	"github.com/benyallan/luz-writer/internal/domain/namespace"
 	"github.com/benyallan/luz-writer/internal/platform/fsutil"
 	"github.com/benyallan/luz-writer/internal/platform/ids"
 )
@@ -125,7 +126,7 @@ func NewRegistry(dataDir string, trust TrustStore) (*Registry, error) {
 		return nil, fmt.Errorf("%w: schemaVersion %q, want %q", ErrRegistryState, doc.SchemaVersion, stateSchema)
 	}
 	for _, rec := range doc.Plugins {
-		if !validPluginID(rec.ID) || r.plugins[rec.ID] != nil {
+		if !namespace.ValidPluginID(rec.ID) || r.plugins[rec.ID] != nil {
 			continue
 		}
 		mb, err := readRootFile(root, path.Join(pluginsDir, rec.ID, rec.Version, ManifestFile))

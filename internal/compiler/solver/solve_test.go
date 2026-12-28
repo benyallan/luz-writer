@@ -52,7 +52,7 @@ func svCoreSolver(t *testing.T) *Solver {
 func svOpt(id string, weight int, tex string) PreambleOption {
 	return PreambleOption{
 		ID:           id,
-		Namespace:    "t",
+		Namespace:    "t.x",
 		Category:     "test",
 		Label:        id,
 		Control:      ControlToggle,
@@ -184,9 +184,9 @@ func TestSolver_Solve_Deterministic(t *testing.T) {
 
 func svConflictSolver(t *testing.T) *Solver {
 	t.Helper()
-	a := svOpt("t.a", 300, `\usepackage{a}`)
-	a.ConflictsWith = []string{"t.b"}
-	b := svOpt("t.b", 310, `\usepackage{b}`)
+	a := svOpt("t.x.a", 300, `\usepackage{a}`)
+	a.ConflictsWith = []string{"t.x.b"}
+	b := svOpt("t.x.b", 310, `\usepackage{b}`)
 	return NewSolver(svCatalog(t, []PreambleOption{a, b}), nil)
 }
 
@@ -194,7 +194,7 @@ func TestSolver_Solve_BatchConflictAborts(t *testing.T) {
 	t.Parallel()
 	res, err := svConflictSolver(t).Solve(SolveInput{
 		EngineID:   engines.EngineLuaLaTeX,
-		UserValues: map[string]any{"t.a": true, "t.b": true},
+		UserValues: map[string]any{"t.x.a": true, "t.x.b": true},
 		Mode:       Batch,
 	})
 	if !errors.Is(err, ErrPreambleConflict) {
@@ -207,7 +207,7 @@ func TestSolver_Solve_BatchConflictAborts(t *testing.T) {
 		t.Errorf("OrderedIDs = %#v, want empty non-nil", res.OrderedIDs)
 	}
 	want := []ValidationIssue{{Severity: SeverityConflict, Code: IssueOptionConflict,
-		Message: `option "t.a" conflicts with option "t.b"`, OptionA: "t.a", OptionB: "t.b"}}
+		Message: `option "t.x.a" conflicts with option "t.x.b"`, OptionA: "t.x.a", OptionB: "t.x.b"}}
 	if !reflect.DeepEqual(res.Issues, want) {
 		t.Errorf("Issues = %+v, want %+v", res.Issues, want)
 	}
@@ -217,7 +217,7 @@ func TestSolver_Solve_InteractiveConflictRenders(t *testing.T) {
 	t.Parallel()
 	res, err := svConflictSolver(t).Solve(SolveInput{
 		EngineID:   engines.EngineLuaLaTeX,
-		UserValues: map[string]any{"t.a": true, "t.b": true},
+		UserValues: map[string]any{"t.x.a": true, "t.x.b": true},
 		Mode:       Interactive,
 	})
 	if err != nil {
@@ -229,21 +229,21 @@ func TestSolver_Solve_InteractiveConflictRenders(t *testing.T) {
 	if want := "\\usepackage{a}\n\\usepackage{b}\n"; res.PreambleTex != want {
 		t.Errorf("PreambleTex = %q, want %q", res.PreambleTex, want)
 	}
-	if !reflect.DeepEqual(res.OrderedIDs, []string{"t.a", "t.b"}) {
+	if !reflect.DeepEqual(res.OrderedIDs, []string{"t.x.a", "t.x.b"}) {
 		t.Errorf("OrderedIDs = %v", res.OrderedIDs)
 	}
 }
 
 func TestSolver_Solve_CycleWrapped(t *testing.T) {
 	t.Parallel()
-	a := svOpt("t.a", 300, `A`)
-	a.After = []string{"t.b"}
-	b := svOpt("t.b", 310, `B`)
-	b.After = []string{"t.a"}
-	c := svOpt("t.c", 320, `C`)
+	a := svOpt("t.x.a", 300, `A`)
+	a.After = []string{"t.x.b"}
+	b := svOpt("t.x.b", 310, `B`)
+	b.After = []string{"t.x.a"}
+	c := svOpt("t.x.c", 320, `C`)
 	s := NewSolver(svCatalog(t, []PreambleOption{a, b, c}), nil)
 	for _, mode := range []SolveMode{Interactive, Batch} {
-		res, err := s.Solve(SolveInput{UserValues: map[string]any{"t.a": true, "t.b": true, "t.c": true}, Mode: mode})
+		res, err := s.Solve(SolveInput{UserValues: map[string]any{"t.x.a": true, "t.x.b": true, "t.x.c": true}, Mode: mode})
 		var cyc *ErrCyclicPreambleDependency
 		if !errors.As(err, &cyc) {
 			t.Fatalf("mode %d: err = %v, want *ErrCyclicPreambleDependency", mode, err)
@@ -251,7 +251,7 @@ func TestSolver_Solve_CycleWrapped(t *testing.T) {
 		if errors.Unwrap(err) != cyc {
 			t.Errorf("mode %d: cycle error is not wrapped with %%w: %v", mode, err)
 		}
-		if !reflect.DeepEqual(cyc.Nodes, []string{"t.a", "t.b"}) {
+		if !reflect.DeepEqual(cyc.Nodes, []string{"t.x.a", "t.x.b"}) {
 			t.Errorf("Nodes = %v", cyc.Nodes)
 		}
 		if res.PreambleTex != "" || res.OrderedIDs == nil || len(res.OrderedIDs) != 0 {
@@ -267,19 +267,19 @@ func TestSolver_Solve_CycleWrapped(t *testing.T) {
 // before stage 2, so its Requires are auto-activated with it as the requirer.
 func TestSolver_Solve_ForcedBeforeStage2(t *testing.T) {
 	t.Parallel()
-	dep := svOpt("t.dep", 300, `DEP`)
-	top := svOpt("t.top", 400, `TOP`)
+	dep := svOpt("t.x.dep", 300, `DEP`)
+	top := svOpt("t.x.top", 400, `TOP`)
 	top.Hidden = true
-	top.Requires = []string{"t.dep"}
+	top.Requires = []string{"t.x.dep"}
 	s := NewSolver(svCatalog(t, []PreambleOption{dep, top}), nil)
 
-	res, err := s.Solve(SolveInput{Forced: map[string]bool{"t.top": true, "t.unknown": true, "t.dep": false}})
+	res, err := s.Solve(SolveInput{Forced: map[string]bool{"t.x.top": true, "t.x.unknown": true, "t.x.dep": false}})
 	if err != nil {
 		t.Fatal(err)
 	}
 	want := []OptionState{
-		{ID: "t.dep", Active: true, Value: false, AutoActivatedBy: "t.top"},
-		{ID: "t.top", Active: true, Value: true},
+		{ID: "t.x.dep", Active: true, Value: false, AutoActivatedBy: "t.x.top"},
+		{ID: "t.x.top", Active: true, Value: true},
 	}
 	if !reflect.DeepEqual(res.Options, want) {
 		t.Errorf("Options = %+v, want %+v", res.Options, want)
@@ -558,7 +558,7 @@ func svState(t *testing.T, res SolveResult, id string) OptionState {
 
 func TestSolver_NormalizeValue(t *testing.T) {
 	t.Parallel()
-	sel := PreambleOption{ID: "t.s", Control: ControlSelect,
+	sel := PreambleOption{ID: "t.x.s", Control: ControlSelect,
 		Choices: []OptionChoice{{Value: "a"}, {Value: "1"}, {Value: "2.5"}}}
 	tests := []struct {
 		name    string
@@ -620,7 +620,7 @@ func TestSolver_NormalizeValue(t *testing.T) {
 
 func TestSolver_RenderOption(t *testing.T) {
 	t.Parallel()
-	o := PreambleOption{ID: "t.r", Control: ControlText, EmitByEngine: map[string]string{
+	o := PreambleOption{ID: "t.x.r", Control: ControlText, EmitByEngine: map[string]string{
 		engines.EnginePDFLaTeX: `\pdf{ {{- .Value -}} }`,
 		EmitFallbackEngine:     `\any{ {{- .Value -}} }`,
 	}}
@@ -634,13 +634,13 @@ func TestSolver_RenderOption(t *testing.T) {
 		t.Errorf("bad value err = %v", err)
 	}
 
-	only := PreambleOption{ID: "t.p", Control: ControlToggle, EmitByEngine: map[string]string{engines.EnginePDFLaTeX: "P"}}
+	only := PreambleOption{ID: "t.x.p", Control: ControlToggle, EmitByEngine: map[string]string{engines.EnginePDFLaTeX: "P"}}
 	if got, ok, err := RenderOption(only, engines.EngineLuaLaTeX, true); ok || got != "" || err != nil {
 		t.Errorf("no template: %q %v %v", got, ok, err)
 	}
 
 	// A string without "{{" renders verbatim and ignores the value.
-	verb := PreambleOption{ID: "t.v", Control: ControlToggle, EmitByEngine: map[string]string{"*": `\x{a}`}}
+	verb := PreambleOption{ID: "t.x.v", Control: ControlToggle, EmitByEngine: map[string]string{"*": `\x{a}`}}
 	if got, ok, err := RenderOption(verb, "any", "not a bool"); err != nil || !ok || got != `\x{a}` {
 		t.Errorf("verbatim: %q %v %v", got, ok, err)
 	}
@@ -650,7 +650,7 @@ func TestSolver_RenderOption(t *testing.T) {
 		"missing key":  `{{.Nope}}`,
 		"unknown func": `{{upper .Value}}`,
 	} {
-		bad := PreambleOption{ID: "t.b", Control: ControlToggle, EmitByEngine: map[string]string{"*": src}}
+		bad := PreambleOption{ID: "t.x.b", Control: ControlToggle, EmitByEngine: map[string]string{"*": src}}
 		if _, _, err := RenderOption(bad, "any", true); !errors.Is(err, ErrRenderOption) {
 			t.Errorf("%s: err = %v, want ErrRenderOption", name, err)
 		}
@@ -660,9 +660,9 @@ func TestSolver_RenderOption(t *testing.T) {
 func TestSolver_Solve_RenderErrorReturned(t *testing.T) {
 	t.Parallel()
 	// Registration renders the default only (LW-147), so this one fails when it is switched on.
-	bad := svOpt("t.bad", 300, `{{if .Value}}{{.Missing}}{{end}}`)
+	bad := svOpt("t.x.bad", 300, `{{if .Value}}{{.Missing}}{{end}}`)
 	bad.DefaultValue = false
-	_, err := NewSolver(svCatalog(t, []PreambleOption{bad}), nil).Solve(SolveInput{UserValues: map[string]any{"t.bad": true}})
+	_, err := NewSolver(svCatalog(t, []PreambleOption{bad}), nil).Solve(SolveInput{UserValues: map[string]any{"t.x.bad": true}})
 	if !errors.Is(err, ErrRenderOption) {
 		t.Errorf("err = %v, want ErrRenderOption", err)
 	}
