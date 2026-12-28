@@ -8,6 +8,7 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"syscall"
 
@@ -44,8 +45,11 @@ import (
 //     that escapes the project is reported even when a later one exists
 //     inside it. The primitive form `\input file` is read too. The build
 //     places the file it finds (CollectTexInputs), so a file of a type it
-//     does not place (texInputTypes) is reported. The other commands that
-//     read a file as TeX (optionalReads) are checked for its type only.
+//     does not place (texInputTypes) is reported. The commands of the
+//     import package (importCommands) are read like `\input` and
+//     `\include`, and Input.SearchDirs are searched too (see find). The
+//     other commands that read a file as TeX (optionalReads) are checked
+//     for its type only.
 //
 // Paths are resolved with fsutil.SafeJoin against Input.ProjectRoot, so a
 // traversal, an absolute or rooted path, a Windows drive or UNC alias, a
@@ -202,13 +206,14 @@ func checkTexFiles(r *assetResolver, in Input) []PreFlightDiagnostic {
 				astEncodedSuggestion)
 			continue
 		}
-		cands := texCandidates(ref.cmd, ref.arg)
-		c, st, err := r.firstCandidate(cands)
+		hits, cands, c, st, err := r.find(ref, ref.cmd, in.SearchDirs)
 		switch st {
 		case resolveFound:
-			if !placeableType(ref.cmd, c) {
-				report(fmt.Sprintf("%s file %q has a type the build does not copy", ref.cmd, c),
-					"use a file of one of these types: "+typesList(ref.cmd))
+			for _, h := range hits {
+				if !placeableType(ref.cmd, h.file) {
+					report(fmt.Sprintf("%s file %q has a type the build does not copy", ref.cmd, h.file),
+						"use a file of one of these types: "+typesList(ref.cmd))
+				}
 			}
 		case resolveMissing:
 			report(fmt.Sprintf("%s file %q not found (tried %s)", ref.cmd, ref.arg, quoteList(cands)), astMissingSuggestion)
@@ -223,15 +228,18 @@ func checkTexFiles(r *assetResolver, in Input) []PreFlightDiagnostic {
 		}
 	}
 	for _, ref := range optionalReads(in.Source) {
-		c, st, _ := r.firstCandidate(texCandidates(`\input`, ref.arg))
-		if st == resolveFound && !placeableType(`\input`, c) {
+		hits, _, _, _, _ := r.find(ref, `\input`, in.SearchDirs)
+		for _, h := range hits {
+			if placeableType(`\input`, h.file) {
+				continue
+			}
 			out = append(out, PreFlightDiagnostic{
 				RuleCode:   astRuleCode,
 				Severity:   SeverityError,
 				FilePath:   in.FilePath,
 				Line:       ref.line,
 				Column:     ref.col,
-				Message:    fmt.Sprintf("%s reads %q as TeX, but its type is not a TeX one", ref.cmd, c),
+				Message:    fmt.Sprintf("%s reads %q as TeX, but its type is not a TeX one", ref.cmd, h.file),
 				Suggestion: "use a file of one of these types: " + typesList(`\input`),
 			})
 		}
@@ -248,6 +256,53 @@ func (r *assetResolver) firstCandidate(cands []string) (string, resolveStatus, e
 		}
 	}
 	return "", resolveMissing, nil
+}
+
+// texHit is a file that a reference may read.
+type texHit struct {
+	file string // clean, project-relative
+	dir  string // the folder the reference was read against, "" for the project directory
+}
+
+// find resolves ref, with the candidates of the command kind, against the project directory and
+// against each of dirs, and returns the file found in each, once. Which of them TeX opens depends
+// on the order of nested imports and on the version of the import package, so the caller treats
+// them all as read. When there is none, c, st and err are those of the first candidate that is not
+// missing, as firstCandidate returns them. cands are the paths tried.
+//
+// TeX searches the folders of the import package for every command but \addbibresource, whose file
+// Biber opens, and \import and its like name a path from the project directory.
+func (r *assetResolver) find(ref texFileRef, kind string, dirs []string) (hits []texHit, cands []string, c string, st resolveStatus, err error) {
+	if im, ok := importCommands[ref.cmd]; ok && !im.sub || kind == `\addbibresource` {
+		dirs = nil
+	}
+	st = resolveMissing
+	for _, dir := range append([]string{""}, dirs...) {
+		try := texCandidates(kind, joinTexPath(dir, ref.arg))
+		cands = append(cands, try...)
+		file, s, e := r.firstCandidate(try)
+		if s == resolveFound {
+			file = path.Clean(file)
+			if !slices.ContainsFunc(hits, func(h texHit) bool { return h.file == file }) {
+				hits = append(hits, texHit{file, dir})
+			}
+		} else if st == resolveMissing {
+			c, st, err = file, s, e
+		}
+	}
+	if hits != nil {
+		return hits, cands, "", resolveFound, nil
+	}
+	return nil, cands, c, st, err
+}
+
+// joinTexPath joins a folder and a file the way the import package does: with one slash, and
+// nothing for an empty folder.
+func joinTexPath(dir, file string) string {
+	if dir == "" {
+		return file
+	}
+	return strings.TrimSuffix(dir, "/") + "/" + file
 }
 
 // quoteList renders names as a comma-separated list of quoted strings.
@@ -273,7 +328,7 @@ func texCandidates(cmd, arg string) []string {
 		}
 	case `\includepdf`, `\includepdfmerge`:
 		return []string{arg + ".pdf", arg}
-	case `\input`, `\include`:
+	case `\input`, `\include`, `\import`, `\inputfrom`, `\subimport`, `\subinputfrom`, `\includefrom`, `\subincludefrom`:
 		if !strings.HasSuffix(arg, ".tex") {
 			return []string{arg + ".tex", arg}
 		}
@@ -284,15 +339,17 @@ func texCandidates(cmd, arg string) []string {
 // texFileRef is one literal file argument of a file-reading command.
 type texFileRef struct {
 	cmd       string // the command, e.g. `\input`
-	arg       string // the file argument, trimmed
+	arg       string // the file argument, trimmed; after dir for one of importCommands
+	dir       string // the folder argument of one of importCommands
 	line, col int    // position of the command
 }
 
 // texFileRefs returns the literal file arguments of every
 // `\includegraphics`, `\includepdf`, `\input`, `\include` and
 // `\addbibresource`, and the literal file entries of every
-// `\includepdfmerge`, in toks, in source order. Non-literal arguments and
-// `#` macro parameters are skipped.
+// `\includepdfmerge`, in toks, in source order, and the files of
+// importCommands. Non-literal arguments and `#` macro parameters are
+// skipped.
 func texFileRefs(toks []Token) []texFileRef {
 	var refs []texFileRef
 	for i, t := range toks {
@@ -307,6 +364,13 @@ func texFileRefs(toks []Token) []texFileRef {
 			}
 			continue
 		default:
+			if _, ok := importCommands[t.Value]; !ok {
+				continue
+			}
+			dir, file, ok := importArgs(toks, i+1)
+			if ok && file != "" && !strings.Contains(dir+file, "#") {
+				refs = append(refs, texFileRef{cmd: t.Value, arg: joinTexPath(dir, file), dir: dir, line: t.Line, col: t.Column})
+			}
 			continue
 		}
 		arg, ok := fileArg(toks, i+1, t.Value)
@@ -341,8 +405,16 @@ func fileArg(toks []Token, i int, cmd string) (arg string, ok bool) {
 		}
 		return rest[:end], true
 	}
+	arg, _, ok = groupArg(toks, i)
+	return arg, ok
+}
+
+// groupArg reads the literal text of the brace group that starts at toks[i], trimmed and without
+// the braces nested in it, and returns the index after the group. ok is false when there is no
+// group, or it holds a control sequence or never closes.
+func groupArg(toks []Token, i int) (arg string, next int, ok bool) {
 	if i >= len(toks) || toks[i].Kind != BeginGroup {
-		return "", false
+		return "", i, false
 	}
 	var b strings.Builder
 	depth := 0
@@ -355,14 +427,34 @@ func fileArg(toks []Token, i int, cmd string) (arg string, ok bool) {
 			depth++
 		case EndGroup:
 			if depth == 0 {
-				return strings.TrimSpace(b.String()), true
+				return strings.TrimSpace(b.String()), i + 1, true
 			}
 			depth--
 		default:
-			return "", false
+			return "", i, false
 		}
 	}
-	return "", false
+	return "", i, false
+}
+
+// importArgs reads the folder and the file of one of importCommands, whose arguments, after an
+// optional star, start at toks[i].
+func importArgs(toks []Token, i int) (dir, file string, ok bool) {
+	i, rest := skipArgSpace(toks, i, "")
+	if strings.HasPrefix(rest, "*") {
+		i, rest = skipArgSpace(toks, i, rest[1:])
+	}
+	if rest != "" {
+		return "", "", false
+	}
+	if dir, i, ok = groupArg(toks, i); !ok {
+		return "", "", false
+	}
+	if i, rest = skipArgSpace(toks, i, ""); rest != "" {
+		return "", "", false
+	}
+	file, _, ok = groupArg(toks, i)
+	return dir, file, ok
 }
 
 // argStart skips, before the mandatory argument of cmd whose arguments

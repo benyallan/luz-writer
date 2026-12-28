@@ -116,6 +116,9 @@ func TestOptionalReads(t *testing.T) {
 		`\ExplSyntaxOn\file_get:nnN{%s}{}\x`,
 		`\ExplSyntaxOn\ior_open:Nn\g_my_ior{%s}`,
 		"\\begin{verbatim}\n\\input{%s}\n\\end{verbatim}",
+		`\ExplSyntaxOn\ior_open:cn{g_x}{%s}`,
+		`\ExplSyntaxOn\ior_open:cnTF {g_x} {%s}{}{}`,
+		"\\begin{verbatim}\n\\import* {./}{%s}\n\\end{verbatim}",
 	} {
 		read := func(file string) string { return strings.Replace(cmd, "%s", file, 1) }
 		if got, _ := CollectTexInputs(root, read("m/ok")); len(got) != 1 || got[0].Path != "m/ok.tex" || !got[0].TeX {
@@ -139,6 +142,116 @@ func TestOptionalReads(t *testing.T) {
 	if d := checkAstTex(root, `\IfFileExists{evil.pdf}{}{}`); len(d) != 0 {
 		t.Errorf("\\IfFileExists reads nothing: %+v", d)
 	}
+}
+
+// LW-295: the commands of the import package, and the folders they add to the search.
+func TestCollectTexInputs_Import(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	const style = `\input{near}\subimport{deep/}{x}\newcommand\l{\includegraphics{logo}\includepdf{doc}}\addbibresource{r.bib}`
+	const deep = `\input{deeper}\input{near}\subimport{./}{x}\import{other/}{y}`
+	for name, text := range map[string]string{
+		"macros/style.tex": style, "macros/near.tex": "n", "macros/logo.png": "", "macros/doc.pdf": "",
+		"macros/r.bib": "", "macros/deep/x.tex": deep, "macros/deep/deeper.tex": "d",
+		"deep/x.tex": "read when the folder is the project directory", "other/y.tex": `\input{../z}`,
+	} {
+		writeFile(t, filepath.Join(root, filepath.FromSlash(name)), text)
+	}
+	paths := func(src string) (out []string) {
+		got, diags := CollectTexInputs(root, src)
+		if diags != nil {
+			t.Errorf("%s: %+v", src, diags)
+		}
+		for _, in := range got {
+			out = append(out, in.Path+" "+strings.Join(in.Dirs, ","))
+		}
+		return out
+	}
+	want := []string{
+		"deep/x.tex deep,macros", "macros/deep/deeper.tex macros,macros/deep", "macros/deep/x.tex macros,macros/deep",
+		"macros/doc.pdf ", "macros/logo.png ", "macros/near.tex macros,macros/deep", "macros/style.tex macros",
+		"other/y.tex macros,macros/deep,other",
+	}
+	for _, src := range []string{
+		`\import{macros/}{style}`, `\import{macros}{style.tex}`, `\import* {./macros/} {style}`,
+		`\inputfrom{macros/}{style}`, `\subimport{macros/}{style}`, `\subinputfrom{macros/}{style}`,
+		`\includefrom{macros/}{style}`, `\subincludefrom{macros/}{style}`,
+	} {
+		if got := paths(src); !reflect.DeepEqual(got, want) {
+			t.Errorf("%s:\n got  %q\n want %q", src, got, want)
+		}
+	}
+	for src, want := range map[string][]string{
+		`\import{}{macros/near}`:                      {"macros/near.tex "},
+		`\import{macros/}{near}\input{macros/near}`:   {"macros/near.tex macros"},
+		`\input{macros/near}\import{macros/}{near}`:   {"macros/near.tex macros"},
+		`% \import{macros/}{near}`:                    nil,
+		`\import{\x}{near}\import{macros/}{\x}`:       nil,
+		`\import{../}{near}\import{macros/}{missing}`: nil,
+		`\newcommand\y[1]{\import{macros/}{#1}}`:      nil,
+		`\import macros {near}`:                       nil,
+	} {
+		if got := paths(src); !reflect.DeepEqual(got, want) {
+			t.Errorf("%s: got %q, want %q", src, got, want)
+		}
+	}
+}
+
+// A file that gets a folder after it was read is read again with it.
+func TestCollectTexInputs_FolderFoundLater(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	writeFile(t, filepath.Join(root, "a.tex"), `\input{b}`)
+	writeFile(t, filepath.Join(root, "m", "b.tex"), "")
+	writeFile(t, filepath.Join(root, "m", "c.tex"), `\input{a}`)
+	got, _ := CollectTexInputs(root, `\input{a}\import{m/}{c}`)
+	if len(got) != 3 || got[1].Path != "m/b.tex" {
+		t.Errorf("inputs = %+v, want a.tex, m/b.tex and m/c.tex", got)
+	}
+}
+
+func TestAssetRule_Import(t *testing.T) {
+	t.Parallel()
+	root := astProject(t, "m/ok.tex", "m/evil.bib", "m/evil.png", "ok.bib")
+	check := func(src string, dirs ...string) []PreFlightDiagnostic {
+		return AssetRule{}.Check(Input{ProjectRoot: root, FilePath: astTex, Source: src, SearchDirs: dirs})
+	}
+	assertAst(t, check(strings.Join([]string{
+		`\import{m/}{ok}\subincludefrom{m}{ok}`,
+		`\import{m/}{evil.bib}`,
+		`\subimport{m}{evil.png}`,
+		`\import{m/}{nope}`,
+		`\import{../}{x}`,
+		`\import{m^^2f}{ok}`,
+		`\input{ok}`,
+		`\newcommand\y[1]{\import{m/}{#1}}`,
+		`\import* {m/} {nope}`,
+	}, "\n")), []astHit{
+		{astTex, 2, 1, `\import file "m/evil.bib" has a type the build does not copy`},
+		{astTex, 3, 1, `\subimport file "m/evil.png" has a type`},
+		{astTex, 4, 1, `\import file "m/nope" not found (tried "m/nope.tex", "m/nope")`},
+		{astTex, 5, 1, `\import file "../x.tex" is outside project`},
+		{astTex, 6, 1, `uses ^^ notation`},
+		{astTex, 7, 1, `\input file "ok" not found`},
+		{astTex, 9, 1, `\import file "m/nope" not found`},
+	})
+	// In a file imported from m.
+	assertAst(t, check(strings.Join([]string{
+		`\input{ok}\subimport{}{ok}\includegraphics{evil}\addbibresource{ok.bib}`,
+		`\addbibresource{evil.bib}`,
+		`\import{}{ok}`,
+		`\input{evil.bib}`,
+		`\InputIfFileExists{evil.png}{}{}`,
+		`\input{nope}`,
+		`\input{../x}`,
+	}, "\n"), "m"), []astHit{
+		{astTex, 2, 1, `\addbibresource file "evil.bib" not found`},
+		{astTex, 3, 1, `\import file "ok" not found`},
+		{astTex, 4, 1, `\input file "m/evil.bib" has a type`},
+		{astTex, 5, 1, `\InputIfFileExists reads "m/evil.png" as TeX`},
+		{astTex, 6, 1, `\input file "nope" not found (tried "nope.tex", "nope", "m/nope.tex", "m/nope")`},
+		{astTex, 7, 1, `\input file "../x.tex" is outside project`},
+	})
 }
 
 func TestInputClashes_NamesThatDifferOnlyInCase(t *testing.T) {
@@ -178,6 +291,8 @@ func TestRunner_CustomPreamble_ChecksTheFilesItReads(t *testing.T) {
 		{"clean", `\input{macros/style}`, `\newcommand{\x}{y}`, nil},
 		{"lua", `\input{macros/style}`, `\directlua{os.exit()}`, []string{"macros/deep.tex|1:1|error|PF-DOC-006|"}},
 		{"unbalanced", `\input{macros/style}`, `\newcommand{\x}{y`, []string{"macros/deep.tex|"}},
+		{"import", `\import{macros/}{style}`, `\input{style}`, nil},
+		{"import, missing file", `\import{macros/}{style}`, `\input{nope}`, []string{"macros/deep.tex|1:1|error|PF-AST-004|"}},
 		{"missing file", `\input{macros/style}`, `\input{nope}`, []string{"macros/deep.tex|1:1|error|PF-AST-004|"}},
 		{"outside", `\input{macros/style}`, `\includegraphics{../x.png}`, []string{"macros/deep.tex|1:1|error|PF-AST-004|"}},
 		{"name of the unit", `\input{main}`, "", []string{"main.tex|0:0|error|PF-AST-004|"}},

@@ -265,7 +265,7 @@ func (r *Runner) Run(ctx context.Context, profile domain.ExportProfile) (Report,
 					continue
 				}
 				in := base
-				in.FilePath, in.Source = f.Path, f.Source
+				in.FilePath, in.Source, in.SearchDirs = f.Path, f.Source, f.Dirs
 				for _, rule := range append(slices.Clone(r.rules.source), r.rules.assets) {
 					if err := ctx.Err(); err != nil {
 						return fail(err)
