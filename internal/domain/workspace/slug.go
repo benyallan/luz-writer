@@ -1,6 +1,9 @@
 package workspace
 
 import (
+	"errors"
+	"fmt"
+	"regexp"
 	"strconv"
 	"strings"
 	"unicode"
@@ -59,6 +62,28 @@ func UniqueSlug(base string, taken map[string]bool) string {
 			return candidate
 		}
 	}
+}
+
+// slugPattern is the shape of a slug that Slugify gives.
+var slugPattern = regexp.MustCompile(`^[a-z0-9]+(-[a-z0-9]+)*$`)
+
+// CheckSlug returns an error unless slug has the shape Slugify gives: lowercase ASCII letters and
+// digits, in groups joined by single dashes, MaxSlugLength at most. The hints of the export profile
+// editor (profileProblems in frontend/src/stores/exportProfiles.ts) follow the same rule; both
+// sides test it with testdata/slug_rule.json (LW-224).
+//
+// ValidateManifest does not call it, so that a project whose manifest already holds another slug
+// still opens and exports. It is checked when the author saves.
+func CheckSlug(slug string) error {
+	switch {
+	case slug == "":
+		return errors.New("must not be empty")
+	case !slugPattern.MatchString(slug):
+		return fmt.Errorf("must have only lowercase letters, digits and single dashes between them, got %q", slug)
+	case len(slug) > MaxSlugLength:
+		return fmt.Errorf("must have at most %d characters, got %d", MaxSlugLength, len(slug))
+	}
+	return nil
 }
 
 // finishSlug cuts s to max bytes, trims dashes and applies the fallback.

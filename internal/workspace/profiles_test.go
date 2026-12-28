@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/benyallan/luz-writer/internal/domain/workspace"
@@ -118,6 +119,8 @@ func TestSaveExportProfiles_RejectsInvalidWithoutChangingState(t *testing.T) {
 		{"unknown format", bad(func(p *workspace.ExportProfile) { p.TargetFormat = "docx" }), "exportProfiles[0].targetFormat"},
 		{"custom_file without path", bad(func(p *workspace.ExportProfile) { p.PreambleSource = workspace.PreambleSourceCustomFile }), "exportProfiles[0].customPreamblePath"},
 		{"invalid id", bad(func(p *workspace.ExportProfile) { p.ID = "nope" }), "exportProfiles[0].id"},
+		{"slug not in kebab case", bad(func(p *workspace.ExportProfile) { p.Slug = "Print_A5" }), "exportProfiles[0].slug"},
+		{"slug too long", bad(func(p *workspace.ExportProfile) { p.Slug = strings.Repeat("a", workspace.MaxSlugLength+1) }), "exportProfiles[0].slug"},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -160,5 +163,26 @@ func TestSaveExportProfiles_NoProjectOpen(t *testing.T) {
 	var s Service
 	if err := s.SaveExportProfiles([]workspace.ExportProfile{profileFor(idComp)}); !errors.Is(err, ErrProjectNotOpen) {
 		t.Fatalf("err = %v, want ErrProjectNotOpen", err)
+	}
+}
+
+// LW-224: a project saved with another slug still opens, and its other parts can be saved. Only
+// saving the profiles asks for the rule.
+func TestSaveExportProfiles_OldSlugStillOpens(t *testing.T) {
+	t.Parallel()
+	m := baseSaveManifest()
+	old := profileFor(idComp)
+	old.Slug = "Old_Slug"
+	m.ExportProfiles = []workspace.ExportProfile{old}
+	s, _ := openService(t, m)
+	if _, err := s.SaveCompositions(m.Compositions); err != nil {
+		t.Errorf("SaveCompositions: %v", err)
+	}
+	if err := s.SaveExportProfiles(m.ExportProfiles); err == nil {
+		t.Error("the profile was saved with its old slug")
+	}
+	m.ExportProfiles[0].Slug = "old-slug"
+	if err := s.SaveExportProfiles(m.ExportProfiles); err != nil {
+		t.Errorf("with a new slug: %v", err)
 	}
 }
