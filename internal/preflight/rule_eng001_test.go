@@ -536,7 +536,7 @@ func TestPackageArgs_CaretNotation(t *testing.T) {
 		{`{luz^^}p}`, uni, "", []string{"luz=p"}},
 		{`{luz^^zz}`, uni, "", []string{"luz:z"}},
 		{`{luz^^7}`, uni, "", []string{"luzw"}},
-		{"{luz^^\n}", uni, "", []string{"luz^^"}},
+		{"{luz^^\n}", uni, "", []string{"luzM"}},
 		{`{luz^^é}`, uni, "", []string{"luz^^é"}},
 		{`{luz^p}`, uni, "", []string{"luz^p"}},
 		{`{luz^^`, uni, "", nil},

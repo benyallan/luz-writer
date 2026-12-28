@@ -67,10 +67,12 @@ const maxEnvNameLen = 64
 // Lex splits src into tokens using LaTeX's default category codes. It runs
 // in time linear in len(src) and follows TeX where the preflight rules rely
 // on it:
-//   - `^^xx` (two lowercase hex digits), `^^^^xxxx` and `^^c` (c below 128)
-//     are decoded before a character is classified, so `^^5c`, `^^7b`,
-//     `^^7d` and `^^25` act as `\`, `{`, `}` and `%`, and may appear inside
-//     a control word. Verbatim material is not decoded, as in TeX;
+//   - `^^xx` (two lowercase hex digits), `^^^^xxxx`, `^^^^^^xxxxxx` and `^^c`
+//     (c below 128) are decoded before a character is classified, so `^^5c`,
+//     `^^7b`, `^^7d` and `^^25` act as `\`, `{`, `}` and `%`, and may appear
+//     inside a control word. `^^` at the end of a line, also before the spaces
+//     that end it, is `M`, and the name ends there. Verbatim material is not
+//     decoded, as in TeX;
 //   - control words are ASCII letters; `@` is a letter too between
 //     `\makeatletter` and `\makeatother`;
 //   - `\%` is an escaped percent (a Command), not a comment;
@@ -130,7 +132,12 @@ func Lex(src string) []Token {
 //     The other reading, where the carets are verbatim text (`\verb^x^`
 //     followed by `^\pa`), is not followed: there TeX runs the command
 //     only after an error, which the pipeline's -halt-on-error stops;
-//     decoding as TeX does hides nothing without an error.
+//     decoding as TeX does hides nothing without an error;
+//   - the forms with more than two carets are read for every engine, although
+//     each engine has its own: LuaTeX has 4 and 6 carets, with as many digits,
+//     XeTeX has 3 to 6, and pdfTeX none. An engine without the form reads
+//     `^^^`, character 30, which LaTeX makes invalid, or reports the form as
+//     malformed: both are errors, so nothing after them runs (LW-119).
 //
 // So every control sequence TeX can read from src is a Command, at the cost
 // of false positives in comments and verbatim material. LexRaw keeps `^^`
@@ -234,8 +241,9 @@ func hexVal(s string) rune {
 // char decodes the character at byte p, applying TeX's `^^` notation. It
 // returns the character, the byte index after it and whether `^^` was
 // used. As in TeX, a decoded `^` may start another `^^` sequence with the
-// raw characters that follow it. Line breaks are never decoded or produced
-// from a raw line break, so line counting stays on the source.
+// raw characters that follow it. `^^` at the end of a line is `M`, because TeX
+// drops the spaces there and ends the line with character 13. The spaces and
+// the line break stay unread, so line counting stays on the source.
 func (l *lexer) char(p int) (rune, int, bool) {
 	s := l.src
 	c, next := rune(s[p]), p+1
@@ -245,26 +253,53 @@ func (l *lexer) char(p int) (rune, int, bool) {
 		next = p + size
 	}
 	enc := false
-	for c == '^' && next+1 < len(s) && s[next] == '^' {
-		switch {
-		case !l.eightBit && next+6 < len(s) && s[next+1] == '^' && s[next+2] == '^' &&
-			isHex(s[next+3]) && isHex(s[next+4]) && isHex(s[next+5]) && isHex(s[next+6]):
-			c, next = hexVal(s[next+3:next+7]), next+7
-		case next+2 < len(s) && isHex(s[next+1]) && isHex(s[next+2]):
-			c, next = hexVal(s[next+1:next+3]), next+3
-		case s[next+1] < utf8.RuneSelf && s[next+1] != '\n' && s[next+1] != '\r':
-			if d := rune(s[next+1]); d < 64 {
-				c = d + 64
-			} else {
-				c = d - 64
-			}
-			next += 2
-		default:
+	for c == '^' && next < len(s) && s[next] == '^' {
+		rest := s[next+1:]
+		if v, n := longCarets(rest); n > 0 && !l.eightBit {
+			c, next = v, next+1+n
+		} else if len(rest) >= 2 && isHex(rest[0]) && isHex(rest[1]) {
+			c, next = hexVal(rest[:2]), next+3
+		} else if endsLine(rest) {
+			c, next = 'M', next+1
+		} else if rest[0] < utf8.RuneSelf {
+			c, next = rune(rest[0]^64), next+2
+		} else {
 			return c, next, enc
 		}
 		enc = true
 	}
 	return c, next, enc
+}
+
+// longCarets reads the end of a `^^` form with 3 to 6 carets and as many hex
+// digits, such as `^^^^0065`, from s, the text after its first two carets. It
+// returns the character and the number of bytes read, 0 for any other text.
+func longCarets(s string) (rune, int) {
+	more := 0
+	for more < 4 && more < len(s) && s[more] == '^' {
+		more++
+	}
+	n := more + more + 2 // the other carets and the digits
+	if more == 0 || n > len(s) {
+		return 0, 0
+	}
+	for i := more; i < n; i++ {
+		if !isHex(s[i]) {
+			return 0, 0
+		}
+	}
+	return hexVal(s[more:n]), n
+}
+
+// endsLine reports whether s, the text after `^^`, starts with the end of a
+// line, which TeX finds after dropping spaces (but not tabs). The end of the
+// source counts only without spaces: s may be a part of a line.
+func endsLine(s string) bool {
+	if s == "" {
+		return true
+	}
+	s = strings.TrimLeft(s, " ")
+	return s != "" && isLineBreak(s[0])
 }
 
 // advance consumes n bytes, updating the line/column position.
