@@ -8,6 +8,7 @@ import (
 	"io"
 	"maps"
 	"path"
+	"reflect"
 	"regexp"
 	"slices"
 	"strings"
@@ -131,10 +132,11 @@ type Entrypoints struct {
 	Frontend string `json:"frontend,omitempty"`
 }
 
-// ParseManifest decodes plugin.json strictly (unknown fields and trailing
-// data are rejected), applies defaults (pricing.offlineGraceDays) and
-// validates the result with ValidateManifest. Every failure wraps
-// ErrInvalidManifest.
+// ParseManifest decodes plugin.json strictly, applies defaults
+// (pricing.offlineGraceDays) and validates the result with ValidateManifest.
+// Unknown fields, trailing data, duplicate object keys and keys that match a
+// field only when case is ignored are rejected, so that Go and JSON.parse
+// read the same manifest. Every failure wraps ErrInvalidManifest.
 func ParseManifest(b []byte) (PluginManifest, error) {
 	m, err := decodeManifest(b)
 	if err != nil {
@@ -149,19 +151,144 @@ func ParseManifest(b []byte) (PluginManifest, error) {
 // decodeManifest is ParseManifest without ValidateManifest, which renders the templates of the
 // preamble options: nothing in b is run or checked here.
 func decodeManifest(b []byte) (PluginManifest, error) {
-	var m PluginManifest
+	// The raw value is read first: it is then known to be well formed and nested no deeper than
+	// encoding/json allows, which bounds the recursion of keyChecker.
+	var raw json.RawMessage
 	dec := json.NewDecoder(bytes.NewReader(b))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&m); err != nil {
+	if err := dec.Decode(&raw); err != nil {
 		return PluginManifest{}, fmt.Errorf("%w: %w", ErrInvalidManifest, err)
 	}
 	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
 		return PluginManifest{}, fmt.Errorf("%w: unexpected data after the manifest object", ErrInvalidManifest)
 	}
+	var m PluginManifest
+	if err := checkKeys(raw, reflect.TypeOf(m)); err != nil {
+		return PluginManifest{}, fmt.Errorf("%w: %w", ErrInvalidManifest, err)
+	}
+	dec = json.NewDecoder(bytes.NewReader(raw))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&m); err != nil {
+		return PluginManifest{}, fmt.Errorf("%w: %w", ErrInvalidManifest, err)
+	}
 	if m.Pricing.OfflineGraceDays == 0 {
 		m.Pricing.OfflineGraceDays = DefaultOfflineGraceDays
 	}
 	return m, nil
+}
+
+// checkKeys reads the JSON value b and fails on an object key that has more than one reading:
+// encoding/json lets the last duplicate win and matches field names without regard to case,
+// JSON.parse only does the former. t is the Go type the value is decoded into.
+func checkKeys(b []byte, t reflect.Type) error {
+	c := keyChecker{dec: json.NewDecoder(bytes.NewReader(b))}
+	return c.value(t)
+}
+
+// keyChecker walks one JSON value. at is the JSON path of the current value, one stack for the
+// whole walk: a hostile manifest can hold a long key above thousands of levels, or thousands of
+// values below them, so the path is neither copied per value nor written out before an error.
+type keyChecker struct {
+	dec *json.Decoder
+	at  []pathStep
+}
+
+// pathStep is an object key, or a list index when key is nil.
+type pathStep struct {
+	key   *string
+	index int
+}
+
+// value reads the next value. t is nil when it has no fields to compare with (free-form data, an
+// unknown field); duplicates are rejected there too.
+func (c *keyChecker) value(t reflect.Type) error {
+	tok, err := c.dec.Token()
+	if err != nil {
+		return err
+	}
+	if tok != json.Delim('[') && tok != json.Delim('{') {
+		return nil
+	}
+	for t != nil && t.Kind() == reflect.Pointer {
+		t = t.Elem()
+	}
+	kind := reflect.Invalid
+	if t != nil {
+		kind = t.Kind()
+	}
+	top := len(c.at)
+	c.at = append(c.at, pathStep{})
+	if tok == json.Delim('[') {
+		var elem reflect.Type
+		if kind == reflect.Slice {
+			elem = t.Elem()
+		}
+		for i := 0; c.dec.More(); i++ {
+			c.at[top] = pathStep{index: i}
+			if err := c.value(elem); err != nil {
+				return err
+			}
+		}
+	} else {
+		var fields map[string]reflect.Type
+		if kind == reflect.Struct {
+			fields = jsonFields(t)
+		}
+		seen := map[string]bool{}
+		for c.dec.More() {
+			tok, err := c.dec.Token()
+			if err != nil {
+				return err
+			}
+			key, _ := tok.(string) // an object key is always a string
+			c.at[top] = pathStep{key: &key}
+			if seen[key] {
+				return fmt.Errorf("%s: duplicate key", c.path())
+			}
+			seen[key] = true
+			child, known := fields[key]
+			if !known {
+				for name := range fields {
+					if strings.EqualFold(name, key) {
+						return fmt.Errorf("%s: key must be written %q", c.path(), name)
+					}
+				}
+			}
+			if kind == reflect.Map {
+				child = t.Elem()
+			}
+			if err := c.value(child); err != nil {
+				return err
+			}
+		}
+	}
+	c.at = c.at[:top]
+	_, err = c.dec.Token() // the closing bracket
+	return err
+}
+
+func (c *keyChecker) path() string {
+	var b strings.Builder
+	for i, s := range c.at {
+		switch {
+		case s.key == nil:
+			fmt.Fprintf(&b, "[%d]", s.index)
+		case i == 0:
+			b.WriteString(*s.key)
+		default:
+			b.WriteString("." + *s.key)
+		}
+	}
+	return b.String()
+}
+
+// jsonFields maps the JSON name of each field of the struct type t to its type.
+func jsonFields(t reflect.Type) map[string]reflect.Type {
+	fields := make(map[string]reflect.Type, t.NumField())
+	for f := range t.Fields() {
+		name, _, _ := strings.Cut(f.Tag.Get("json"), ",")
+		fields[name] = f.Type
+	}
+	return fields
 }
 
 // ValidateManifest checks every rule of plugin.json and returns all
@@ -177,8 +304,8 @@ func decodeManifest(b []byte) (PluginManifest, error) {
 //     "sha256:<64 lowercase hex>";
 //   - pricing.model is free|paid|freemium, offlineGraceDays is positive;
 //   - permissions are among the six known ones, without duplicates;
-//   - entrypoints are clean relative slash paths: no "..", no absolute
-//     path, no backslash, no drive letter;
+//   - entrypoints are clean relative slash paths: not blank, no "..", no
+//     absolute path, no backslash, no drive letter;
 //   - every contribution lives in the plugin namespace: export preset ids,
 //     structural roles and panel ids are "<id>.<name>" with name a single
 //     [a-z0-9-]+ segment; property schemas and preamble options have
@@ -283,6 +410,8 @@ func (v *manifestValidator) checkEntrypoint(field, p string) {
 		return
 	}
 	switch {
+	case strings.TrimSpace(p) == "":
+		v.add(field, "must not be blank, got %q", p)
 	case strings.ContainsRune(p, '\\'):
 		v.add(field, "must use forward slashes, got %q", p)
 	case strings.HasPrefix(p, "/") || driveLetterRe.MatchString(p):
