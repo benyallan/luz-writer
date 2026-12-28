@@ -43,7 +43,7 @@ the module source (LICENSE files, `go.mod`, `import "C"` search) and `npm view`.
 | # | Need | Choice | Pinned version | License | Go directive | cgo |
 |---|---|---|---|---|---|---|
 | 1 | ULID | `github.com/oklog/ulid/v2` | `v2.1.2` | Apache-2.0 | 1.15 | none |
-| 2 | Companion WebSocket | `github.com/coder/websocket` | `v1.8.15` | ISC | 1.23 | none |
+| 2 | Companion WebSocket | `github.com/coder/websocket` | `v1.8.17` | ISC | 1.26 | none |
 | 3 | License token | PASETO `v4.public` via `aidanwoods.dev/go-paseto` | `v1.6.0` | MIT | 1.24.0 | none |
 | 4 | PDF page count | Own minimal parser in `internal/exporter/pdf`, standard library only | n/a | Apache-2.0 (ours) | n/a | none |
 | 5 | Plugin JS runtime | `github.com/dop251/goja` | `v0.0.0-20261203221755-2444fb574d84` | MIT | 1.26.0 | none |
@@ -96,13 +96,17 @@ in the register apply:
 - No runtime dependencies. `github.com/pborman/getopt` appears in its `go.mod` for the
   bundled CLI only, and is not compiled into our binary.
 
-### 2. Companion WebSocket: `github.com/coder/websocket` v1.8.15
+### 2. Companion WebSocket: `github.com/coder/websocket` v1.8.17
 
+- **Amended 2026-12-28:** pinned at v1.8.17 instead of v1.8.15, before any code used it.
+  Versions before v1.8.16 have GHSA-33vc-2298-wqj8 (high): a crafted handshake header makes
+  the server allocate about 100 times its size. The license and the absence of dependencies
+  did not change.
 - Used only in `internal/workspace/companion` (127.0.0.1 HTTP+WS server, specs/01).
 - Uses `context.Context` first on every blocking call, which matches the CONCURRENCY
   convention and makes cancellation on window close simple. Uses `net/http` handlers, so
   the `X-Luz-Session-Token` check is ordinary middleware. Has zero dependencies, is
-  maintained by Coder, and was released in 2026-06.
+  maintained by Coder, and v1.8.17 was released in 2026-12.
 - `wsjson` helpers may be used for message framing. Compression stays disabled
   (loopback traffic only).
 
