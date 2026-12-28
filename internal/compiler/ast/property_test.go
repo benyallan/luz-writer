@@ -245,8 +245,8 @@ func TestValidateDescriptor_Accepts(t *testing.T) {
 		"no visibleWhen":        func(d *ast.PropertyDescriptor) { d.VisibleWhen = nil },
 		"core key in plugin ns": func(d *ast.PropertyDescriptor) { d.Key = ast.AttrRole },
 	}
-	for _, c := range []string{"toggle", "text", "color", "number", "anchor-picker", "url"} {
-		cases["control "+c] = func(d *ast.PropertyDescriptor) { d.Control = c; d.Options = nil }
+	for c, def := range map[string]any{"toggle": true, "text": "a", "color": "#A0b1C2", "number": 1.5, "anchor-picker": "sec:one", "url": "https://example.com"} {
+		cases["control "+c] = func(d *ast.PropertyDescriptor) { d.Control, d.Options, d.DefaultValue = c, nil, def }
 	}
 	for name, mut := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -286,7 +286,7 @@ func TestValidateDescriptor_Rejects(t *testing.T) {
 		"control wrong case":       func(d *ast.PropertyDescriptor) { d.Control = "Select" },
 		"select without options":   func(d *ast.PropertyDescriptor) { d.Options = nil },
 		"select empty options":     func(d *ast.PropertyDescriptor) { d.Options = []ast.PropertyOption{} },
-		"options on toggle":        func(d *ast.PropertyDescriptor) { d.Control = ast.ControlToggle },
+		"options on toggle":        func(d *ast.PropertyDescriptor) { d.Control, d.DefaultValue = ast.ControlToggle, true },
 		"empty option value": func(d *ast.PropertyDescriptor) {
 			d.Options = []ast.PropertyOption{{Value: "", Label: "None"}}
 		},

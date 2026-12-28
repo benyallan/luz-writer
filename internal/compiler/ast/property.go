@@ -3,6 +3,8 @@ package ast
 import (
 	"errors"
 	"fmt"
+	"slices"
+	"strconv"
 	"strings"
 )
 
@@ -76,7 +78,8 @@ type PropertyDescriptor struct {
 //   - select has at least one option; options have non-empty, unique values and non-empty
 //     labels; only select may have options (D-28);
 //   - visibleWhen, when set, names another valid key, meaning another property of the same
-//     target and namespace (D-28).
+//     target and namespace (D-28);
+//   - defaultValue fits the control (checkDefault).
 //
 // Plugin namespace ownership (a plugin may only use its own id) and the existence of the
 // visibleWhen key are checked by LW-070.
@@ -130,6 +133,56 @@ func ValidateDescriptor(d PropertyDescriptor) error {
 	if w := d.VisibleWhen; w != nil {
 		if !validPropertyKey(w.Key) || w.Key == d.Key {
 			return invalidDescriptor("key %q: visibleWhen.key %q must name another property", d.Key, w.Key)
+		}
+	}
+	return checkDefault(d)
+}
+
+// checkDefault checks that the defaultValue of d is one its control can show:
+//   - toggle: a bool;
+//   - select: null or the value of an option; a number names the option of its decimal string (D-26);
+//   - color: null or #RRGGBB;
+//   - number: null or a finite number;
+//   - text and url: null or a string;
+//   - anchor-picker: null or an anchor id as Validate accepts it (D-24).
+func checkDefault(d PropertyDescriptor) error {
+	v := d.DefaultValue
+	bad := func(want string) error {
+		return invalidDescriptor("key %q: the default of a %s control must be %s, got %s", d.Key, d.Control, want, show(v))
+	}
+	if d.Control == ControlToggle {
+		if _, ok := v.(bool); !ok {
+			return bad("true or false")
+		}
+		return nil
+	}
+	if v == nil {
+		return nil
+	}
+	s, isString := v.(string)
+	switch d.Control {
+	case ControlSelect:
+		if n, ok := numberAttr(v); ok {
+			s, isString = strconv.FormatFloat(n, 'f', -1, 64), true
+		}
+		if !isString || !slices.ContainsFunc(d.Options, func(o PropertyOption) bool { return o.Value == s }) {
+			return bad("null or the value of an option")
+		}
+	case ControlColor:
+		if !isString || !isHexColor(s) {
+			return bad("null or #RRGGBB")
+		}
+	case ControlNumber:
+		if _, ok := numberAttr(v); !ok {
+			return bad("null or a number")
+		}
+	case ControlText, ControlURL:
+		if !isString {
+			return bad("null or a string")
+		}
+	case ControlAnchorPicker:
+		if !isString || !isSafeAnchor(s) {
+			return bad("null or an anchor id (A-Z, a-z, 0-9, ., _, :, -)")
 		}
 	}
 	return nil
