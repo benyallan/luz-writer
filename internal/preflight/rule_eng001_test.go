@@ -2,6 +2,7 @@ package preflight
 
 import (
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -408,4 +409,97 @@ func TestEngineCompatRule_SolverOutputIsClean(t *testing.T) {
 			t.Errorf("%s: %+v\n%s", eng.ID, got, res.PreambleTex)
 		}
 	}
+}
+
+// LW-314: a preamble for several engines is judged by the branch that the engine runs.
+func TestEngineCompatRule_EngineConditionals(t *testing.T) {
+	t.Parallel()
+	const uni, enc = `\usepackage{unicode-math}`, `\usepackage[utf8]{inputenc}`
+	all := []string{"pdflatex", "xelatex", "lualatex"}
+	cases := []struct {
+		name, src string
+		want      []string // the engines with one diagnostic; the others have none
+	}{
+		{"tutex", `\iftutex` + uni + `\fi`, nil},
+		{"TUTeX with else", `\ifTUTeX` + uni + `\else` + enc + `\fi`, nil},
+		{"wrong way round", `\iftutex` + enc + `\fi`, []string{"xelatex", "lualatex"}},
+		{"wrong else", `\iftutex\else` + uni + `\fi`, []string{"pdflatex"}},
+		{"pdftex", `\ifpdftex ` + enc + ` \else ` + uni + ` \fi`, nil},
+		{"PDFTeX wrong", `\ifPDFTeX` + uni + `\fi`, []string{"pdflatex"}},
+		{"xetex", `\ifxetex` + uni + `\fi\ifXeTeX` + uni + `\fi`, nil},
+		{"luatex", `\ifluatex\directlua{x()}\fi\ifLuaTeX\usepackage{luacode}\fi`, nil},
+		{"luatex else", `\ifluatex\else\directlua{x()}\fi`, []string{"pdflatex", "xelatex"}},
+		{"unless", `\unless\ifpdftex` + uni + `\else` + enc + `\fi`, nil},
+		{"after the end", `\iftutex\fi` + uni, []string{"pdflatex"}},
+		{"nested", `\iftutex\ifnum1=1 a\else b\fi` + uni + `\fi`, nil},
+		{"nested engines", `\ifpdftex` + enc + `\else\ifxetex` + uni + `\else\directlua{x()}\fi\fi`, nil},
+		{"inside an undecided one", "\\ifdefined\\x\n\\iftutex" + uni + `\fi\fi`, nil},
+		{"undecided", `\ifdefined\x` + uni + `\fi`, []string{"pdflatex"}},
+		{"newif", "\\newif\\ifdraft\n\\iftutex\\ifdraft\\else\\fi" + uni + `\fi`, nil},
+		{"newif of an engine name", `\newif \iftutex\iftutex` + uni + `\fi`, []string{"pdflatex"}},
+		{"compared", `\ifx\iftutex\undefined` + uni + `\fi`, []string{"pdflatex"}},
+		{"compared second", `\ifx\undefined\iftutex` + uni + `\fi`, []string{"pdflatex"}},
+		{"defined", `\ifdefined\iftutex` + uni + `\fi`, []string{"pdflatex"}},
+		{"let", `\let\ifx\iftutex\let\iftutex\x` + uni + `\fi`, []string{"pdflatex"}},
+		{"let to it", `\let\x\iftutex` + uni + `\fi`, []string{"pdflatex"}},
+		{"let to it with =", `\let\x = \iftutex` + uni + `\fi`, []string{"pdflatex"}},
+		{"unknown \\if command", `\iftutex\ifdef{\x}{a}{b}` + uni + `\fi`, []string{"pdflatex"}},
+		{"no end", `\iftutex` + uni, []string{"pdflatex"}},
+		{"end in a comment", `\iftutex` + uni + "% \\fi", []string{"pdflatex"}},
+		{"stray", `\else\fi` + uni, []string{"pdflatex"}},
+		{"characters", `\iftutex 中\fi`, nil},
+		{"characters that run", `\ifpdftex 中\fi`, []string{"pdflatex"}},
+		{"CJK package in the other branch", `\iftutex\usepackage{CJKutf8}\fi 中`, []string{"pdflatex"}},
+		{"after a check that it exists", `\ifx\iftutex\undefined\usepackage{iftex}\fi\iftutex` + uni + `\fi`, nil},
+		{"in a macro", `\newcommand\x{\iftutex` + uni + `\fi}`, nil},
+		{"class conditional before", `\makeatletter\if@twoside a\fi\iftutex` + uni + `\fi`, nil},
+		{"loop", `\iftutex\loop\ifnum1=2 \repeat` + uni + `\fi`, nil},
+		{"right after another", `\ifpdftex\iftutex` + uni + `\fi\fi`, nil},
+		{"unknown \\if command in a macro", `\newcommand\y{\ifdef{\x}{a}{b}}\iftutex` + uni + `\fi`, nil},
+		{"copy closed before", "\\let\\a\\iftrue\\a b\\fi\n\\iftutex" + uni + `\fi`, nil},
+		// The meaning of the conditional is not certain.
+		{"let to true", `\let\iftutex\iftrue \iftutex` + uni + `\fi`, []string{"pdflatex"}},
+		{"def", `\def\iftutex{\iftrue}\iftutex` + uni + `\fi`, []string{"pdflatex"}},
+		{"renewcommand", `\renewcommand{\iftutex}{\iftrue}\iftutex` + uni + `\fi`, []string{"pdflatex"}},
+		{"renewcommand*", `\renewcommand*\iftutex{\relax}\iftutex` + uni + `\fi`, []string{"pdflatex"}},
+		{"redefined later", `\iftutex` + uni + `\fi\let\iftutex\iftrue`, []string{"pdflatex"}},
+		{"csname", `\expandafter\let\csname iftutex\endcsname\iftrue \iftutex` + uni + `\fi`, []string{"pdflatex"}},
+		{"argument", `\foo\iftutex` + uni + `\fi`, []string{"pdflatex"}},
+		{"second operand", `\expandafter\ifx\csname z\endcsname\iftutex` + uni + `\fi`, []string{"pdflatex"}},
+		{"second operand, next line", "\\expandafter\\ifx\\csname z\\endcsname\n\\iftutex" + uni + `\fi`, []string{"pdflatex"}},
+		{"second operand after a character", `\ifx a\iftutex` + uni + `\fi`, []string{"pdflatex"}},
+		// Nor is its end.
+		{"halves in two macros", `\newcommand{\a}{\iftutex}` + uni + `\newcommand{\b}{\fi}`, []string{"pdflatex"}},
+		{"halves in two longer macros", `\newcommand\a{x\iftutex y}` + uni + `\newcommand\b{x\fi}`, []string{"pdflatex"}},
+		{"else in a macro", `\ifpdftex\def\a{x\else y}` + uni + `\fi`, []string{"pdflatex"}},
+		{"macro that opens", `\def\a{x\iffalse y}\ifpdftex\a z\else` + uni + `\fi\else\fi`, []string{"pdflatex"}},
+		{"end in a macro", `\iftutex\def\a{x\fi}` + uni + `\fi`, []string{"pdflatex"}},
+		{"unknown \\if command that has an end", `\iftutex\ifdef{\x}{a}{b}\fi` + uni + `\fi`, []string{"pdflatex"}},
+		{"named inside", `\iftutex\let\a\ifx\fi` + uni + `\fi`, []string{"pdflatex"}},
+		{"end named inside", `\iftutex\let\a\fi` + uni + `\fi`, []string{"pdflatex"}},
+		{"copy", `\let\a\iffalse\ifpdftex\a z\else` + uni + `\fi\else\fi`, []string{"pdflatex"}},
+		{"copy of a copy", "\\let\\a=\\fi\\let\\b=\\a\n\\iftutex\\b" + uni + `\fi`, []string{"pdflatex"}},
+		{"verbatim inside", "\\iftutex\\begin{verbatim}\n\\fi\n\\end{verbatim}" + uni + `\fi`, []string{"pdflatex"}},
+		{"comment inside", `\ifpdftex\begin{comment}\else\end{comment}` + uni + `\fi`, []string{"pdflatex"}},
+		{"stray brace", `}\iftutex` + uni + `\fi`, []string{"pdflatex"}},
+		{"argument split by a branch", `\usepackage\iftutex{fontspec}\else{unicode-math}\fi`, nil},
+	}
+	for _, c := range cases {
+		for _, eng := range all {
+			want := 0
+			if slices.Contains(c.want, eng) {
+				want = 1
+			}
+			if got := checkEng(eng, c.src); len(got) != want {
+				t.Errorf("%s / %s: %d diagnostics, want %d: %+v", c.name, eng, len(got), want, got)
+			}
+		}
+	}
+}
+
+// \directlua in a luacode environment is one problem, not two.
+func TestEngineCompatRule_LuaInLuacode(t *testing.T) {
+	t.Parallel()
+	src := "\\begin{luacode}\n\\directlua{x()}\n\\end{luacode}\n\\directlua{y()}\n"
+	assertEng(t, checkEng("xelatex", src), []engHit{{1, 1, "luacode"}, {4, 1, `\directlua`}})
 }
