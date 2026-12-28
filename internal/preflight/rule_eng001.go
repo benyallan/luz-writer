@@ -13,9 +13,13 @@ import (
 // EngineCompatRule is PF-ENG-001: it reports packages, commands and
 // characters in TeX source that the profile's engine cannot handle.
 //
-//   - pdflatex: `\usepackage` / `\RequirePackage` of fontspec or luacode,
-//     and the commands `\setmainfont`, `\setsansfont`, `\setmonofont` and
-//     `\directlua`;
+//   - an engine without the opentype_fonts capability (pdflatex):
+//     `\usepackage` / `\RequirePackage` of fontspec, unicode-math or
+//     polyglossia, and the commands `\fontspec`, `\newfontfamily`,
+//     `\setmainfont`, `\setsansfont` and `\setmonofont` (D-34);
+//   - an engine without the lua_scripting capability (pdflatex, xelatex):
+//     the luacode package, its environments `luacode` and `luacode*`, and
+//     `\directlua` (D-34);
 //   - lualatex and xelatex: inputenc (any options) and fontenc when it
 //     selects T1 (explicitly or by default, with no options), because
 //     fontspec handles encoding on Unicode engines;
@@ -81,7 +85,18 @@ func (EngineCompatRule) Check(in Input) []PreFlightDiagnostic {
 		})
 	}
 
-	pdf := eng.ID == engines.EnginePDFLaTeX
+	openType := eng.Has(engines.CapOpenTypeFonts)
+	lua := eng.Has(engines.CapLuaScripting)
+	reportFonts := func(t Token, what string) {
+		report(t.Line, t.Column,
+			fmt.Sprintf("%s needs OpenType fonts (lualatex or xelatex), which %s cannot load", what, eng.ID),
+			"use lualatex or xelatex, or remove "+what)
+	}
+	reportLua := func(t Token, what string) {
+		report(t.Line, t.Column,
+			fmt.Sprintf("%s needs Lua (lualatex), which %s cannot run", what, eng.ID),
+			"use lualatex, or remove "+what)
+	}
 	unicodeEngine := eng.ID == engines.EngineLuaLaTeX || eng.ID == engines.EngineXeLaTeX
 	checkChars := !eng.Has(engines.CapNativeUTF8)
 
@@ -111,6 +126,10 @@ func (EngineCompatRule) Check(in Input) []PreFlightDiagnostic {
 						} else if cjkDepth > 0 {
 							cjkDepth--
 						}
+					case "luacode", "luacode*":
+						if begin && !lua {
+							reportLua(t, `\begin{`+names[0]+`}`)
+						}
 					}
 				}
 			case `\usepackage`, `\RequirePackage`:
@@ -120,10 +139,10 @@ func (EngineCompatRule) Check(in Input) []PreFlightDiagnostic {
 				}
 				for _, name := range names {
 					switch {
-					case pdf && (name == "fontspec" || name == "luacode"):
-						report(t.Line, t.Column,
-							fmt.Sprintf("package %s needs lualatex or xelatex; pdflatex cannot load it", name),
-							"use lualatex or xelatex, or remove "+name)
+					case !openType && (name == "fontspec" || name == "unicode-math" || name == "polyglossia"):
+						reportFonts(t, name)
+					case !lua && name == "luacode":
+						reportLua(t, name)
 					case unicodeEngine && name == "inputenc":
 						report(t.Line, t.Column,
 							fmt.Sprintf("package inputenc must not be loaded on %s", eng.ID),
@@ -134,17 +153,13 @@ func (EngineCompatRule) Check(in Input) []PreFlightDiagnostic {
 							engEncodingSuggestion)
 					}
 				}
-			case `\setmainfont`, `\setsansfont`, `\setmonofont`:
-				if pdf {
-					report(t.Line, t.Column,
-						fmt.Sprintf("%s needs fontspec (lualatex or xelatex); pdflatex cannot run it", t.Value),
-						"use lualatex or xelatex, or remove "+t.Value)
+			case `\fontspec`, `\newfontfamily`, `\setmainfont`, `\setsansfont`, `\setmonofont`:
+				if !openType {
+					reportFonts(t, t.Value)
 				}
 			case `\directlua`:
-				if pdf {
-					report(t.Line, t.Column,
-						`\directlua is LuaTeX-only; pdflatex cannot run it`,
-						`use lualatex, or remove \directlua`)
+				if !lua {
+					reportLua(t, t.Value)
 				}
 			}
 		case Text:
