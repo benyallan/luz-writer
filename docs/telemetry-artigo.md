@@ -28,6 +28,21 @@ with SCAD. Newest batch first. Update it at the end of every batch, in a few lin
 
 ## Batches
 
+### Batch 44: 2026-12-28 (02:35 to 03:14), a test that depended on speed and the defaults of properties
+- **PRs:** #312, #313 (2 code; +117 / -8)
+- **Cards closed:** LW-136, LW-311; new: LW-312
+- **Decisions:** the re-open test waits for an accepted save instead of a clock. Only the test changed.
+- **Challenges and reviews:** both approved first time; 9 mutations on #313, all caught.
+  - The guess of batch 43 about the Windows failure is confirmed: with 20 ms between the load and the save, the old test failed 5 of 5
+    times with the same message. The reviewer could not reproduce it at first, having slowed down the write instead, and then did.
+  - The first version of the new test was weaker: with the original defect put back, one run saw 1 lost save out of 91. Waiting 2 ms
+    before the re-open raised that to 22 to 38 per run, about as many as the old test.
+  - The reviewer found that a plugin can still declare a number that could not be saved (LW-312).
+- **Effort:** about 39 min of wall-clock time, 28 of them waiting for a macOS machine (two attempts got none); 3 human prompts; 30 API
+  calls; output 30 k / cache write 0.61 M / cache read 6.3 M
+- **Not verified:** with only half of the original fix undone, the new test notices less often than the old one; another test, which does
+  not depend on time, covers both halves
+
 ### Batch 43: 2026-12-28 (00:57 to 01:20), export presets of plugins and a false warning
 - **PRs:** #309, #310 (2 code; +147 / -16)
 - **Cards closed:** LW-139, LW-310; new: LW-311
