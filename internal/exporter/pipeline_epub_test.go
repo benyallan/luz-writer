@@ -136,6 +136,48 @@ func (b epubBook) opf(t *testing.T) opfDoc {
 	return o
 }
 
+// navList is an ol of the nav document.
+type navList struct {
+	Items []struct {
+		Links []struct {
+			Href string `xml:"href,attr"`
+			Text string `xml:",chardata"`
+		} `xml:"a"`
+		Lists []navList `xml:"ol"`
+	} `xml:"li"`
+}
+
+// nav is the table of contents, one "title -> href" line per entry, indented by its depth.
+func (b epubBook) nav(t *testing.T) string {
+	t.Helper()
+	var doc struct {
+		Lists []navList `xml:"body>nav>ol"`
+	}
+	if err := xml.Unmarshal(b.files["EPUB/nav.xhtml"], &doc); err != nil {
+		t.Fatal(err)
+	}
+	var out strings.Builder
+	var walk func(lists []navList, depth int)
+	walk = func(lists []navList, depth int) {
+		if len(lists) != 1 {
+			t.Errorf("%d lists at depth %d, want one", len(lists), depth)
+		}
+		for _, l := range lists {
+			for _, li := range l.Items {
+				if len(li.Links) != 1 {
+					t.Fatalf("an entry at depth %d has %d links, want one", depth, len(li.Links))
+				}
+				fmt.Fprintf(&out, "%s%s -> %s\n", strings.Repeat("  ", depth), li.Links[0].Text, li.Links[0].Href)
+				if len(li.Lists) > 0 {
+					walk(li.Lists, depth+1)
+				}
+			}
+		}
+	}
+	walk(doc.Lists, 0)
+	return out.String()
+}
+
 func wellFormed(t *testing.T, name string, data []byte) {
 	t.Helper()
 	dec := xml.NewDecoder(bytes.NewReader(data))
@@ -203,17 +245,11 @@ func TestEPUBPipeline_MergedBook(t *testing.T) {
 	}
 
 	// Each node's own chapter heading is its nav entry (LW-245): no "One > Chapter one".
-	nav := string(b.files["EPUB/nav.xhtml"])
-	wantNav := `<ol>
-  <li><a href="sections/sec-01.xhtml#one">Chapter one</a>
-    <ol>
-      <li><a href="sections/sec-01.xhtml#one-a">Section &lt;A&gt;</a></li>
-    </ol>
-  </li>
-  <li><a href="sections/sec-02.xhtml#two">Chapter two</a></li>
-</ol>`
-	if !strings.Contains(nav, wantNav) {
-		t.Errorf("nav =\n%s\nwant the list\n%s", nav, wantNav)
+	wantNav := "Chapter one -> sections/sec-01.xhtml#one\n" +
+		"  Section <A> -> sections/sec-01.xhtml#one-a\n" +
+		"Chapter two -> sections/sec-02.xhtml#two\n"
+	if nav := b.nav(t); nav != wantNav {
+		t.Errorf("nav =\n%s\nwant\n%s", nav, wantNav)
 	}
 	sec1 := string(b.files["EPUB/sections/sec-01.xhtml"])
 	for _, s := range []string{`href="sec-02.xhtml#two"`, `src="../assets/fig/one.png"`, `href="../styles/luz.css"`, `lang="en"`} {
@@ -367,6 +403,71 @@ func TestEPUBPipeline_CancelledWritesNothing(t *testing.T) {
 	}
 }
 
+// ctxAfterStaging is cancelled once a file is in dir, that is, once the first book is staged.
+type ctxAfterStaging struct {
+	context.Context
+	dir string
+}
+
+func (c ctxAfterStaging) Err() error {
+	if entries, _ := os.ReadDir(c.dir); len(entries) > 0 {
+		return context.Canceled
+	}
+	return nil
+}
+
+func TestEPUBPipeline_CancelledAfterStaging(t *testing.T) {
+	t.Run("before the next book is built", func(t *testing.T) {
+		// The second book cannot be built, so building it would give another error.
+		s, dir := epProject(t, map[string]string{"assets/photo.jpg": string(tinyPNG(t))})
+		exports := filepath.Join(dir, "exports")
+		res := epPipeline(s).Run(ctxAfterStaging{context.Background(), exports}, epProfile(plCompSplit, "exports/{nodeSlug}.epub"), nil)
+		if !errors.Is(res.Err, context.Canceled) || len(res.Artifacts) != 0 {
+			t.Fatalf("Err = %v, artifacts %+v", res.Err, res.Artifacts)
+		}
+		if left := treeFiles(t, exports); len(left) != 0 {
+			t.Errorf("files left in exports/: %v", left)
+		}
+	})
+	t.Run("before the books are put in place", func(t *testing.T) {
+		s, dir := epProject(t, nil)
+		exports := filepath.Join(dir, "exports")
+		res := epPipeline(s).Run(ctxAfterStaging{context.Background(), exports}, epProfile(plCompMerged, "exports/b.epub"), nil)
+		if !errors.Is(res.Err, context.Canceled) || len(res.Artifacts) != 0 {
+			t.Fatalf("Err = %v, artifacts %+v", res.Err, res.Artifacts)
+		}
+		if left := treeFiles(t, exports); len(left) != 0 {
+			t.Errorf("files left in exports/: %v", left)
+		}
+	})
+}
+
+func TestReadAsset_Limits(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.Mkdir(filepath.Join(dir, "folder.png"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for name, size := range map[string]int64{"cap.png": maxEPUBAsset, "over.png": maxEPUBAsset + 1} {
+		writeTestFile(t, filepath.Join(dir, name), "")
+		if err := os.Truncate(filepath.Join(dir, name), size); err != nil {
+			t.Fatal(err)
+		}
+	}
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	if data, err := readAsset(root, "cap.png"); err != nil || len(data) != maxEPUBAsset {
+		t.Errorf("an image of exactly the limit: %d bytes, err %v", len(data), err)
+	}
+	for name, want := range map[string]string{"folder.png": "not a regular file", "over.png": "larger than 64 MiB"} {
+		if data, err := readAsset(root, name); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%s: %d bytes, err %v; want %q", name, len(data), err, want)
+		}
+	}
+}
+
 func mustDocJSON(t *testing.T, d ast.NodeDocument) string {
 	t.Helper()
 	b, err := json.Marshal(d)
@@ -442,6 +543,21 @@ func TestSectionEntry_MergesOnlyALeadingSectioningHeading(t *testing.T) {
 			toc(map[string]any{ast.AttrRole: ast.RoleSection, ast.AttrAnchorID: "a"}, "A"),
 			toc(map[string]any{ast.AttrRole: ast.RoleSection, ast.AttrAnchorID: "b"}, "B"),
 		}, "A -> s.xhtml#a\n  B -> s.xhtml#b\n"},
+		{"blocks inside a blockquote or a container are listed", []ast.Node{
+			toc(map[string]any{ast.AttrRole: ast.RoleChapter, ast.AttrAnchorID: "c"}, "Chap"),
+			{Type: ast.NodeBlockquote, Content: []ast.Node{
+				toc(map[string]any{ast.AttrRole: ast.RoleSection, ast.AttrAnchorID: "q"}, "Quoted"),
+				{Type: ast.NodeSemanticContainer, Content: []ast.Node{
+					toc(map[string]any{ast.AttrRole: ast.RoleSubsection, ast.AttrAnchorID: "k"}, "Contained"),
+				}},
+			}},
+		}, "Chap -> s.xhtml#c\n  Quoted -> s.xhtml#q\n    Contained -> s.xhtml#k\n"},
+		{"the role gives the level, not tocLevel", []ast.Node{
+			toc(map[string]any{ast.AttrRole: ast.RoleChapter, ast.AttrTocLevel: 3, ast.AttrAnchorID: "c"}, "Chap"),
+			toc(map[string]any{ast.AttrRole: ast.RoleSubsection, ast.AttrTocLevel: 1, ast.AttrAnchorID: "u"}, "Sub"),
+			toc(map[string]any{ast.AttrRole: ast.RoleSection, ast.AttrTocLevel: 2, ast.AttrAnchorID: "s"}, "Sec"),
+			toc(map[string]any{ast.AttrTocLevel: 3, ast.AttrAnchorID: "e"}, "Epigraph"),
+		}, "Chap -> s.xhtml#c\n  Sub -> s.xhtml#u\n  Sec -> s.xhtml#s\n    Epigraph -> s.xhtml#e\n"},
 		{"heading without anchor links the section", []ast.Node{
 			toc(map[string]any{ast.AttrRole: ast.RoleSection}, "Plain"),
 		}, "Plain -> s.xhtml\n"},
@@ -466,8 +582,8 @@ func mustUUID(t *testing.T, id string) string {
 
 // LW-252: an EPUB section gets the same heading shift as the PDF: a chapter node under a
 // chapter node renders its chapter as h2, a section under a chapter stays h2, and a sibling
-// chapter returns to h1.
-func TestBuildEPUB_ShiftsChildNodeHeadings(t *testing.T) {
+// chapter returns to h1. The same book checks the nesting of the nav and the language fallback.
+func TestBuildEPUB_ChildNodes(t *testing.T) {
 	ids := []string{"01JD0000000000000000000N01", "01JD0000000000000000000N02", "01JD0000000000000000000N03", "01JD0000000000000000000N04"}
 	roles := []string{ast.RoleChapter, ast.RoleChapter, ast.RoleSection, ast.RoleChapter}
 	u := wsvc.ResolvedUnit{Depths: []int{0, 1, 1, 0}}
@@ -478,7 +594,7 @@ func TestBuildEPUB_ShiftsChildNodeHeadings(t *testing.T) {
 		d.Doc.Content = []ast.Node{paraN(map[string]any{ast.AttrRole: roles[i]}, txtN("T"+id[len(id)-1:]))}
 		docs[id] = d
 	}
-	m := workspace.ProjectManifest{ProjectID: "01JD000000000000000000000P", Title: "B", DefaultLanguage: "en"}
+	m := workspace.ProjectManifest{ProjectID: "01JD000000000000000000000P", Title: "B", DefaultLanguage: " "}
 	data, err := buildEPUB(nil, m, u, docs, nil, time.Unix(0, 0).UTC())
 	if err != nil {
 		t.Fatal(err)
@@ -492,5 +608,13 @@ func TestBuildEPUB_ShiftsChildNodeHeadings(t *testing.T) {
 		if got := b.files["EPUB/sections/sec-"+sec+".xhtml"]; !bytes.Contains(got, []byte(want)) {
 			t.Errorf("sec-%s: want %s in\n%s", sec, want, got)
 		}
+	}
+	// The nav follows the node tree: siblings stay on one level.
+	wantNav := "n1 -> sections/sec-01.xhtml\n  n2 -> sections/sec-02.xhtml\n  n3 -> sections/sec-03.xhtml\nn4 -> sections/sec-04.xhtml\n"
+	if nav := b.nav(t); nav != wantNav {
+		t.Errorf("nav =\n%s\nwant\n%s", nav, wantNav)
+	}
+	if got := b.opf(t).Language; got != "und" {
+		t.Errorf("language of a book without one = %q, want und", got)
 	}
 }
