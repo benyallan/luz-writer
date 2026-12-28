@@ -28,6 +28,18 @@ with SCAD. Newest batch first. Update it at the end of every batch, in a few lin
 
 ## Batches
 
+### Batch 42: 2026-12-28 (00:47 to 00:56), limits of an option and solver warnings in the export
+- **PRs:** #305, #306 (2 code; +264 / -41), #307 (contract; +2 / -1)
+- **Cards closed:** LW-308, LW-309; new: LW-310
+- **Decisions:** the user approved limits of 128 KiB per template and 500 choices per option, and a new code (PF-PRE-009) in the list of
+  findings the export already shows. What the solver calls an error is a warning there: the export went on before too.
+- **Challenges and reviews:** both approved first time; 9 mutations, all caught.
+  - The template that ended the whole process (500,000 nested blocks) is refused by its length and is now a test.
+  - The reviewer solved 708 preambles with the Core options, looking for warnings without a good reason, and found none. A project in a
+    language with no match (Latin, Japanese) now gets a warning: until now it was set as Brazilian Portuguese without a word.
+- **Effort:** about 9 min of wall-clock time; 1 human prompt; 29 API calls; output 35 k / cache write 0.25 M / cache read 6.9 M
+- **Not verified:** the warnings were not looked at in the running app; the list shows any code, and the tests check the report behind it
+
 ### Batch 41: 2026-12-28 (00:15 to 00:46), plugin templates: signature first, and a work limit
 - **PRs:** #301, #302 (2 code; +648 / -34), #303 (contract; +2 / -2)
 - **Cards closed:** LW-306, LW-307; new: LW-308, LW-309
