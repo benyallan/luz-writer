@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Fails when the app can reach code with a known vulnerability, the Go standard library included
-# (LW-326). It needs govulncheck, jq and the network: `make vulncheck`, or the CI workflow
-# "Vulnerabilities". GOOS selects the system.
+# (LW-326); on Windows, already when it links the package. It needs govulncheck, jq and the
+# network: `make vulncheck`, or the CI workflow "Vulnerabilities". GOOS selects the system.
 set -euo pipefail
 
 # Accepted vulnerabilities, one id a line with the reason. Remove a line once its fix is in go.mod;
@@ -17,8 +17,11 @@ if [[ $(go env GOOS) == darwin && $(go env GOHOSTOS) != darwin ]]; then tags=; f
 
 # With -format json, govulncheck fails only when the scan itself fails.
 report=$(govulncheck -format json -tags "$tags" ./...)
-# A finding whose trace starts at a function is code that the app can reach.
-found=$(jq -r 'select(.finding.trace[0].function) | .finding | "\(.osv) \(.trace[0].module)@\(.trace[0].version), fixed in \(.fixed_version // "no version yet")"' <<<"$report" | sort -u)
+# A finding whose trace starts at a function is code that the app can reach. On Windows, WebView2
+# calls Go through callbacks that govulncheck cannot follow, so there a linked package is enough.
+level=function
+if [[ $(go env GOOS) == windows ]]; then level=package; fi
+found=$(jq -r --arg level "$level" 'select(.finding.trace[0][$level]) | .finding | "\(.osv) \(.trace[0].module)@\(.trace[0].version), fixed in \(.fixed_version // "no version yet")"' <<<"$report" | sort -u)
 
 bad=0
 while read -r id rest; do
@@ -30,7 +33,7 @@ while read -r id rest; do
     bad=1
   fi
 done <<<"$found"
-if [[ $(go env GOOS) == linux ]]; then
+if [[ $(go env GOOS) != darwin ]]; then
   for id in "${accepted[@]}"; do
     [[ $found == *"$id "* ]] || echo "note: $id is not found any more; remove it from the accepted list"
   done
