@@ -5,9 +5,8 @@
 // diagnostic names an anchor. "Show in folder" reveals an output through Go.
 import { onMounted } from 'vue'
 import DiagnosticsList from './DiagnosticsList.vue'
-import { requestAnchor } from '../../editor/revealAnchor'
+import { openAt, openChapter } from '../../layout/openChapter'
 import { isBlocking, runProgress, stageLabel, useBatchExportStore, type ProfileRun } from '../../stores/batchExport'
-import { useLayoutStore } from '../../stores/layout'
 
 const props = defineProps<{
   /** Unsaved profile changes: Go exports the saved profiles, so the run waits for a save. */
@@ -17,7 +16,6 @@ const props = defineProps<{
 }>()
 
 const store = useBatchExportStore()
-const layout = useLayoutStore()
 
 const STATUS_LABELS: Record<string, string> = {
   queued: 'Queued',
@@ -34,13 +32,10 @@ const BATCH_LABELS: Record<string, string> = {
   cancelled: 'Export cancelled.',
 }
 
-let openSeq = 0
 function openNode(nodeId: string, anchorId?: string): void {
-  openSeq += 1
-  const title = store.nodeTitle(nodeId) ?? 'Chapter'
-  const id = `node-editor-${nodeId}-${Date.now().toString(36)}-d${openSeq}`
-  if (anchorId) requestAnchor(id, anchorId)
-  layout.open({ id, kind: 'node-editor', targetId: nodeId, title, pinned: false })
+  const node = { id: nodeId, title: store.nodeTitle(nodeId) ?? 'Chapter' }
+  if (anchorId) openAt(node, anchorId)
+  else openChapter(node)
 }
 
 function errorCount(id: string): number {

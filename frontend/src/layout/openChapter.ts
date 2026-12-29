@@ -2,6 +2,7 @@
 // come later, so the request waits here, by tab id, until the tab can take the focus.
 import { shallowReactive } from 'vue'
 import type { NodeItem } from '../types/manifest'
+import { requestAnchor } from '../editor/revealAnchor'
 import { useLayoutStore } from '../stores/layout'
 import { findGroup } from './ops'
 
@@ -10,14 +11,29 @@ const wanted = shallowReactive(new Map<string, Element | null>())
 
 let seq = 0
 
-export function openChapter(node: Pick<NodeItem, 'id' | 'title'>, focus = false): void {
+/** Returns the id of the tab that shows the chapter. */
+export function openChapter(node: Pick<NodeItem, 'id' | 'title'>, focus = false): string {
   const layout = useLayoutStore()
   seq += 1
   const id = `node-editor-${node.id}-${Date.now().toString(36)}-${seq}`
   layout.open({ id, kind: 'node-editor', targetId: node.id, title: node.title, pinned: false })
   // The pane may have shown the chapter already, in a tab with another id.
-  const active = findGroup(layout.root, layout.focusedGroupId)?.activeTabId
-  if (focus && active) wanted.set(active, document.activeElement)
+  const active = findGroup(layout.root, layout.focusedGroupId)?.activeTabId ?? id
+  if (focus) wanted.set(active, document.activeElement)
+  return active
+}
+
+/** Opens a chapter at an anchor, with the cursor there. */
+export function openAt(node: Pick<NodeItem, 'id' | 'title'>, anchorId: string): void {
+  requestAnchor(openChapter(node), anchorId)
+}
+
+export function findChapter(tree: readonly NodeItem[], id: string): NodeItem | null {
+  for (const node of tree) {
+    const found = node.id === id ? node : findChapter(node.children, id)
+    if (found) return found
+  }
+  return null
 }
 
 export function wantsFocus(tabId: string): boolean {

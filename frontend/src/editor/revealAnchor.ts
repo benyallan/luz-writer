@@ -1,15 +1,20 @@
 // Opening a chapter at an exact place (LW-210): whoever opens a node-editor tab may ask for an
 // anchor first; the tab takes the request once its editor exists. Requests are not part of the
 // tab (the saved session must not jump there again), so they live here, by tab id.
+import { shallowReactive } from 'vue'
 import { NodeSelection, TextSelection, type EditorState } from '@tiptap/pm/state'
 import type { Node as PMNode } from '@tiptap/pm/model'
 import type { Editor } from '@tiptap/vue-3'
 
-const pending = new Map<string, string>()
+const pending = shallowReactive(new Map<string, string>())
 
-/** Asks the tab `tabId`, about to be opened, to show `anchorId`. */
+/** Asks the tab `tabId`, open or about to be opened, to show `anchorId`. */
 export function requestAnchor(tabId: string, anchorId: string): void {
   pending.set(tabId, anchorId)
+}
+
+export function hasAnchorRequest(tabId: string): boolean {
+  return pending.has(tabId)
 }
 
 /** The anchor requested for `tabId`, once. */

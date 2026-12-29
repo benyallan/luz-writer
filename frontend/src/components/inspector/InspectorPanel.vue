@@ -8,13 +8,17 @@ import type { Editor } from '@tiptap/vue-3'
 import type { ast } from '../../bridge'
 import { findAnchor } from '../../editor/revealAnchor'
 import { useDocumentsStore } from '../../stores/documents'
+import type { LinkName } from '../../editor/links'
+import type { CrossRefNavigation } from '../../editor/schema'
 import InspectorField from './InspectorField.vue'
+import LinkSection from './LinkSection.vue'
 import { problemOf } from './rules'
 import { useInspectorSchema } from './schema'
 import { CORE, getValue, sameValue, type Attrs } from './storage'
 import { blocksAt, setBlockValue, setSpanValue, spanAt } from './target'
 
 const props = defineProps<{ editor: Editor }>()
+const emit = defineEmits<{ edit: [name: LinkName]; navigate: [target: CrossRefNavigation] }>()
 
 const schema = useInspectorSchema()
 void schema.load()
@@ -212,6 +216,12 @@ function change(d: ast.PropertyDescriptor, value: unknown): void {
         </div>
       </section>
     </template>
+
+    <LinkSection
+      :state="state"
+      @edit="emit('edit', $event)"
+      @navigate="emit('navigate', $event)"
+    />
   </aside>
 </template>
 

@@ -22,6 +22,7 @@ import { useThemeStore } from './stores/theme'
 import { useLayoutPersistence } from './composables/useLayoutPersistence'
 import { useLayoutShortcuts } from './composables/useLayoutShortcuts'
 import { installCloseGuard, type CloseGuard } from './lifecycle/closeGuard'
+import { modalOpen, modalsCovered } from './lifecycle/modals'
 import { settingsSaved, unsavedSettings } from './lifecycle/unsavedSettings'
 
 registerTabKinds()
@@ -72,13 +73,15 @@ async function closeProject(): Promise<void> {
 // or a companion browser window).
 const closeGuard = shallowRef<CloseGuard | null>(null)
 const closing = computed(() => closeGuard.value?.closing.value ?? false)
-useLayoutShortcuts(() => workspace.isOpen && !workspace.busy && !closing.value && !settingsOpen.value)
+useLayoutShortcuts(() => workspace.isOpen && !workspace.busy && !closing.value && !settingsOpen.value && !modalOpen.value)
 const unsavedTexts = computed(() => closeGuard.value?.asking.value ?? [])
 
 // Settings belong to a project, and must not stay in front of the question about quitting.
 watch(() => closing.value || !workspace.isOpen, (now) => {
   if (now && settingsOpen.value) closeSettings()
 })
+
+watch(closing, (now) => (modalsCovered.value = now), { flush: 'sync' })
 
 // The inert shell loses the focus: give it back when the author stays.
 let focused: Element | null = null
@@ -108,7 +111,7 @@ onUnmounted(() => closeGuard.value?.uninstall())
 <template>
   <div id="luz-root">
     <AppShell
-      :inert="closing || settingsOpen || undefined"
+      :inert="closing || settingsOpen || modalOpen || undefined"
       :companion="false"
       :settings="workspace.isOpen"
       @settings="settingsButton = $event"

@@ -4,6 +4,7 @@ import { createPinia, getActivePinia, setActivePinia } from 'pinia'
 import type { Editor } from '@tiptap/core'
 import App from '../App.vue'
 import { setTransport } from '../bridge'
+import { modalsCovered, openModals } from '../lifecycle/modals'
 import { useCompositionsStore } from '../stores/compositions'
 import { useEngineConfigStore } from '../stores/engineConfig'
 import { useDocumentsStore } from '../stores/documents'
@@ -304,6 +305,16 @@ describe('App', () => {
       expect(inert()).toBe(false)
       expect(document.activeElement).toBe(find('luz-open-settings').element)
 
+      // A dialog of a pane does the same (LW-095).
+      openModals.value += 1
+      await flushPromises()
+      expect(inert()).toBe(true)
+      document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'M', ctrlKey: true, shiftKey: true, bubbles: true }))
+      expect(useLayoutStore().maximizedGroupId).toBeNull()
+      openModals.value -= 1
+      await flushPromises()
+      expect(inert()).toBe(false)
+
       await find('luz-open-settings').trigger('click')
       await find('luz-settings-profiles').trigger('click')
       expect(find('luz-settings').exists()).toBe(false)
@@ -315,6 +326,7 @@ describe('App', () => {
       listeners.get('app:before-close')!()
       await flushPromises()
       expect(find('luz-settings').exists()).toBe(false)
+      expect(modalsCovered.value).toBe(true)
       expect(find('luz-quit-dialog').text()).toContain('Typesetting defaults: there are changes to save or revert in the Settings')
       await escape()
 

@@ -4,6 +4,7 @@
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { isInTable, selectedRect } from '@tiptap/pm/tables'
 import type { Editor } from '@tiptap/vue-3'
+import { linkAt, type LinkName } from '../../editor/links'
 import { ToolbarButton, ToolbarRoot, ToolbarSeparator } from 'reka-ui'
 
 const props = defineProps<{
@@ -11,6 +12,7 @@ const props = defineProps<{
   /** Save state text ("Saved", "Saving…", …). */
   state: string
 }>()
+const emit = defineEmits<{ link: [name: LinkName] }>()
 defineSlots<{ end?: () => unknown }>()
 
 // Re-render on every transaction so active states follow the selection.
@@ -68,6 +70,11 @@ const blocks: Action[] = [
   { id: 'orderedList', label: 'Numbered list', text: '1.', active: () => is('orderedList'), run: (e) => e.chain().focus().toggleOrderedList().run() },
   { id: 'blockquote', label: 'Quote', text: '❝', active: () => is('blockquote'), run: (e) => e.chain().focus().toggleBlockquote().run() },
   { id: 'insertTable', label: 'Insert table', text: '▦', run: (e) => e.chain().focus().insertTable({ rows: 3, cols: 3, withHeaderRow: true }).run(), can: (e) => e.can().insertTable() },
+]
+
+const links: Action[] = [
+  { id: 'externalLink', label: 'Link to a site or mail address', text: 'Link', active: () => is('externalLink'), run: () => emit('link', 'externalLink'), can: (e) => linkAt(e.state, 'externalLink') !== null },
+  { id: 'crossRef', label: 'Cross-reference to another place of the book', text: 'Ref', active: () => is('crossRef'), run: () => emit('link', 'crossRef'), can: (e) => linkAt(e.state, 'crossRef') !== null },
 ]
 
 const table: Action[] = [
@@ -146,7 +153,7 @@ function run(a: Action): void {
     </select>
 
     <template
-      v-for="(group, gi) in [marks, blocks, history]"
+      v-for="(group, gi) in [marks, links, blocks, history]"
       :key="gi"
     >
       <ToolbarSeparator class="luz-editor-toolbar__sep" />

@@ -3,7 +3,7 @@
 // what belongs to the main window (open, create or close a project, the theme). See usePopOut for
 // how such a window begins and ends.
 import '../styles/theme.css'
-import { computed, onMounted, onUnmounted, shallowRef, watchEffect } from 'vue'
+import { computed, onMounted, onUnmounted, shallowRef, watch, watchEffect } from 'vue'
 import { CompanionWsTransport, PluginAndWindowBridge, getTransport, toBridgeError, windowId, type LinkStatus } from '../bridge'
 import AppShell from '../components/shell/AppShell.vue'
 import ErrorToast from '../components/shell/ErrorToast.vue'
@@ -14,6 +14,7 @@ import { useLayoutPersistence, type SessionPart } from '../composables/useLayout
 import { useLayoutShortcuts } from '../composables/useLayoutShortcuts'
 import { scopeIds, unscopeIds } from '../layout/session'
 import type { LayoutNode } from '../layout/types'
+import { modalOpen, modalsCovered } from '../lifecycle/modals'
 import { settingsSaved, unsavedSettings } from '../lifecycle/unsavedSettings'
 import { useDocumentsStore } from '../stores/documents'
 import { useLayoutStore } from '../stores/layout'
@@ -62,7 +63,8 @@ const closing = shallowRef(false)
 /** Text that was not saved when the connection ended: it stays on screen, to be copied. */
 const lost = shallowRef<string[]>([])
 const inert = computed(() => link.value === 'lost' || (link.value === 'closed' && lost.value.length === 0) || closing.value)
-useLayoutShortcuts(() => workspace.isOpen && !workspace.busy && !inert.value)
+useLayoutShortcuts(() => workspace.isOpen && !workspace.busy && !inert.value && !modalOpen.value)
+watch(inert, (now) => (modalsCovered.value = now))
 
 const unsaved = () => [...documents.unsaved(), ...unsavedSettings()]
 
@@ -150,7 +152,7 @@ watchEffect(() => {
     <AppShell
       v-if="link !== 'closed' || lost.length > 0"
       companion
-      :inert="inert || undefined"
+      :inert="inert || modalOpen || undefined"
     >
       <template #workspace>
         <LayoutRenderer v-if="workspace.isOpen" />
