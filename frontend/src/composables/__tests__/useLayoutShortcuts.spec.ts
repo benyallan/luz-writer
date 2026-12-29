@@ -89,6 +89,21 @@ describe('useLayoutShortcuts (LW-089)', () => {
     expect(useLayoutStore().focusedGroupId).toBe('a')
   })
 
+  it('leaves keys with Alt alone, and keeps its own from the editor', () => {
+    const seen: string[] = []
+    const listen = (e: Event) => seen.push((e as KeyboardEvent).key)
+    document.body.addEventListener('keydown', listen)
+    try {
+      expect(press('M', { ctrlKey: true, shiftKey: true, altKey: true })).toBe(false)
+      expect(press('M', { ctrlKey: true, shiftKey: true })).toBe(true)
+      expect(press('Tab', { ctrlKey: true, altKey: true })).toBe(false)
+      expect(press('Tab', ctrl)).toBe(true)
+    } finally {
+      document.body.removeEventListener('keydown', listen)
+    }
+    expect(seen).toEqual(['M', 'Tab']) // only those with Alt
+  })
+
   it('Ctrl+Tab goes through the panes', () => {
     const seen: string[] = []
     for (let i = 0; i < 3; i++) {
@@ -124,6 +139,44 @@ describe('useLayoutShortcuts (LW-089)', () => {
     press('Tab', ctrl)
     await nextTick()
     expect(document.activeElement?.id).toBe('text')
+  })
+
+  describe('a pane whose text comes later (LW-330)', () => {
+    const el = (id: string) => document.getElementById(id)!
+    const show = async (id: string) => {
+      el('panel').innerHTML = `<div contenteditable="true" tabindex="0" id="${id}"></div>`
+      await nextTick()
+    }
+    beforeEach(async () => {
+      document.body.innerHTML = `<input id="other">
+        <section data-group-id="b"><div role="tab" tabindex="0" aria-selected="true" id="tab"></div><div role="tabpanel" id="panel"></div></section>`
+      press('Tab', ctrl)
+      await nextTick()
+      expect(document.activeElement).toBe(el('tab'))
+    })
+
+    it('gives it the focus when it is there, once', async () => {
+      await show('text')
+      expect(document.activeElement).toBe(el('text'))
+      el('tab').focus()
+      await show('again')
+      expect(document.activeElement).toBe(el('tab'))
+    })
+
+    it('leaves the focus where the author put it meanwhile', async () => {
+      el('other').focus()
+      await show('text')
+      expect(document.activeElement).toBe(el('other'))
+      el('tab').focus()
+      await show('again')
+      expect(document.activeElement).toBe(el('tab'))
+    })
+
+    it('ends the wait with its scope', async () => {
+      scope.stop()
+      await show('text')
+      expect(document.activeElement).toBe(el('tab'))
+    })
   })
 
   it('does nothing while it is not enabled, in a dialog, or after its scope ended', () => {

@@ -1,10 +1,12 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import { createPinia, getActivePinia, setActivePinia } from 'pinia'
+import type { Editor } from '@tiptap/core'
 import App from '../App.vue'
 import { setTransport } from '../bridge'
 import { useCompositionsStore } from '../stores/compositions'
 import { useDocumentsStore } from '../stores/documents'
+import { useLayoutStore } from '../stores/layout'
 import { useWorkspaceStore } from '../stores/workspace'
 import type { ProjectManifest } from '../types/manifest'
 
@@ -41,8 +43,27 @@ describe('App', () => {
       await flushPromises()
       const groups = () => wrapper.findAll('[data-testid="luz-tabgroup"]').map((g) => g.attributes('data-group-id'))
       expect(groups()).toEqual(['a', 'b'])
-      document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'M', ctrlKey: true, shiftKey: true, bubbles: true }))
+      const maximize = async () => {
+        document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'M', ctrlKey: true, shiftKey: true, bubbles: true }))
+        await flushPromises()
+      }
+      // Not while the project changes, nor while the author is asked about quitting (LW-330).
+      useWorkspaceStore().busy = true
+      await maximize()
+      expect(groups()).toEqual(['a', 'b'])
+      useWorkspaceStore().busy = false
+      const documents = useDocumentsStore()
+      const { unsaved } = documents
+      documents.unsaved = () => [{ nodeId: 'n1', title: 'Chapter One', reason: 'disk full' }]
+      listeners.get('app:before-close')!()
       await flushPromises()
+      await maximize()
+      expect(groups()).toEqual(['a', 'b'])
+      documents.unsaved = unsaved
+      await wrapper.get('[data-testid="luz-quit-stay"]').trigger('click')
+      await flushPromises()
+
+      await maximize()
       expect(groups()).toEqual(['a'])
 
       await wrapper.get('[data-testid="luz-tab-close"]').trigger('click')
@@ -69,6 +90,63 @@ describe('App', () => {
     expect(getActivePinia()).toBe(pinia)
     expect(wrapper.find('#luz-root').exists()).toBe(true)
     wrapper.unmount()
+  })
+
+  it('keeps the cursor in the text when a pane is maximized and restored (LW-330)', async () => {
+    const chapter = (id: string) => ({
+      type: 'tabGroup', id, tabs: [{ id: `t-${id}`, kind: 'node-editor', targetId: `n-${id}`, title: id, pinned: false }], activeTabId: `t-${id}`, syncGroupId: null,
+    })
+    const paragraph = { type: 'paragraph', attrs: { anchorId: 'a1' }, content: [{ type: 'text', text: 'Hello world' }] }
+    setTransport({
+      call: async <T>(method: string, args: unknown[]) => {
+        if (method.endsWith('GetActiveProject')) return { projectId: 'p', title: 'Book', tree: ['a', 'b'].map((id) => ({ id: `n-${id}`, title: id, slug: id, hasContent: true, excludeFromDefaultBuild: false, children: [] })), compositions: [], exportProfiles: [] } as T
+        if (method.endsWith('LoadWorkspaceSession')) {
+          return { layout: { type: 'split', id: 's', direction: 'horizontal', sizes: [50, 50], first: chapter('a'), second: chapter('b') }, companionWindows: [] } as T
+        }
+        if (method.endsWith('LoadNodeDocument')) {
+          return { document: { schemaVersion: '1.0.0', nodeId: args[0], doc: { type: 'doc', content: [paragraph] }, annotations: [], pluginData: {} }, revision: 1 } as T
+        }
+        return undefined as T
+      },
+      on: () => () => {},
+    })
+    // jsdom has no layout; the editor asks where the cursor is, to scroll to it.
+    const scrolled = vi.fn(() => new DOMRect())
+    Object.assign(Range.prototype, { getClientRects: () => [], getBoundingClientRect: scrolled })
+    const wrapper = mount(App, { attachTo: document.body, global: { plugins: [createPinia()] } })
+    type Text = HTMLElement & { editor: Editor }
+    const text = (group: string) => wrapper.get<Text>(`[data-group-id="${group}"] [contenteditable="true"]`).element
+    const press = async (init: KeyboardEventInit) => {
+      ;(document.activeElement ?? document.body).dispatchEvent(new KeyboardEvent('keydown', { ctrlKey: true, bubbles: true, ...init }))
+      await flushPromises()
+      await new Promise((resolve) => setTimeout(resolve)) // the MutationObserver
+    }
+    const cursor = () => (document.activeElement as Text).editor.state.selection.from
+    try {
+      await vi.waitFor(() => text('b'))
+      text('b').focus()
+      text('b').editor.commands.setTextSelection(4)
+      useLayoutStore().focus('b')
+      for (const panes of [1, 2]) {
+        const before = text('b')
+        await press({ key: 'M', shiftKey: true })
+        expect(wrapper.findAll('[data-testid="luz-tabgroup"]')).toHaveLength(panes)
+        expect(text('b')).not.toBe(before)
+        expect(document.activeElement).toBe(text('b'))
+        expect(cursor()).toBe(4)
+      }
+      await press({ key: 'M', shiftKey: true })
+      await press({ key: 'Tab' })
+      expect(document.activeElement).toBe(text('a'))
+      await press({ key: 'Tab' })
+      expect(document.activeElement).toBe(text('b'))
+      expect(cursor()).toBe(4)
+      expect(scrolled).toHaveBeenCalled()
+    } finally {
+      wrapper.unmount()
+      Reflect.deleteProperty(Range.prototype, 'getClientRects')
+      Reflect.deleteProperty(Range.prototype, 'getBoundingClientRect')
+    }
   })
 
   it('asks before quitting loses text, and gives the focus back when the author stays (LW-278)', async () => {

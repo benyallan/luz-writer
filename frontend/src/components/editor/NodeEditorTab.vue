@@ -1,3 +1,9 @@
+<script lang="ts">
+/** The selection of each tab when it was last on screen, by chapter and tab. A pane is mounted again
+ *  when it is maximized, moved, or shows this tab again (LW-330). */
+const selections = new Map<string, { from: number; to: number }>()
+</script>
+
 <script setup lang="ts">
 // `node-editor` tab (LW-092): edits one node document with TipTap. The content lives in the
 // documents store, shared by every pane showing the node; this pane pushes its edits there and
@@ -21,6 +27,8 @@ const entry = documents.acquire(nodeId)
 
 /** Identifies this pane's edits in the shared entry. */
 const sourceId = `${props.groupId}:${props.tab.id}:${Math.random().toString(36).slice(2, 10)}`
+
+const selectionKey = `${nodeId}:${props.tab.id}`
 
 const editor = shallowRef<Editor | null>(null)
 let applying = false
@@ -56,6 +64,13 @@ function shows(ed: Editor, content: DocJSON): boolean {
   }
 }
 
+/** Selects a range of text, clamped to the text there is. */
+function select(ed: Editor, from: number, to: number): void {
+  const max = ed.state.doc.content.size
+  const sel = TextSelection.between(ed.state.doc.resolve(Math.min(from, max)), ed.state.doc.resolve(Math.min(to, max)))
+  ed.view.dispatch(ed.state.tr.setSelection(sel))
+}
+
 /**
  * Replaces the editor content with `content`, keeping the cursor at the same position (clamped).
  * The same content again is left alone: replacing it would add an Undo step (LW-288).
@@ -66,9 +81,7 @@ function applyContent(ed: Editor, content: DocJSON): void {
   applying = true
   try {
     ed.commands.setContent(toEditorContent(content), false)
-    const max = ed.state.doc.content.size
-    const sel = TextSelection.between(ed.state.doc.resolve(Math.min(from, max)), ed.state.doc.resolve(Math.min(to, max)))
-    ed.view.dispatch(ed.state.tr.setSelection(sel))
+    select(ed, from, to)
   } finally {
     applying = false
   }
@@ -81,6 +94,8 @@ watch(
     const content = docOf(entry.document)
     if (!editor.value) {
       editor.value = createEditor(content)
+      const last = selections.get(selectionKey)
+      if (last) select(editor.value, last.from, last.to)
       const anchorId = takeAnchor(props.tab.id)
       // After the render that puts the editor in the page, so it can scroll.
       if (anchorId) void nextTick(() => editor.value && revealAnchor(editor.value, anchorId, !focusMoved()))
@@ -99,6 +114,10 @@ const state = computed<string>(() => {
 })
 
 onBeforeUnmount(() => {
+  if (editor.value) {
+    const { from, to } = editor.value.state.selection
+    selections.set(selectionKey, { from, to })
+  }
   editor.value?.destroy()
   editor.value = null
   void documents.release(nodeId)
