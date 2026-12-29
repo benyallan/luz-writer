@@ -12,7 +12,7 @@ import { computed, nextTick, onBeforeUnmount, shallowRef, watch } from 'vue'
 import { Editor, EditorContent } from '@tiptap/vue-3'
 import { TextSelection } from '@tiptap/pm/state'
 import { createSchemaExtensions, fromEditorContent, toEditorContent } from '../../editor/schema'
-import { anchorAtCursor, revealAnchor, scrollToAnchor, takeAnchor } from '../../editor/revealAnchor'
+import { placeOfCursor, revealAnchor, scrollToAnchor, scrollToPos, takeAnchor } from '../../editor/revealAnchor'
 import { useSyncGroup } from '../../composables/useSyncGroup'
 import { docOf, useDocumentsStore, type DocJSON } from '../../stores/documents'
 import { useWorkspaceStore } from '../../stores/workspace'
@@ -34,11 +34,16 @@ const selectionKey = `${nodeId}:${props.tab.id}`
 const editor = shallowRef<Editor | null>(null)
 let applying = false
 
-const sync = useSyncGroup(props.groupId, (anchorId) => editor.value && scrollToAnchor(editor.value, anchorId))
+const sync = useSyncGroup(props.groupId, (place) => {
+  if (!editor.value) return
+  if (place.nodeId === nodeId) scrollToPos(editor.value, place.pos)
+  else if (place.anchorId) scrollToAnchor(editor.value, place.anchorId)
+})
 
 /** Only for the author's own cursor: a change made in another pane moves this one too. */
 function followCursor({ editor: ed }: { editor: Pick<Editor, 'state' | 'view'> }): void {
-  if (ed.view.hasFocus()) sync.enter(anchorAtCursor(ed.state))
+  const place = ed.view.hasFocus() ? placeOfCursor(ed.state) : null
+  if (place) sync.enter({ nodeId, ...place })
 }
 
 /** What had the focus when the tab opened; a chapter may take a while to load. */

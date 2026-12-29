@@ -3,7 +3,7 @@ import { createPinia, setActivePinia } from 'pinia'
 import { effectScope, type EffectScope } from 'vue'
 import type { LayoutNode } from '../../layout/types'
 import { useLayoutStore } from '../../stores/layout'
-import { useSyncGroup, type SyncGroup } from '../useSyncGroup'
+import { useSyncGroup, type SyncGroup, type SyncPlace } from '../useSyncGroup'
 
 const leaf = (id: string, syncGroupId: string | null): LayoutNode => ({ type: 'tabGroup', id, tabs: [], activeTabId: null, syncGroupId })
 const split = (id: string, first: LayoutNode, second: LayoutNode): LayoutNode => ({ type: 'split', id, direction: 'horizontal', sizes: [50, 50], first, second })
@@ -19,9 +19,11 @@ describe('useSyncGroup (LW-097)', () => {
     frames.clear()
     due.forEach((f) => f())
   }
-  function enter(pane: string, anchorId: string | null): string[] {
+  /** A chapter for each pane, so only anchors count. */
+  const at = (pane: string, anchorId: string | null, pos = 1): SyncPlace => ({ nodeId: `n-${pane}`, anchorId, pos })
+  function enter(pane: string, anchorId: string | null, pos?: number): string[] {
     shown = []
-    panes[pane]!.enter(anchorId)
+    panes[pane]!.enter(at(pane, anchorId, pos))
     runFrame()
     return shown
   }
@@ -39,7 +41,7 @@ describe('useSyncGroup (LW-097)', () => {
     panes = {}
     for (const pane of ['a', 'b', 'c', 'd', 'e']) {
       scopes[pane] = effectScope()
-      panes[pane] = scopes[pane].run(() => useSyncGroup(pane, (anchorId) => shown.push(`${pane}:${anchorId}`)))!
+      panes[pane] = scopes[pane].run(() => useSyncGroup(pane, (place) => shown.push(`${pane}:${place.anchorId}`)))!
     }
   })
   afterEach(() => {
@@ -55,22 +57,37 @@ describe('useSyncGroup (LW-097)', () => {
   })
 
   it('sends one message per frame, with the last anchor', () => {
-    panes.a!.enter('x')
-    panes.a!.enter('y')
-    panes.a!.enter('z')
+    panes.a!.enter(at('a', 'x'))
+    panes.a!.enter(at('a', 'y', 2))
+    panes.a!.enter(at('a', 'z', 3))
     expect(frames.size).toBe(1)
     expect(shown).toEqual([])
     runFrame()
     expect(shown).toEqual(['b:z'])
   })
 
-  it('sends an anchor again only when the panes were elsewhere meanwhile', () => {
-    enter('a', 'x')
-    expect(enter('a', 'x')).toEqual([])
-    expect(enter('a', null)).toEqual([])
-    expect(enter('b', 'x')).toEqual([])
-    expect(enter('b', 'y')).toEqual(['a:y'])
-    expect(enter('a', 'x')).toEqual(['b:x'])
+  it('sends a place again only when the panes were elsewhere meanwhile', () => {
+    enter('a', 'x', 1)
+    expect(enter('a', 'x', 1)).toEqual([])
+    expect(enter('b', 'x', 9)).toEqual([]) // another chapter, the same anchor
+    expect(enter('b', 'y', 1)).toEqual(['a:y'])
+    expect(enter('a', 'x', 1)).toEqual(['b:x'])
+    expect(enter('a', null, 2)).toEqual(['b:null'])
+    expect(enter('b', null, 2)).toEqual(['a:null']) // no anchor says nothing about another chapter
+  })
+
+  it('in the same chapter the position counts, with or without an anchor', () => {
+    const go = (pane: string, anchorId: string | null, pos: number) => {
+      shown = []
+      panes[pane]!.enter({ nodeId: 'n', anchorId, pos })
+      runFrame()
+      return shown.length
+    }
+    expect(go('a', null, 1)).toBe(1)
+    expect(go('a', null, 5)).toBe(1)
+    expect(go('b', null, 5)).toBe(0)
+    expect(go('a', 'x', 8)).toBe(1)
+    expect(go('a', 'x', 12)).toBe(1) // another block inside the one with the anchor
   })
 
   it('follows the layout, and ends with its scope', () => {
@@ -78,8 +95,8 @@ describe('useSyncGroup (LW-097)', () => {
     expect(enter('a', 'x')).toEqual(['b:x', 'c:x'])
     useLayoutStore().setSyncGroup('b', null)
     scopes.c!.stop()
-    expect(enter('a', 'y')).toEqual([])
-    panes.a!.enter('z')
+    expect(enter('a', 'y', 2)).toEqual([])
+    panes.a!.enter(at('a', 'z', 3))
     scopes.a!.stop()
     expect(frames.size).toBe(0)
   })

@@ -334,10 +334,10 @@ describe('a pane that is mounted again (LW-330)', () => {
 
 describe('sync groups (LW-097)', () => {
   it('another pane of the group scrolls to the place of the cursor, and does not answer', async () => {
-    const paragraph = (anchorId: string) => ({ type: 'paragraph', attrs: { anchorId }, content: [{ type: 'text', text: anchorId }] })
+    const paragraph = (text: string) => ({ type: 'paragraph', content: [{ type: 'text', text }] }) // no anchors, as the app writes it
     t.doc = { type: 'doc', content: ['one', 'two', 'three'].map(paragraph) }
     const group = (id: string) => ({ type: 'tabGroup', id, tabs: [], activeTabId: null, syncGroupId: 'A' })
-    useLayoutStore().setRoot({ type: 'split', id: 's', direction: 'horizontal', sizes: [50, 50], first: group('g1'), second: group('g2') })
+    useLayoutStore().setRoot({ type: 'split', id: 's', direction: 'horizontal', sizes: [50, 50], first: group('g1'), second: { type: 'split', id: 's2', direction: 'horizontal', sizes: [50, 50], first: group('g2'), second: { ...group('g3'), syncGroupId: null } } })
     const scrolled: string[] = []
     Object.assign(Element.prototype, {
       scrollIntoView(this: Element) { scrolled.push(`${this.closest('[data-pane]')?.getAttribute('data-pane')}:${this.textContent}`) },
@@ -355,11 +355,11 @@ describe('sync groups (LW-097)', () => {
       await frame()
       expect(scrolled).toEqual(['g2:three'])
 
-      // A change made in the first pane moves the cursor of the second one too.
+      // Typing in the same paragraph sends nothing, nor does the second pane, which changes too.
       const before = b!.state.selection.from
-      a!.view.dispatch(a!.state.tr.insertText('x', 1))
+      a!.commands.insertContent('x')
       await frame()
-      expect(b!.getText()).toContain('xone')
+      expect(b!.getText()).toMatch(/thre?xe/)
       expect(b!.state.selection.from).toBe(before)
       b!.commands.setTextSelection(7) // not by the author: this pane has no focus
       await frame()
@@ -368,6 +368,17 @@ describe('sync groups (LW-097)', () => {
       b!.view.focus() // its cursor is in another paragraph
       await frame()
       expect(scrolled).toEqual(['g2:three', 'g1:two'])
+
+      // Another chapter does not follow by position.
+      useLayoutStore().setSyncGroup('g2', null)
+      useLayoutStore().setSyncGroup('g3', 'A')
+      const other = mount(NodeEditorTab, { props: { tab: { ...tab('sync-g3'), targetId: 'n2' }, groupId: 'g3' }, attachTo: document.body })
+      mounted.push(other)
+      await flushPromises()
+      a!.view.focus()
+      a!.commands.setTextSelection(1)
+      await frame()
+      expect(scrolled).toHaveLength(2)
     } finally {
       Reflect.deleteProperty(Element.prototype, 'scrollIntoView')
     }
