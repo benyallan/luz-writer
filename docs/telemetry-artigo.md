@@ -28,6 +28,23 @@ with SCAD. Newest batch first. Update it at the end of every batch, in a few lin
 
 ## Batches
 
+### Batch 70: 2026-12-29 (13:48 to 14:16), the Inspector, and the user's first test by hand
+- **PRs:** #378 (1 code; +1482 / -13)
+- **Cards closed:** LW-094; new: LW-334 (from the user's test), LW-335 (from the review)
+- **Decisions:** the usability fixes of LW-334 come later, after this batch (user)
+- **Challenges and reviews:** #378 was refused once, then approved.
+  - Text typed in a field of the panel was lost when the author clicked a toolbar button without leaving the field first. The
+    author had told the reviewer that text not yet left was untested; the reviewer found the loss in the real app.
+  - Before this batch the user made a new project and could not type. The agent reproduced a real obstacle (no chapter was open)
+    and reported it as the cause. The user then gave another one: in the dark theme, the space beside the text looks like the
+    text area, and a click there does nothing. 69 batches of automated tests had shown neither problem.
+  - 41 mutations by the author; six survived at first: five led to better tests, and one showed a check that was not needed. The
+    reviewer tried 18, all caught.
+- **Effort:** about 30 min of wall-clock time for the card; 3 human prompts, and 5 commands the user ran in the terminal; 78 API
+  calls since batch 69, with the help for the user's test; output 118 k / cache write 0.66 M / cache read 21.0 M
+- **Not verified:** a real mouse in the app itself, and the panel on Windows and macOS; a real plugin; a project switch with text
+  still in a field; macOS on main for #378 when this was written (it passed for #375)
+
 ### Batch 69: 2026-12-29 (03:47 to 04:12), panes that follow each other and safer saves of the layout
 - **PRs:** #375, #376 (1 code, 1 contract; +690 / -55)
 - **Cards closed:** LW-097, LW-331; new: none
