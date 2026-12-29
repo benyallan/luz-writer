@@ -44,4 +44,27 @@ defineSlots<{
 .luz-status-bar__right {
   flex: none;
 }
+
+:slotted(.luz-status-title) {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+:slotted(.luz-status-button) {
+  flex: none;
+  padding: 0 8px;
+  border: 1px solid var(--luz-border);
+  border-radius: 3px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+:slotted(.luz-status-button:disabled) {
+  opacity: 0.5;
+  cursor: default;
+}
 </style>

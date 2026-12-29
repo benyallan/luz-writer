@@ -662,3 +662,167 @@ func TestServer_ConcurrentUse(t *testing.T) {
 		t.Errorf("%d calls ran at a time", m)
 	}
 }
+
+// closeEvents makes the server report closed windows on the channel.
+func closeEvents(ch chan string) func(*Server) {
+	return func(s *Server) { s.OnClosed(func(id string) { ch <- id }) }
+}
+
+func nextClosed(t *testing.T, ch chan string) string {
+	t.Helper()
+	select {
+	case id := <-ch:
+		return id
+	case <-time.After(10 * time.Second):
+		t.Fatal("no window was reported as closed")
+		return ""
+	}
+}
+
+func TestServer_RequestClose(t *testing.T) {
+	ch := make(chan string, 8)
+	s, hub, _ := startServer(t, nil, closeEvents(ch))
+	id, page := s.NewWindow(nil)
+	c := dial(t, page)
+	eventually(t, "connected", connected(hub, id))
+
+	result := make(chan error, 1)
+	ask := func() {
+		t.Helper()
+		go func() { result <- s.RequestClose(id) }()
+		if got := receive(t, c); got != `{"type":"close-request"}` {
+			t.Fatalf("the page got %s", got)
+		}
+	}
+	ask()
+	send(t, c, `{"type":"close-held","reason":"`+strings.Repeat("é", maxReason+1)+`"}`)
+	var held *HeldError
+	if err := <-result; !errors.As(err, &held) || held.Reason != strings.Repeat("é", maxReason) {
+		t.Fatalf("held: %v", err)
+	}
+	if _, ok := s.Tab(id); !ok || len(ch) != 0 {
+		t.Fatal("a held window was closed")
+	}
+
+	send(t, c, `{"type":"close-held","reason":"nobody asked"}`)
+	time.Sleep(50 * time.Millisecond) // it must not answer the next request
+	ask()
+	select {
+	case err := <-result:
+		t.Fatalf("closed before the page answered: %v", err)
+	case <-time.After(50 * time.Millisecond):
+	}
+	send(t, c, `{"type":"close-ready"}`)
+	if err := <-result; err != nil {
+		t.Fatal(err)
+	}
+	if got := closed(t, c); got.Code != statusWindowClosed {
+		t.Errorf("close code %d", got.Code)
+	}
+	if got := nextClosed(t, ch); got != id {
+		t.Errorf("closed %q, want %q", got, id)
+	}
+
+	if err := s.RequestClose("unknown"); err != nil {
+		t.Error(err)
+	}
+	never, _ := s.NewWindow(nil) // its page was never loaded
+	if err := s.RequestClose(never); err != nil || nextClosed(t, ch) != never {
+		t.Errorf("a window without a page: %v", err)
+	}
+}
+
+func TestServer_RequestCloseDoesNotWaitForever(t *testing.T) {
+	ch := make(chan string, 8)
+	s, hub, _ := startServer(t, nil, closeEvents(ch), func(s *Server) { s.closeWait = 50 * time.Millisecond })
+	id, page := s.NewWindow(nil)
+	dial(t, page)
+	eventually(t, "connected", connected(hub, id))
+	if err := s.RequestClose(id); err != nil || nextClosed(t, ch) != id {
+		t.Errorf("a silent page: %v", err)
+	}
+
+	s, hub, _ = startServer(t, nil, closeEvents(ch), func(s *Server) { s.closeWait = time.Hour })
+	id, page = s.NewWindow(nil)
+	c := dial(t, page)
+	eventually(t, "connected", connected(hub, id))
+	go func() { _ = s.RequestClose(id) }()
+	receive(t, c)
+	_ = c.CloseNow() // while it is asked
+	if got := nextClosed(t, ch); got != id {
+		t.Errorf("closed %q, want %q", got, id)
+	}
+}
+
+func TestServer_WindowEndsWhenItsPageIsGone(t *testing.T) {
+	ch := make(chan string, 8)
+	s, hub, _ := startServer(t, nil, closeEvents(ch), func(s *Server) { s.goneWait = 300 * time.Millisecond })
+	id, page := s.NewWindow(nil)
+	c := dial(t, page)
+	eventually(t, "connected", connected(hub, id))
+	_ = c.CloseNow()
+	eventually(t, "disconnected", func() bool { return !connected(hub, id)() })
+	c = dial(t, page) // a reload
+	eventually(t, "connected again", connected(hub, id))
+	select {
+	case <-ch:
+		t.Fatal("a reloaded window was closed")
+	case <-time.After(500 * time.Millisecond):
+	}
+	_ = c.CloseNow()
+	if got := nextClosed(t, ch); got != id {
+		t.Errorf("closed %q, want %q", got, id)
+	}
+	if _, ok := s.Tab(id); ok {
+		t.Error("the window is still open")
+	}
+}
+
+// TestServer_RequestCloseWaitsForAPageThatComesBack: its text may not be saved yet.
+func TestServer_RequestCloseWaitsForAPageThatComesBack(t *testing.T) {
+	ch := make(chan string, 8)
+	s, hub, _ := startServer(t, nil, closeEvents(ch), func(s *Server) { s.closeWait = 10 * time.Second })
+	id, page := s.NewWindow(nil)
+	c := dial(t, page)
+	eventually(t, "connected", connected(hub, id))
+	_ = c.CloseNow()
+	eventually(t, "disconnected", func() bool { return !connected(hub, id)() })
+	result := make(chan error, 1)
+	go func() { result <- s.RequestClose(id) }()
+	select {
+	case <-ch:
+		t.Fatal("closed without the page")
+	case <-time.After(100 * time.Millisecond):
+	}
+	c = dial(t, page)
+	if got := receive(t, c); got != `{"type":"close-request"}` {
+		t.Fatalf("the page got %s", got)
+	}
+	send(t, c, `{"type":"close-held","reason":"not saved"}`)
+	var held *HeldError
+	if err := <-result; !errors.As(err, &held) {
+		t.Errorf("err = %v, want a *HeldError", err)
+	}
+}
+
+// TestServer_GoneTimerIsThatOfTheLastConnection: the timer of an earlier reload closes nothing.
+func TestServer_GoneTimerIsThatOfTheLastConnection(t *testing.T) {
+	ch := make(chan string, 8)
+	s, hub, _ := startServer(t, nil, closeEvents(ch), func(s *Server) { s.goneWait = time.Second })
+	id, page := s.NewWindow(nil)
+	for range 2 {
+		c := dial(t, page)
+		eventually(t, "connected", connected(hub, id))
+		time.Sleep(700 * time.Millisecond)
+		_ = c.CloseNow()
+		eventually(t, "disconnected", func() bool { return !connected(hub, id)() })
+	}
+	select {
+	case <-ch:
+		t.Fatal("closed by the timer of the first connection")
+	case <-time.After(600 * time.Millisecond):
+	}
+	if got := nextClosed(t, ch); got != id {
+		t.Errorf("closed %q, want %q", got, id)
+	}
+}

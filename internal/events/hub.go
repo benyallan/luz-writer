@@ -19,6 +19,7 @@ const (
 	TopicExportFailed           = "export:failed"
 	TopicExportBatchFinished    = "export:batch-finished"
 	TopicPluginProposalAdded    = "plugin:proposal-added"
+	TopicCompanionClosed        = "companion:closed"
 )
 
 // Envelope is what every subscriber and emitter receives for one published event.

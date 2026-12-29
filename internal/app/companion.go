@@ -59,9 +59,13 @@ var companionMethods = map[string]int{
 	"PluginAndWindowBridge.CloseCompanionWindow": 0, // only itself
 }
 
+// saveSession is the one method that does less for a companion window: see
+// Service.SaveCompanionSession.
+const saveSession = "ProjectBridge.SaveWorkspaceSession"
+
 // companionCalls returns the handler that runs the calls of companion windows on services, the
-// bound bridges.
-func companionCalls(services []any) companion.CallHandler {
+// bound bridges. saveOwn saves the session of one window.
+func companionCalls(services []any, saveOwn func(windowID string, st workspace.WorkspaceSessionState) error) companion.CallHandler {
 	byName := map[string]reflect.Value{}
 	for _, s := range services {
 		v := reflect.ValueOf(s)
@@ -77,6 +81,9 @@ func companionCalls(services []any) companion.CallHandler {
 		in, err := decodeArgs(fn.Type(), args, origin, windowID)
 		if err != nil {
 			return nil, err
+		}
+		if method == saveSession {
+			return nil, bridge.MapProjectError(saveOwn(windowID, in[0].Interface().(workspace.WorkspaceSessionState)))
 		}
 		out := fn.Call(in)
 		if err, _ := out[len(out)-1].Interface().(error); err != nil {
@@ -135,6 +142,9 @@ func newCompanionWindows(assets fs.FS, hub *events.Hub, call companion.CallHandl
 	w := &companionWindows{}
 	if assets != nil {
 		w.server = companion.NewServer(assets, hub, call)
+		w.server.OnClosed(func(windowID string) {
+			hub.Publish(events.TopicCompanionClosed, "", bridge.CompanionClosedPayload{WindowID: windowID})
+		})
 	}
 	return w
 }
@@ -159,10 +169,16 @@ func (w *companionWindows) Open(tab workspace.WorkspaceTab) (windowID, url strin
 	return windowID, url, nil
 }
 
-func (w *companionWindows) Close(windowID string) {
-	if w.server != nil {
-		w.server.CloseWindow(windowID)
+func (w *companionWindows) Close(windowID string) error {
+	if w.server == nil {
+		return nil
 	}
+	err := w.server.RequestClose(windowID)
+	var held *companion.HeldError
+	if errors.As(err, &held) {
+		return &bridge.CompanionHeldError{Reason: held.Reason}
+	}
+	return err
 }
 
 // shutdown closes every window for good, and waits for their calls in progress until ctx ends.

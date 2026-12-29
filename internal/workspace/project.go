@@ -81,6 +81,10 @@ type Service struct {
 	fsys   *os.Root
 	roles  ast.RoleCatalog
 	logger *slog.Logger
+
+	sessionMu sync.Mutex // held by the saves of the session
+	// companions is what each companion window saved last (SaveCompanionSession), by window id.
+	companions map[string]workspace.CompanionWindowState
 }
 
 // NewService returns a Service with no project open. gen creates project, node and composition

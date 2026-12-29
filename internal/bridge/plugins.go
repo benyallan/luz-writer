@@ -11,8 +11,21 @@ import (
 type CompanionWindows interface {
 	// Open registers a window that shows tab, and returns its id and the URL of its page.
 	Open(tab workspace.WorkspaceTab) (windowID, url string, err error)
-	// Close disconnects the window and ends its token. Unknown ids are ignored.
-	Close(windowID string)
+	// Close lets the page of the window save its pending edits, disconnects it and ends its token.
+	// Unknown ids are ignored. The error is a *CompanionHeldError when the edits could not be saved:
+	// the window stays open.
+	Close(windowID string) error
+}
+
+// CompanionHeldError says why a companion window stays open, in words for the author.
+type CompanionHeldError struct{ Reason string }
+
+func (e *CompanionHeldError) Error() string { return e.Reason }
+
+// CompanionClosedPayload is the payload of companion:closed (06-ipc §EVENTHUB): the window is closed,
+// or its page went away for good.
+type CompanionClosedPayload struct {
+	WindowID string `json:"windowId"`
 }
 
 // CompanionWindowInfo is an opened companion window. URL holds the token of the window: do not
@@ -60,7 +73,7 @@ func (b *PluginAndWindowBridge) OpenCompanionWindow(tab workspace.WorkspaceTab) 
 		Type: workspace.LayoutTabGroup, ID: tab.ID + "-group", Tabs: []workspace.WorkspaceTab{tab}, ActiveTabID: &tab.ID,
 	}
 	if err := layout.Validate(); err != nil {
-		return nil, mapProjectError(err)
+		return nil, MapProjectError(err)
 	}
 	id, url, err := b.windows.Open(tab)
 	if err != nil {
@@ -69,9 +82,16 @@ func (b *PluginAndWindowBridge) OpenCompanionWindow(tab workspace.WorkspaceTab) 
 	return &CompanionWindowInfo{WindowID: id, URL: url}, nil
 }
 
-// CloseCompanionWindow disconnects a companion window and ends its token. Calls it has in progress,
-// such as a save, go on. A window that is not open is no error.
+// CloseCompanionWindow lets a companion window save its pending edits, then disconnects it and ends
+// its token; companion:closed follows. A window that is not open is no error.
+//
+// Errors: a window whose edits could not be saved stays open, and is ERR_VALIDATION_FAILED with a
+// message for the author.
 func (b *PluginAndWindowBridge) CloseCompanionWindow(windowID string) error {
-	b.windows.Close(windowID)
-	return nil
+	err := b.windows.Close(windowID)
+	var held *CompanionHeldError
+	if errors.As(err, &held) {
+		return &BridgeError{Code: ErrValidationFailed, Message: sanitizeMessage(held.Reason)}
+	}
+	return MapError(err)
 }

@@ -45,7 +45,7 @@ PluginAndWindowBridge:
  SearchMarketplace(query,page)(*marketplace.CatalogPage,error)|InstallFromMarketplace(pluginID,version)(*InstalledPluginInfo,error)
  ActivatePluginLicense(pluginID,licenseToken)(*plugins.EntitlementStatus,error)
  GetInspectorSchema()([]ast.PropertyDescriptor,error) // core+active plugins
- OpenCompanionWindow(tab workspace.WorkspaceTab)(*CompanionWindowInfo{windowId,url:"http://127.0.0.1:<port>/?companion=true&windowId=..&token=.."},error)|CloseCompanionWindow(windowID)error
+ OpenCompanionWindow(tab workspace.WorkspaceTab)(*CompanionWindowInfo{windowId,url:"http://127.0.0.1:<port>/?companion=true&windowId=..&token=.."},error)|CloseCompanionWindow(windowID)error // D-51:first asks the page to save its pending edits(max 2s);edits it cannot save=>ERR_VALIDATION_FAILED with a message for the author and the window stays open;a page that is disconnected or silent for those 2s is closed anyway
 
 ## EVENTHUB (§4) internal/events
 hub.Publish(topic,payload)=>runtime.EventsEmit(ctx,topic,Envelope) AND the same Envelope as JSON over WS to all authenticated companion windows(D-41)
@@ -62,6 +62,7 @@ export:completed=>BuildCompletedEvent
 export:failed=>{buildId,profileId,error:BridgeError}
 export:batch-finished=>{buildId,cancelled} // D-45:exactly once per started batch,after the last event of every profile,when a new batch may start
 plugin:proposal-added=>{nodeId,proposal:AnnotationProposal}
+companion:closed=>{windowId} // D-51:the window was closed,or its page has been gone for 10s
 
 ## CONCURRENCY (§5)
 NodeLockRegistry:map[nodeID]*sync.RWMutex(guarded);ExportBridge reads+SearchEngine indexing=RLock;SaveNodeDocument=Lock(that node)

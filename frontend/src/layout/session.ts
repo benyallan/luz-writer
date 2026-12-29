@@ -40,3 +40,30 @@ export function restoreLayout(saved: unknown, project: Known): LayoutNode {
   }
   return withTitles(root, titles)
 }
+
+function mapIds(node: LayoutNode, id: (id: string) => string): LayoutNode {
+  if (node.type === 'split') return { ...node, id: id(node.id), first: mapIds(node.first, id), second: mapIds(node.second, id) }
+  return {
+    ...node,
+    id: id(node.id),
+    tabs: node.tabs.map((t) => ({ ...t, id: id(t.id) })),
+    activeTabId: node.activeTabId === null ? null : id(node.activeTabId),
+  }
+}
+
+/** The layout of a companion window for the session file, where ids are unique across all windows. */
+export function scopeIds(root: LayoutNode, windowId: string): LayoutNode {
+  const scope = `${windowId}:`
+  return mapIds(root, (id) => (id.startsWith(scope) ? id : scope + id))
+}
+
+/** The layout that scopeIds was given. The window works with these ids: new ones are made without the
+ *  prefix, and must not equal one that has it. */
+export function unscopeIds(root: LayoutNode, windowId: string): LayoutNode {
+  return mapIds(root, (id) => unscopedId(id, windowId))
+}
+
+/** The id that scopeIds was given. */
+export function unscopedId(id: string, windowId: string): string {
+  return id.startsWith(`${windowId}:`) ? id.slice(windowId.length + 1) : id
+}

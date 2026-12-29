@@ -17,7 +17,7 @@ export type { ast, engines, preflight, solver, workspace } from '../../wailsjs/g
 export { ERROR_CODES, isBridgeError, toBridgeError } from './errors'
 export type { BridgeError, ErrorCode } from './errors'
 export { getTransport, setTransport, windowId, readWindowContext, WailsTransport, CompanionWsTransport } from './transport'
-export type { Transport, WindowContext } from './transport'
+export type { LinkStatus, Transport, WindowContext } from './transport'
 export { useLuzEvent, isLuzEnvelope } from './useLuzEvent'
 export type { EventTopic, LuzEnvelope } from './useLuzEvent'
 
@@ -97,4 +97,4 @@ export const PluginAndWindowBridge = service<PluginAndWindowBridgeApi>('PluginAn
   'OpenCompanionWindow',
   'CloseCompanionWindow',
 ])
-export { wailsAppLifecycle, type AppLifecycle } from './appLifecycle'
+export { openInBrowser, wailsAppLifecycle, type AppLifecycle } from './appLifecycle'

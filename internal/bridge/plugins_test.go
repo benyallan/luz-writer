@@ -3,6 +3,7 @@ package bridge_test
 import (
 	"errors"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/benyallan/luz-writer/internal/bridge"
@@ -14,6 +15,8 @@ type fakeWindows struct {
 	opened []domain.WorkspaceTab
 	closed []string
 	err    error
+
+	closeErr error
 }
 
 func (f *fakeWindows) Open(tab domain.WorkspaceTab) (string, string, error) {
@@ -21,7 +24,10 @@ func (f *fakeWindows) Open(tab domain.WorkspaceTab) (string, string, error) {
 	return "w1", "http://127.0.0.1:1/", f.err
 }
 
-func (f *fakeWindows) Close(id string) { f.closed = append(f.closed, id) }
+func (f *fakeWindows) Close(id string) error {
+	f.closed = append(f.closed, id)
+	return f.closeErr
+}
 
 func TestPluginAndWindowBridge(t *testing.T) {
 	dir := t.TempDir() // before the Cleanup: Windows removes no folder that the project holds open
@@ -70,5 +76,9 @@ func TestPluginAndWindowBridge(t *testing.T) {
 	}
 	if err := b.CloseCompanionWindow("w1"); err != nil || len(w.closed) != 1 || w.closed[0] != "w1" {
 		t.Errorf("close: %v, %v", err, w.closed)
+	}
+	w.closeErr = &bridge.CompanionHeldError{Reason: "“One” is not saved."}
+	if err := b.CloseCompanionWindow("w1"); code(err) != bridge.ErrValidationFailed || !strings.Contains(err.Error(), "“One” is not saved.") {
+		t.Errorf("held: %v", err)
 	}
 }

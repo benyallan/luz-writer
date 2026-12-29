@@ -53,13 +53,15 @@ export class WailsTransport implements Transport {
 }
 
 // ---------------------------------------------------------------------------
-// Companion WebSocket wire format (provisional: the server is LW-076, which
-// must speak exactly this). One JSON object per message.
+// Companion WebSocket wire format (the server is internal/workspace/companion/ws.go,
+// which must speak exactly this). One JSON object per message.
 //
 //   client -> server  {"type":"call","id":<n>,"method":"<Service>.<Method>","args":[...]}
 //   server -> client  {"type":"result","id":<n>,"result":<any>}
 //                     {"type":"error","id":<n>,"error":<BridgeError>}
 //                     {"type":"event","envelope":{topic,originWindowId?,seq,payload}}
+//                     {"type":"close-request"}: save what is pending, then answer
+//   client -> server  {"type":"close-ready"} or {"type":"close-held","reason":<string>}
 //
 // The socket URL is ws(s)://<page host>/ws?windowId=<id>&token=<token>.
 // ---------------------------------------------------------------------------
@@ -78,27 +80,83 @@ export type WebSocketFactory = (url: string) => WebSocketLike
 
 const WS_OPEN = 1
 
+/** Close codes after which the server does not take this page back: the window was closed, or
+ *  another page has its place (statusWindowClosed and StatusPolicyViolation in ws.go). */
+const FINAL_CLOSE_CODES: readonly number[] = [1001, 1008]
+
+/** Waits before each try to connect again. Their sum stays below goneWait of the server (10 s). */
+export const RECONNECT_DELAYS_MS: readonly number[] = [100, 400, 1000, 2000, 4000]
+
+/** 'lost': connecting again; 'back': connected again, events may be missing; 'closed': for good. */
+export type LinkStatus = 'lost' | 'back' | 'closed'
+
 interface Pending {
+  method: string
+  start: number
   resolve: (v: unknown) => void
   reject: (e: BridgeError) => void
 }
 
 export class CompanionWsTransport implements Transport {
-  private readonly socket: WebSocketLike
+  private socket!: WebSocketLike
   private readonly pending = new Map<number, Pending>()
   private readonly listeners = new Map<string, Set<(p: unknown) => void>>()
   private readonly queue: string[] = []
   private nextId = 1
   private closed = false
+  /** close() was called, or the server does not take the page back. */
+  private ended = false
+  private tries = 0
+  private statusCb: (status: LinkStatus) => void = () => {}
+  private closeRequestCb: () => Promise<string | null> = () => Promise.resolve(null)
 
-  constructor(url: string, factory: WebSocketFactory = (u) => new WebSocket(u)) {
-    this.socket = factory(url)
-    this.socket.onopen = () => {
-      for (const frame of this.queue.splice(0)) this.socket.send(frame)
+  constructor(
+    private readonly url: string,
+    private readonly factory: WebSocketFactory = (u) => new WebSocket(u),
+  ) {
+    this.connect()
+  }
+
+  private connect(): void {
+    const socket = this.factory(this.url)
+    this.socket = socket
+    socket.onopen = () => {
+      const again = this.closed
+      this.closed = false
+      this.tries = 0
+      for (const frame of this.queue.splice(0)) socket.send(frame)
+      if (again) this.statusCb('back')
     }
-    this.socket.onmessage = (ev) => this.receive(ev.data)
-    this.socket.onclose = () => this.fail('companion connection closed')
-    this.socket.onerror = () => this.fail('companion connection failed')
+    socket.onmessage = (ev) => this.receive(ev.data)
+    // An error is always followed by a close.
+    socket.onerror = () => this.fail('companion connection failed')
+    socket.onclose = (ev) => {
+      this.fail('companion connection closed')
+      const delay = RECONNECT_DELAYS_MS[this.tries++]
+      if (this.ended) return
+      if (FINAL_CLOSE_CODES.includes(ev.code) || delay === undefined) {
+        this.ended = true
+        this.statusCb('closed')
+        return
+      }
+      if (this.tries === 1) this.statusCb('lost')
+      setTimeout(() => {
+        if (!this.ended) this.connect()
+      }, delay)
+    }
+  }
+
+  /** `cb` hears when the connection is lost, is back, or is over for good. */
+  onStatus(cb: (status: LinkStatus) => void): void {
+    this.statusCb = cb
+  }
+
+  /**
+   * `cb` runs when this window is about to be closed: it saves what is pending, and resolves to null,
+   * or to the reason to stay open, for the author.
+   */
+  onCloseRequest(cb: () => Promise<string | null>): void {
+    this.closeRequestCb = cb
   }
 
   call<T>(method: string, args: unknown[]): Promise<T> {
@@ -107,7 +165,7 @@ export class CompanionWsTransport implements Transport {
     const id = this.nextId++
     const frame = JSON.stringify({ type: 'call', id, method, args })
     return new Promise<T>((resolve, reject) => {
-      this.pending.set(id, { resolve: (v) => resolve(v as T), reject })
+      this.pending.set(id, { method, start: performance.now(), resolve: (v) => resolve(v as T), reject })
       if (this.socket.readyState === WS_OPEN) this.socket.send(frame)
       else this.queue.push(frame)
     })
@@ -126,6 +184,7 @@ export class CompanionWsTransport implements Transport {
   }
 
   close(): void {
+    this.ended = true
     this.socket.close()
     this.fail('companion connection closed')
   }
@@ -144,8 +203,20 @@ export class CompanionWsTransport implements Transport {
       const p = this.pending.get(m.id)
       if (!p) return
       this.pending.delete(m.id)
+      // G-05: the 16 ms target of specs/01 §4.2 has no agreed measure yet; this only informs.
+      if (p.method === 'DocumentBridge.SaveNodeDocument') {
+        console.debug(`companion: save answered in ${(performance.now() - p.start).toFixed(1)} ms`)
+      }
       if (m.type === 'result') p.resolve(m.result)
       else p.reject(toBridgeError(m.error))
+      return
+    }
+    if (m.type === 'close-request') {
+      const { socket } = this
+      void this.closeRequestCb().then((reason) => {
+        if (socket.readyState !== WS_OPEN) return
+        socket.send(JSON.stringify(reason === null ? { type: 'close-ready' } : { type: 'close-held', reason }))
+      })
       return
     }
     if (m.type === 'event' && typeof m.envelope === 'object' && m.envelope !== null) {
@@ -169,12 +240,13 @@ export interface WindowContext {
   token: string
 }
 
-/** Reads ?companion=true&windowId=..&token=.. from a location search string. */
+/** Reads ?companion=true&windowId=..&token=.. from a location search string. Without a window id it
+ *  is the main window. */
 export function readWindowContext(search: string): WindowContext {
   const q = new URLSearchParams(search)
-  const companion = q.get('companion') === 'true'
-  if (!companion) return { companion: false, windowId: 'main', token: '' }
-  return { companion: true, windowId: q.get('windowId') ?? '', token: q.get('token') ?? '' }
+  const id = q.get('windowId')
+  if (q.get('companion') !== 'true' || !id) return { companion: false, windowId: 'main', token: '' }
+  return { companion: true, windowId: id, token: q.get('token') ?? '' }
 }
 
 /** Builds the transport for this window: WebSocket in companion mode, Wails otherwise. */

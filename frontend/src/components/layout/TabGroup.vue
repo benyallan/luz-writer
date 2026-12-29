@@ -12,9 +12,10 @@ const draggedFrom = shallowRef<string | null>(null)
 //   dropping on a tab inserts before it, dropping on the strip's free space or the body's centre
 //   appends, and dropping near an edge of the body (EDGE_ZONE) moves the tab into a new group on
 //   that side (LW-191); a highlight shows the zone while dragging.
-// - Each tab has a Reka UI context menu: Split right / Split down (move or duplicate), Pin, Close.
+// - Each tab has a Reka UI context menu: Split right / Split down (move or duplicate), Move to new
+//   window (LW-104, main window only), Pin, Close.
 // - The active tab's kind is resolved in tabRegistry; an unknown kind renders a placeholder.
-import { computed, ref, watch } from 'vue'
+import { computed, inject, ref, watch } from 'vue'
 import {
   ContextMenuContent,
   ContextMenuItem,
@@ -26,11 +27,12 @@ import {
 import { dropEdgeAt, type DropEdge, type SplitDirection, type SplitMode } from '../../layout/ops'
 import type { TabGroupNode, WorkspaceTab } from '../../layout/types'
 import { useLayoutStore } from '../../stores/layout'
-import { resolveTabKind } from './tabRegistry'
+import { POP_OUT, resolveTabKind } from './tabRegistry'
 
 const props = defineProps<{ group: TabGroupNode }>()
 
 const store = useLayoutStore()
+const popOut = inject(POP_OUT, null)
 
 /** MIME type of the drag payload: JSON {groupId, tabId}. */
 const TAB_DRAG_TYPE = 'application/x-luz-tab'
@@ -231,6 +233,14 @@ function onDrop(event: DragEvent, beforeTabId: string | null): void {
               @select="onSplit(tab, item.direction, item.mode)"
             >
               {{ item.label }}
+            </ContextMenuItem>
+            <ContextMenuItem
+              v-if="popOut"
+              class="luz-menu__item"
+              data-action="pop-out"
+              @select="popOut?.(tab)"
+            >
+              Move to new window
             </ContextMenuItem>
             <ContextMenuSeparator class="luz-menu__separator" />
             <ContextMenuItem
