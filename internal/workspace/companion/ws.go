@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"regexp"
 	"runtime/debug"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -24,6 +25,9 @@ import (
 //	server -> client  {"type":"result","id":<n>,"result":<any>}
 //	                  {"type":"error","id":<n>,"error":{"code","message","details"?}}
 //	                  {"type":"event","envelope":{"topic","originWindowId"?,"seq","payload"}}
+//	                  {"type":"close-request"}
+//	client -> server  {"type":"close-ready"}                   nothing is left to save
+//	                  {"type":"close-held","reason":"..."}     keep the window open
 
 const (
 	// maxMessageBytes bounds one message of a window: a whole document is one.
@@ -31,6 +35,10 @@ const (
 	// maxCalls bounds the calls of one window that run at a time; the next ones wait.
 	maxCalls = 32
 
+	// maxReason bounds the reason of a close-held message, in characters.
+	maxReason = 500
+
+	// The page does not connect again after statusWindowClosed or StatusPolicyViolation.
 	statusWindowClosed = websocket.StatusGoingAway
 )
 
@@ -44,6 +52,7 @@ type callMessage struct {
 	ID     *int64          `json:"id"`
 	Method string          `json:"method"`
 	Args   json.RawMessage `json:"args"`
+	Reason string          `json:"reason"` // of close-held
 }
 
 type resultMessage struct {
@@ -70,6 +79,10 @@ type conn struct {
 	hub      *events.Hub
 	closing  atomic.Bool
 
+	closeMu sync.Mutex       // one close request at a time
+	answers chan callMessage // to the close request; holds one
+	gone    chan struct{}    // closed when the page has gone
+
 	writeTimeout    time.Duration
 	maxQueuedEvents int
 }
@@ -82,7 +95,9 @@ func (s *Server) serveWS(run *running, w http.ResponseWriter, r *http.Request, w
 		return // Accept has answered
 	}
 	ws.SetReadLimit(maxMessageBytes)
-	c := &conn{windowID: windowID, ws: ws, hub: s.hub, writeTimeout: s.writeTimeout, maxQueuedEvents: s.maxQueuedEvents}
+	c := &conn{windowID: windowID, ws: ws, hub: s.hub, writeTimeout: s.writeTimeout, maxQueuedEvents: s.maxQueuedEvents,
+		answers: make(chan callMessage, 1), gone: make(chan struct{})}
+	defer close(c.gone)
 	if !s.attach(run, c) {
 		c.close(statusWindowClosed, "window closed")
 		return
@@ -103,17 +118,21 @@ func (s *Server) attach(run *running, c *conn) bool {
 		w.conn.close(websocket.StatusPolicyViolation, "replaced by a new connection")
 	}
 	w.conn = c
+	w.conns++
 	s.hub.AddEmitter(c.windowID, c) // replaces that of the old connection
 	return true
 }
 
-// detach ends the events of c, unless another connection took its place.
+// detach ends the events of c, unless another connection took its place. The window closes when no
+// page connects in time.
 func (s *Server) detach(c *conn) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if w := s.windows[c.windowID]; w != nil && w.conn == c {
 		w.conn = nil
 		s.hub.RemoveEmitter(c.windowID)
+		conns := w.conns
+		time.AfterFunc(s.goneWait, func() { s.closeIfGone(w, c.windowID, conns) })
 	}
 }
 
@@ -126,7 +145,17 @@ func (s *Server) readCalls(run *running, c *conn) (websocket.StatusCode, string)
 			return websocket.StatusNormalClosure, ""
 		}
 		var m callMessage
-		if typ != websocket.MessageText || json.Unmarshal(data, &m) != nil || m.Type != "call" || m.ID == nil {
+		if typ != websocket.MessageText || json.Unmarshal(data, &m) != nil {
+			return websocket.StatusPolicyViolation, "invalid message"
+		}
+		if m.Type == "close-ready" || m.Type == "close-held" {
+			select {
+			case c.answers <- m:
+			default: // nobody asked twice
+			}
+			continue
+		}
+		if m.Type != "call" || m.ID == nil {
 			return websocket.StatusPolicyViolation, "invalid message"
 		}
 		slots <- struct{}{}
@@ -226,6 +255,29 @@ func (c *conn) send(msg []byte) {
 	if err := c.ws.Write(ctx, websocket.MessageText, msg); err != nil {
 		_ = c.ws.CloseNow()
 	}
+}
+
+// requestClose asks the page to get ready to close. held is true when it wants to stay open.
+func (c *conn) requestClose(wait time.Duration) (reason string, held bool) {
+	c.closeMu.Lock()
+	defer c.closeMu.Unlock()
+	select {
+	case <-c.answers: // too late for the request before
+	default:
+	}
+	timeout := time.After(wait)
+	go c.send([]byte(`{"type":"close-request"}`)) // may wait for a page that does not read
+	select {
+	case m := <-c.answers:
+		if r := []rune(m.Reason); len(r) > maxReason {
+			m.Reason = string(r[:maxReason])
+		}
+		return m.Reason, m.Type == "close-held"
+	case <-c.gone:
+	case <-timeout:
+		slog.Warn("companion: the window did not answer; closing it", "window", c.windowID)
+	}
+	return "", false
 }
 
 // close ends the connection without waiting for the page.

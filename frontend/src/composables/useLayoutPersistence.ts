@@ -18,10 +18,24 @@ export interface LayoutPersistence {
   flush: () => Promise<void>
 }
 
-export function useLayoutPersistence(): LayoutPersistence {
+/** Where the layout of this window is in the session; a companion window has its own place. */
+export interface SessionPart {
+  read: (session: WorkspaceSession) => unknown
+  write: (session: WorkspaceSession, root: LayoutNode) => void
+}
+
+const MAIN_WINDOW: SessionPart = {
+  read: (session) => session.layout,
+  write: (session, root) => {
+    session.layout = root as unknown as WorkspaceSession['layout']
+  },
+}
+
+/** `restored` runs each time the layout of a project was read and is on screen. */
+export function useLayoutPersistence(part = MAIN_WINDOW, restored: (session: WorkspaceSession) => void = () => {}): LayoutPersistence {
   const workspace = useWorkspaceStore()
   const layout = useLayoutStore()
-  const session = useSessionStore()
+  const store = useSessionStore()
 
   /** The tree in the file; null until it is read, and then nothing is saved. */
   let saved: LayoutNode | null = null
@@ -34,18 +48,19 @@ export function useLayoutPersistence(): LayoutPersistence {
     clearTimeout(timer)
     saved = null
     if (workspace.manifest === null) return
-    let inFile: unknown
+    let session: WorkspaceSession
     try {
-      inFile = (await ProjectBridge.LoadWorkspaceSession()).layout
+      session = await ProjectBridge.LoadWorkspaceSession()
     } catch (e) {
       console.error('layout: loading the workspace session failed', e)
       return
     }
     if (version !== mine || workspace.manifest === null) return
     const openedMeanwhile = allGroups(layout.root).flatMap((g) => g.tabs)
-    layout.setRoot(restoreLayout(inFile, workspace.manifest))
+    layout.setRoot(restoreLayout(part.read(session), workspace.manifest))
     saved = layout.root
     for (const tab of openedMeanwhile) layout.open(tab)
+    restored(session)
   }
 
   function schedule(): void {
@@ -60,12 +75,10 @@ export function useLayoutPersistence(): LayoutPersistence {
   async function flush(): Promise<void> {
     clearTimeout(timer)
     const root = layout.root
-    if (saved === null || root === saved) return session.settled()
+    if (saved === null || root === saved) return store.settled()
     const mine = version
     try {
-      await session.update((s) => {
-        s.layout = root as unknown as WorkspaceSession['layout']
-      })
+      await store.update((s) => part.write(s, root))
       if (version === mine) saved = root
     } catch (e) {
       workspace.lastError = toBridgeError(e)

@@ -45,6 +45,12 @@ const (
 	// maxQueuedEvents is how many events may wait for a page that reads too slowly. The hub drops
 	// none by itself, so the page is disconnected beyond that.
 	maxQueuedEvents = 4096
+	// closeWait is how long RequestClose waits for the page to save its pending edits. It is less
+	// than the time the main window has before the app quits.
+	closeWait = 2 * time.Second
+	// goneWait is how long a window stays open after its page went away: a page that is reloaded, or
+	// that lost its connection, comes back sooner. The page tries for 8 s (transport.ts).
+	goneWait = 10 * time.Second
 )
 
 // CallHandler runs a bridge call of a companion window. method is "<Service>.<Method>", as in
@@ -77,6 +83,9 @@ type Server struct {
 	// Set by NewServer; tests change them before Start.
 	writeTimeout    time.Duration
 	maxQueuedEvents int
+	closeWait       time.Duration
+	goneWait        time.Duration
+	onClosed        func(windowID string)
 
 	mu      sync.Mutex
 	run     *running // nil while stopped
@@ -100,15 +109,29 @@ type window struct {
 	assetToken string
 	tab        json.RawMessage
 	conn       *conn // nil while the page is not connected
+	conns      int   // connections so far
 }
+
+// HeldError is the error of RequestClose when the page keeps its window open.
+type HeldError struct {
+	// Reason is a sentence of the page for the author, at most maxReason characters.
+	Reason string
+}
+
+func (e *HeldError) Error() string { return "companion: the window stays open: " + e.Reason }
 
 // NewServer returns a stopped server. assets is the built frontend with index.html at its root.
 func NewServer(assets fs.FS, hub *events.Hub, call CallHandler) *Server {
 	return &Server{
 		assets: assets, hub: hub, call: call, windows: map[string]*window{},
-		writeTimeout: writeTimeout, maxQueuedEvents: maxQueuedEvents,
+		writeTimeout: writeTimeout, maxQueuedEvents: maxQueuedEvents, closeWait: closeWait, goneWait: goneWait,
+		onClosed: func(string) {},
 	}
 }
+
+// OnClosed sets what is called after a window was closed, or its page went away for good; not when
+// the server stops. Call it before Start.
+func (s *Server) OnClosed(f func(windowID string)) { s.onClosed = f }
 
 // SetPluginAssets sets where the files under /plugins/<id>/ come from (D-14). files returns the
 // frontend files of an enabled plugin, and must not follow a symlink out of them (os.Root.FS does
@@ -212,20 +235,54 @@ func (s *Server) Tab(windowID string) (tab json.RawMessage, ok bool) {
 // ids are ignored.
 func (s *Server) CloseWindow(windowID string) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.closeWindowLocked(windowID)
+	closed := s.closeWindowLocked(windowID)
+	s.mu.Unlock()
+	if closed {
+		s.onClosed(windowID)
+	}
 }
 
-func (s *Server) closeWindowLocked(windowID string) {
+// RequestClose asks the page to save its pending edits, and then closes the window. The error is a
+// *HeldError when the page could not save them: the window stays open. A page that is not connected,
+// or does not answer in time, has nothing to say, and its window is closed.
+func (s *Server) RequestClose(windowID string) error {
+	s.mu.Lock()
+	var c *conn
+	if w := s.windows[windowID]; w != nil {
+		c = w.conn
+	}
+	s.mu.Unlock()
+	if c != nil {
+		if reason, held := c.requestClose(s.closeWait); held {
+			return &HeldError{Reason: reason}
+		}
+	}
+	s.CloseWindow(windowID)
+	return nil
+}
+
+// closeIfGone closes a window whose page did not connect again after its conns-th connection.
+func (s *Server) closeIfGone(w *window, windowID string, conns int) {
+	s.mu.Lock()
+	closed := s.windows[windowID] == w && w.conn == nil && w.conns == conns && s.closeWindowLocked(windowID)
+	s.mu.Unlock()
+	if closed {
+		s.onClosed(windowID)
+	}
+}
+
+// closeWindowLocked reports whether the window was open.
+func (s *Server) closeWindowLocked(windowID string) bool {
 	w := s.windows[windowID]
 	if w == nil {
-		return
+		return false
 	}
 	delete(s.windows, windowID)
 	if w.conn != nil {
 		s.hub.RemoveEmitter(windowID)
 		w.conn.close(statusWindowClosed, "window closed")
 	}
+	return true
 }
 
 func newToken() string {

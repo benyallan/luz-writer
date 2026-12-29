@@ -1,6 +1,6 @@
 import { createApp } from 'vue'
 import { createPinia } from 'pinia'
-import App from './App.vue'
+import { rootComponent } from './companion/bootstrap'
 import './style.css'
 
-createApp(App).use(createPinia()).mount('#app')
+createApp(rootComponent(location.search)).use(createPinia()).mount('#app')

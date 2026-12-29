@@ -2,7 +2,7 @@
 // App root: theme tokens + shell. With no project open the workspace shows the welcome screen;
 // with one open it shows the tab layout. Bridge errors surface as a dismissible toast.
 import './styles/theme.css'
-import { computed, nextTick, onMounted, onUnmounted, shallowRef, useTemplateRef, watch } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, provide, shallowRef, useTemplateRef, watch } from 'vue'
 import { wailsAppLifecycle } from './bridge'
 import AppShell from './components/shell/AppShell.vue'
 import StatusBar from './components/shell/StatusBar.vue'
@@ -11,10 +11,10 @@ import QuitDialog from './components/shell/QuitDialog.vue'
 import LayoutRenderer from './components/layout/LayoutRenderer.vue'
 import WelcomeScreen from './components/welcome/WelcomeScreen.vue'
 import ProjectTree from './components/tree/ProjectTree.vue'
-import NodeEditorTab from './components/editor/NodeEditorTab.vue'
-import ExportProfilesManager from './components/export/ExportProfilesManager.vue'
-import PreambleFormTab from './components/export/PreambleFormTab.vue'
-import { registerTabKind } from './components/layout/tabRegistry'
+import ErrorToast from './components/shell/ErrorToast.vue'
+import { registerTabKinds } from './components/layout/tabKinds'
+import { POP_OUT } from './components/layout/tabRegistry'
+import { usePopOut } from './companion/usePopOut'
 import { useWorkspaceStore } from './stores/workspace'
 import { useLayoutStore } from './stores/layout'
 import { useDocumentsStore } from './stores/documents'
@@ -24,15 +24,18 @@ import { useLayoutShortcuts } from './composables/useLayoutShortcuts'
 import { installCloseGuard, type CloseGuard } from './lifecycle/closeGuard'
 import { settingsSaved, unsavedSettings } from './lifecycle/unsavedSettings'
 
-registerTabKind('node-editor', NodeEditorTab)
-registerTabKind('export-profiles', ExportProfilesManager)
-registerTabKind('preamble-form', PreambleFormTab)
+registerTabKinds()
 
 const workspace = useWorkspaceStore()
 const layout = useLayoutStore()
 useThemeStore() // sets <html data-theme>, also while its selector is not shown
 
-const layoutPersistence = useLayoutPersistence()
+// Before the layout: on a project switch the detached tabs come back first, and are saved with it.
+const popOut = usePopOut()
+provide(POP_OUT, (tab) => void popOut.popOut(tab))
+const layoutPersistence = useLayoutPersistence(undefined, (session) => {
+  void popOut.recover(session.companionWindows.map((w) => w.windowId))
+})
 
 /** Opens (or focuses) the project's export profiles tab. */
 function openExportProfiles(): void {
@@ -71,9 +74,10 @@ onMounted(() => {
     closeGuard.value = installCloseGuard({
       ...lifecycle,
       flush: async () => {
-        await Promise.allSettled([documents.flushAll(), settingsSaved(), layoutPersistence.flush()])
+        await Promise.allSettled([documents.flushAll(), settingsSaved(), popOut.closeAll()])
+        await layoutPersistence.flush()
       },
-      unsaved: () => [...documents.unsaved(), ...unsavedSettings()],
+      unsaved: () => [...documents.unsaved(), ...unsavedSettings(), ...popOut.unsaved()],
     })
   }
 })
@@ -83,7 +87,10 @@ onUnmounted(() => closeGuard.value?.uninstall())
 
 <template>
   <div id="luz-root">
-    <AppShell :inert="closing || undefined">
+    <AppShell
+      :inert="closing || undefined"
+      :companion="false"
+    >
       <template #sidebar>
         <ProjectTree v-if="workspace.isOpen" />
       </template>
@@ -110,6 +117,16 @@ onUnmounted(() => closeGuard.value?.uninstall())
             @click="openExportProfiles"
           >
             Export profiles
+          </button>
+          <button
+            v-if="popOut.windows.length > 0"
+            type="button"
+            class="luz-status-button"
+            data-testid="luz-bring-back"
+            :disabled="workspace.busy"
+            @click="popOut.bringBack()"
+          >
+            Bring back detached tabs
           </button>
           <template #right>
             <template v-if="workspace.isOpen">
@@ -138,25 +155,7 @@ onUnmounted(() => closeGuard.value?.uninstall())
       </template>
     </AppShell>
 
-    <div
-      v-if="workspace.lastError"
-      class="luz-toast"
-      :inert="unsavedTexts.length > 0 || undefined"
-      role="alert"
-      data-testid="luz-toast"
-    >
-      <code class="luz-toast__code">{{ workspace.lastError.code }}</code>
-      <span class="luz-toast__message">{{ workspace.lastError.message }}</span>
-      <button
-        class="luz-toast__close"
-        type="button"
-        aria-label="Dismiss"
-        data-testid="luz-toast-dismiss"
-        @click="workspace.dismissError()"
-      >
-        ×
-      </button>
-    </div>
+    <ErrorToast :inert="unsavedTexts.length > 0 || undefined" />
 
     <QuitDialog
       v-if="closeGuard && unsavedTexts.length > 0"
@@ -166,65 +165,3 @@ onUnmounted(() => closeGuard.value?.uninstall())
     />
   </div>
 </template>
-
-<style scoped>
-.luz-status-title {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.luz-status-button {
-  flex: none;
-  padding: 0 8px;
-  border: 1px solid var(--luz-border);
-  border-radius: 3px;
-  background: transparent;
-  color: inherit;
-  font: inherit;
-  cursor: pointer;
-  white-space: nowrap;
-}
-
-.luz-status-button:disabled {
-  opacity: 0.5;
-  cursor: default;
-}
-
-.luz-toast {
-  position: fixed;
-  right: 16px;
-  bottom: calc(var(--luz-status-height) + 12px);
-  display: flex;
-  align-items: flex-start;
-  gap: 8px;
-  max-width: 420px;
-  padding: 10px 12px;
-  border: 1px solid var(--luz-border);
-  border-left: 3px solid var(--luz-danger);
-  border-radius: 4px;
-  background: var(--luz-bg-subtle);
-  color: var(--luz-fg);
-  font-size: 13px;
-  box-shadow: 0 4px 16px rgb(0 0 0 / 30%);
-}
-
-.luz-toast__code {
-  font-weight: 600;
-  white-space: nowrap;
-}
-
-.luz-toast__message {
-  flex: 1 1 auto;
-  overflow-wrap: anywhere;
-}
-
-.luz-toast__close {
-  border: 0;
-  background: transparent;
-  color: var(--luz-fg-muted);
-  font-size: 16px;
-  line-height: 1;
-  cursor: pointer;
-}
-</style>

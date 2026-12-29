@@ -2,7 +2,7 @@
 // Contract (LW-086): registerTabKind(kind, component). Panels (node editor, preamble form, …)
 // register themselves; TabGroup resolves the active tab's kind here and renders a placeholder
 // when nothing is registered.
-import { markRaw, shallowReactive, type Component } from 'vue'
+import { markRaw, shallowReactive, type Component, type InjectionKey } from 'vue'
 import type { WorkspaceTab } from '../../layout/types'
 
 export type TabKind = WorkspaceTab['kind']
@@ -12,6 +12,9 @@ export interface TabComponentProps {
   tab: WorkspaceTab
   groupId: string
 }
+
+/** Moves a tab to a window of its own (LW-104). Provided where that is possible: in the main window. */
+export const POP_OUT: InjectionKey<(tab: WorkspaceTab) => void> = Symbol('popOut')
 
 const registry = shallowReactive(new Map<TabKind, Component>())
 

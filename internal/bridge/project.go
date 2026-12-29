@@ -231,7 +231,7 @@ func (b *ProjectBridge) GetActiveProject() (*workspace.ProjectManifest, error) {
 func (b *ProjectBridge) CreateNode(req wsvc.CreateNodeRequest) (*workspace.NodeItem, error) {
 	n, m, err := b.ws.CreateNode(req)
 	if err != nil {
-		return nil, mapProjectError(err)
+		return nil, MapProjectError(err)
 	}
 	b.publish(m)
 	return n, nil
@@ -297,16 +297,13 @@ func (b *ProjectBridge) LoadWorkspaceSession() (*workspace.WorkspaceSessionState
 }
 
 // SaveWorkspaceSession validates st's layouts and writes st atomically to .luz-workspace.json.
-// project.luz.json is never touched (I-WS-02).
+// project.luz.json is never touched (I-WS-02). The layout of an open companion window stays the one
+// that the window saved last.
 //
 // Errors: an invalid layout is ERR_VALIDATION_FAILED with details.problems and nothing is
 // written; no project open is ERR_PROJECT_NOT_OPEN.
 func (b *ProjectBridge) SaveWorkspaceSession(st workspace.WorkspaceSessionState) error {
-	root, err := b.ws.Root()
-	if err != nil {
-		return MapError(err)
-	}
-	return mapProjectError(wsvc.SaveSession(root, st))
+	return MapProjectError(b.ws.SaveSession(st))
 }
 
 // mutated maps the error of a manifest mutation, or publishes on success the manifest that
@@ -314,7 +311,7 @@ func (b *ProjectBridge) SaveWorkspaceSession(st workspace.WorkspaceSessionState)
 // concurrent mutations from each publishing a manifest that already holds the other's change.
 func (b *ProjectBridge) mutated(m *workspace.ProjectManifest, err error) error {
 	if err != nil {
-		return mapProjectError(err)
+		return MapProjectError(err)
 	}
 	b.publish(m)
 	return nil
@@ -332,9 +329,9 @@ type ProjectProblem struct {
 	Message string `json:"message"`
 }
 
-// mapProjectError is MapError, except that workspace.ValidationErrors become
+// MapProjectError is MapError, except that workspace.ValidationErrors become
 // ERR_VALIDATION_FAILED with details {"problems": [...]} so the UI can point at the bad field.
-func mapProjectError(err error) error {
+func MapProjectError(err error) error {
 	if err == nil {
 		return nil
 	}

@@ -114,6 +114,25 @@ func (p *page) call(method, args string) answer {
 	}
 }
 
+// answerCloseRequest waits until the page is asked to close, and answers.
+func (p *page) answerCloseRequest(answer string) {
+	p.t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	for {
+		_, b, err := p.ws.Read(ctx)
+		if err != nil {
+			p.t.Fatal(err)
+		}
+		if string(b) == `{"type":"close-request"}` {
+			break
+		}
+	}
+	if err := p.ws.Write(ctx, websocket.MessageText, []byte(answer)); err != nil {
+		p.t.Fatal(err)
+	}
+}
+
 func textDocument(t *testing.T, doc ast.NodeDocument, text string) string {
 	t.Helper()
 	doc.Doc = ast.Node{Type: "doc", Content: []ast.Node{{Type: "paragraph", Content: []ast.Node{{Type: "text", Text: text}}}}}
@@ -213,6 +232,7 @@ func TestCompanion_CallsAndEvents(t *testing.T) {
 
 	// A window can close only itself, whatever it asks for.
 	p.send("PluginAndWindowBridge.CloseCompanionWindow", fmt.Sprintf("[%q]", other.id))
+	p.answerCloseRequest(`{"type":"close-ready"}`)
 	waitFor(t, func() bool { _, ok := a.companions.server.Tab(p.id); return !ok })
 	if got := other.call("ProjectBridge.GetActiveProject", "[]"); got.Type != "result" {
 		t.Errorf("the other window: %+v", got)
@@ -318,4 +338,97 @@ func TestCompanion_ShutdownWaitsForItsSave(t *testing.T) {
 		t.Errorf("stored = %+v, %v", got, err)
 	}
 	_ = a.Project.CloseProject()
+}
+
+// TestCompanion_Session: the main window and a companion window save the same file, each its own part.
+func TestCompanion_Session(t *testing.T) {
+	rec := &emitRec{}
+	a, m := newCompanionApp(t, rec.emit)
+	node := m.Tree[0].ID
+	p := openPage(t, a, node)
+	layout := func(id, title string) domain.LayoutNode {
+		tab := domain.WorkspaceTab{ID: "tab-" + id, Kind: "node-editor", TargetID: node, Title: title}
+		return domain.LayoutNode{Type: domain.LayoutTabGroup, ID: id, Tabs: []domain.WorkspaceTab{tab}, ActiveTabID: &tab.ID}
+	}
+	window := func(id, title string) domain.CompanionWindowState {
+		return domain.CompanionWindowState{WindowID: id, Layout: layout("group-"+id, title), Geometry: domain.WindowGeometry{Width: 800, Height: 600}}
+	}
+	session := func(mainTitle string, windows ...domain.CompanionWindowState) domain.WorkspaceSessionState {
+		return domain.WorkspaceSessionState{SchemaVersion: domain.SessionSchemaVersion, Layout: layout("main", mainTitle), CompanionWindows: windows}
+	}
+	pageSaves := func(st domain.WorkspaceSessionState) answer {
+		t.Helper()
+		b, err := json.Marshal([]any{st})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return p.call("ProjectBridge.SaveWorkspaceSession", string(b))
+	}
+	check := func(mainTitle string, want ...string) {
+		t.Helper()
+		st, err := a.Project.LoadWorkspaceSession()
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := []string{}
+		for _, w := range st.CompanionWindows {
+			got = append(got, w.WindowID+"="+w.Layout.Tabs[0].Title)
+		}
+		if st.Layout.Tabs[0].Title != mainTitle || !slices.Equal(got, want) {
+			t.Errorf("session = %s %v, want %s %v", st.Layout.Tabs[0].Title, got, mainTitle, want)
+		}
+	}
+
+	// Not in the session yet: nothing to save.
+	if got := pageSaves(session("page", window(p.id, "new"))); got.Type != "result" {
+		t.Fatalf("%+v", got)
+	}
+	if st, err := a.Project.LoadWorkspaceSession(); err != nil || len(st.CompanionWindows) != 0 {
+		t.Errorf("a window that the session does not have was added: %+v, %v", st, err)
+	}
+	before := session("one", window(p.id, "old"), window("other", "old"))
+	if err := a.Project.SaveWorkspaceSession(before); err != nil {
+		t.Fatal(err)
+	}
+	if got := pageSaves(session("page", window("other", "page"), window(p.id, "new"))); got.Type != "result" {
+		t.Fatalf("%+v", got)
+	}
+	check("one", p.id+"=new", "other=old")
+	bad := window(p.id, "bad")
+	bad.Geometry.Width = 0
+	if got := pageSaves(session("page", bad)); got.Error.Code != bridge.ErrValidationFailed {
+		t.Errorf("invalid: %+v", got)
+	}
+	// The main window saves what it read before the page saved.
+	before.Layout = layout("main", "two")
+	if err := a.Project.SaveWorkspaceSession(before); err != nil {
+		t.Fatal(err)
+	}
+	check("two", p.id+"=new", "other=old")
+
+	// Closing: the page cannot save, then it can.
+	result := make(chan error, 1)
+	request := func(answer string) error {
+		t.Helper()
+		go func() { result <- a.Windows.CloseCompanionWindow(p.id) }()
+		p.answerCloseRequest(answer)
+		return <-result
+	}
+	wantBridgeCode(t, request(`{"type":"close-held","reason":"“One” is not saved."}`), bridge.ErrValidationFailed)
+	if err := request(`{"type":"close-ready"}`); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, func() bool {
+		return slices.ContainsFunc(rec.got(), func(c emitCall) bool {
+			return c.name == string(events.TopicCompanionClosed) && c.data[0].(events.Envelope).Payload == any(bridge.CompanionClosedPayload{WindowID: p.id})
+		})
+	})
+	if err := a.Project.SaveWorkspaceSession(session("three")); err != nil {
+		t.Fatal(err)
+	}
+	check("three")
+	if err := a.Project.CloseProject(); err != nil {
+		t.Fatal(err)
+	}
+	wantBridgeCode(t, a.Project.SaveWorkspaceSession(before), bridge.ErrProjectNotOpen)
 }

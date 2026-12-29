@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"slices"
 
 	"github.com/benyallan/luz-writer/internal/domain/workspace"
 	"github.com/benyallan/luz-writer/internal/platform/fsutil"
@@ -92,6 +93,63 @@ func SaveSession(projectRoot string, st workspace.WorkspaceSessionState) error {
 	if err := fsutil.WriteJSONAtomicInRoot(fsys, sessionFile, st); err != nil {
 		return fmt.Errorf("workspace: save session: %w", err)
 	}
+	return nil
+}
+
+// SaveSession writes st, as the main window has it, to the open project (see the function SaveSession).
+// A companion window in st that saved its own state keeps that one: the main window read the session
+// before, and would undo what the other window saved meanwhile.
+func (s *Service) SaveSession(st workspace.WorkspaceSessionState) error {
+	root, err := s.Root()
+	if err != nil {
+		return err
+	}
+	s.sessionMu.Lock()
+	defer s.sessionMu.Unlock()
+	st.CompanionWindows = slices.Clone(st.CompanionWindows)
+	kept := map[string]workspace.CompanionWindowState{}
+	for i, w := range st.CompanionWindows {
+		if own, ok := s.companions[w.WindowID]; ok {
+			st.CompanionWindows[i] = own
+			kept[w.WindowID] = own
+		}
+	}
+	if err := SaveSession(root, st); err != nil {
+		return err
+	}
+	s.companions = kept
+	return nil
+}
+
+// SaveCompanionSession saves what the companion window windowID may change in the session: its own
+// entry in companionWindows. The rest of st is ignored. It does nothing for a window that the
+// session no longer has, which is being closed.
+func (s *Service) SaveCompanionSession(windowID string, st workspace.WorkspaceSessionState) error {
+	root, err := s.Root()
+	if err != nil {
+		return err
+	}
+	is := func(w workspace.CompanionWindowState) bool { return w.WindowID == windowID }
+	from := slices.IndexFunc(st.CompanionWindows, is)
+	s.sessionMu.Lock()
+	defer s.sessionMu.Unlock()
+	stored, err := LoadSession(root)
+	if err != nil {
+		return nil // reset: it has no windows
+	}
+	to := slices.IndexFunc(stored.CompanionWindows, is)
+	if from < 0 || to < 0 {
+		return nil
+	}
+	own := st.CompanionWindows[from]
+	stored.CompanionWindows[to] = own
+	if err := SaveSession(root, *stored); err != nil {
+		return err
+	}
+	if s.companions == nil {
+		s.companions = map[string]workspace.CompanionWindowState{}
+	}
+	s.companions[windowID] = own
 	return nil
 }
 

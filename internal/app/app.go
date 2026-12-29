@@ -261,7 +261,7 @@ func New(opts Options) (*App, error) {
 	if err != nil {
 		return nil, fmt.Errorf("app: %w", err)
 	}
-	calls = companionCalls(a.Bind())
+	calls = companionCalls(a.Bind(), ws.SaveCompanionSession)
 	ok = true
 	return a, nil
 }

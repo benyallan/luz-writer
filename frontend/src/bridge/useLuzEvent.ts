@@ -13,6 +13,7 @@ export type EventTopic =
   | 'export:failed'
   | 'export:batch-finished'
   | 'plugin:proposal-added'
+  | 'companion:closed'
 
 /** What the hub sends for every topic: one argument, this envelope. */
 export interface LuzEnvelope<T = unknown> {

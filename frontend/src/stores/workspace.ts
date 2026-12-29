@@ -258,6 +258,14 @@ export const useWorkspaceStore = defineStore('workspace', () => {
     }
   }
 
+  /** Loads everything again after events may have been missed (a companion window, LW-104). */
+  function refresh(): Promise<void> {
+    return exclusive(async () => {
+      setManifest(await ProjectBridge.GetActiveProject())
+      await reopened()
+    })
+  }
+
   function closeProject(): Promise<void> {
     return exclusive(async () => {
       if (!(await mayLeaveProject())) return
@@ -316,6 +324,7 @@ export const useWorkspaceStore = defineStore('workspace', () => {
     createProject,
     openProject,
     closeProject,
+    refresh,
     createNode,
     renameNode,
     moveNode,
