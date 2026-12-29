@@ -17,6 +17,7 @@ import { computed, nextTick, onBeforeUnmount, shallowRef, useTemplateRef, watch 
 import { ToolbarButton } from 'reka-ui'
 import { Editor, EditorContent } from '@tiptap/vue-3'
 import { TextSelection, type EditorState, type Transaction } from '@tiptap/pm/state'
+import type { EditorView } from '@tiptap/pm/view'
 import { createSchemaExtensions, fromEditorContent, toEditorContent, type CrossRefNavigation } from '../../editor/schema'
 import { brokenRefsPlugin, checkRefs, linkAt, removeLink, setLink, type LinkName, type LinkTarget } from '../../editor/links'
 import { hasAnchorRequest, placeOfCursor, revealAnchor, scrollToAnchor, scrollToPos, takeAnchor } from '../../editor/revealAnchor'
@@ -25,10 +26,12 @@ import { docOf, useDocumentsStore, type DocJSON } from '../../stores/documents'
 import { useWorkspaceStore } from '../../stores/workspace'
 import { useAnchorsStore } from '../../stores/anchors'
 import { findChapter, openAt, takeFocus, wantsFocus } from '../../layout/openChapter'
+import { insertFootnote, openFootnotePlugin, selectedFootnote } from '../../editor/commands/footnote'
 import type { TabComponentProps } from '../layout/tabRegistry'
 import InspectorPanel from '../inspector/InspectorPanel.vue'
 import CrossRefDialog from './CrossRefDialog.vue'
 import EditorToolbar from './EditorToolbar.vue'
+import FootnotePopover from './FootnotePopover.vue'
 import LinkDialog from './LinkDialog.vue'
 
 const props = defineProps<TabComponentProps>()
@@ -130,6 +133,8 @@ watch(
     if (!editor.value) {
       editor.value = createEditor(content)
       editor.value.registerPlugin(brokenRefsPlugin(anchors.isBroken))
+      // First, or Enter splits the paragraph.
+      editor.value.registerPlugin(openFootnotePlugin((id) => (noteId.value = id)), (own, others) => [own, ...others])
       const last = selections.get(selectionKey)
       if (last) select(editor.value, last.from, last.to)
       const anchorId = takeAnchor(props.tab.id)
@@ -172,19 +177,38 @@ function navigate({ nodeId: id, anchorId }: CrossRefNavigation): void {
   workspace.lastError = { code: 'ERR_VALIDATION_FAILED', message: 'The target of this reference no longer exists.' }
 }
 
-const dialog = shallowRef<{ name: LinkName; target: LinkTarget } | null>(null)
+/** The footnote whose text is being edited. */
+const noteId = shallowRef<string | null>(null)
+const footnote = useTemplateRef<InstanceType<typeof FootnotePopover>>('footnote')
 
-function openDialog(name: LinkName): void {
+/** Opens the selected footnote, or makes one after the selection. */
+function openFootnote(): void {
+  if (!editor.value) return
   inspector.value?.flush()
-  const target = editor.value && linkAt(editor.value.state, name)
-  if (target) dialog.value = { name, target }
+  footnote.value?.leave(false)
+  const { state: now, view } = editor.value
+  const chosen = selectedFootnote(now)
+  const made = chosen ? null : insertFootnote(now)
+  if (made) view.dispatch(made.tr)
+  noteId.value = chosen ?? made?.id ?? null
+}
+
+/** `view` is the editor the link is for: the chapter's, or that of a footnote. */
+const dialog = shallowRef<{ name: LinkName; target: LinkTarget; view: EditorView } | null>(null)
+
+function openDialog(name: LinkName, view = editor.value?.view): void {
+  inspector.value?.flush()
+  const target = view && linkAt(view.state, name)
+  if (target) dialog.value = { name, target, view }
 }
 
 /** Closes the dialog and goes back to the text, with `change` made there. */
 function closeDialog(change?: (state: EditorState) => Transaction): void {
+  const view = dialog.value?.view
   dialog.value = null
-  if (change && editor.value) editor.value.view.dispatch(change(editor.value.state))
-  void nextTick(() => editor.value?.view.focus()) // no longer inert
+  if (!view || view.isDestroyed) return
+  if (change) view.dispatch(change(view.state))
+  void nextTick(() => !view.isDestroyed && view.focus()) // no longer inert
 }
 
 const inspecting = computed<boolean>(() => inspected.has(selectionKey))
@@ -210,6 +234,7 @@ const state = computed<string>(() => {
 })
 
 onBeforeUnmount(() => {
+  footnote.value?.leave(false)
   inspector.value?.flush()
   if (editor.value) {
     const { from, to } = editor.value.state.selection
@@ -234,7 +259,8 @@ onBeforeUnmount(() => {
     <EditorToolbar
       :editor="editor"
       :state="state"
-      @link="openDialog"
+      @link="openDialog($event)"
+      @footnote="openFootnote"
     >
       <template #end>
         <ToolbarButton
@@ -297,11 +323,20 @@ onBeforeUnmount(() => {
         class="luz-node-editor__scroll"
         :editor="editor"
       />
+      <FootnotePopover
+        v-if="noteId"
+        :key="noteId"
+        ref="footnote"
+        :editor="editor"
+        :note-id="noteId"
+        @link="openDialog"
+        @close="noteId = null"
+      />
       <InspectorPanel
         v-if="inspecting"
         ref="inspector"
         :editor="editor"
-        @edit="openDialog"
+        @edit="openDialog($event)"
         @navigate="navigate"
       />
     </div>
@@ -332,6 +367,7 @@ onBeforeUnmount(() => {
 }
 
 .luz-node-editor__body {
+  position: relative;
   display: flex;
   flex: 1 1 auto;
   min-height: 0;
@@ -376,6 +412,7 @@ onBeforeUnmount(() => {
     linear-gradient(var(--luz-bg), var(--luz-bg)) center / var(--page) 100% no-repeat,
     linear-gradient(var(--luz-border), var(--luz-border)) center / calc(var(--page) + 2px) 100% no-repeat;
   outline: none;
+  counter-reset: luz-footnote;
   font-size: 16px;
   line-height: 1.6;
 }
@@ -438,6 +475,33 @@ onBeforeUnmount(() => {
 .luz-node-editor__scroll :deep(.luz-node-editor__content .luz-broken-ref) {
   background: color-mix(in srgb, var(--luz-danger) 15%, transparent);
   text-decoration: underline wavy var(--luz-danger);
+}
+
+.luz-node-editor__scroll :deep(.luz-footnote) {
+  padding: 0 2px;
+  border-radius: 3px;
+  color: var(--luz-accent);
+  font-size: 0.75em;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.luz-node-editor__scroll :deep(.luz-footnote)::after {
+  content: counter(luz-footnote);
+  counter-increment: luz-footnote;
+}
+
+.luz-node-editor__scroll :deep(.luz-footnote:is(:hover, .ProseMirror-selectednode)) {
+  background: var(--luz-bg-activity);
+}
+
+.luz-node-editor__scroll :deep(.luz-footnote.ProseMirror-selectednode) {
+  outline: 1px solid var(--luz-focus-ring);
+}
+
+.luz-node-editor__scroll :deep(.luz-footnote--empty) {
+  background: color-mix(in srgb, var(--luz-danger) 15%, transparent);
+  color: var(--luz-danger);
 }
 
 .luz-node-editor__conflict,

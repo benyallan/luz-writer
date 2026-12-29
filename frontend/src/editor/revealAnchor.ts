@@ -37,6 +37,12 @@ export function findAnchor(doc: PMNode, anchorId: string): number | null {
   return found
 }
 
+/** Where the text shows `pos`: the text of a footnote is not there, only its marker. */
+function shownAt(doc: PMNode, pos: number): number {
+  const $pos = doc.resolve(pos)
+  return $pos.parent.type.name === 'footnote' ? $pos.before() : pos
+}
+
 /** A place in a text: its anchor, if it has one, and its position in the document. */
 export interface TextPlace {
   anchorId: string | null
@@ -65,7 +71,7 @@ export function placeOfCursor({ doc, selection }: EditorState): TextPlace | null
 /** Scrolls to `anchorId`; the cursor stays where it is. Does nothing when the text has no such anchor. */
 export function scrollToAnchor(editor: Editor, anchorId: string): void {
   const pos = findAnchor(editor.state.doc, anchorId)
-  if (pos !== null) scrollToPos(editor, pos)
+  if (pos !== null) scrollToPos(editor, shownAt(editor.state.doc, pos))
 }
 
 /** Scrolls to what is at `pos`; the cursor stays where it is. */
@@ -81,8 +87,9 @@ export function scrollToPos({ view }: Editor, pos: number): void {
  */
 export function revealAnchor(editor: Editor, anchorId: string, focus = true): boolean {
   const { state, view } = editor
-  const pos = findAnchor(state.doc, anchorId)
-  if (pos === null) return false
+  const place = findAnchor(state.doc, anchorId)
+  if (place === null) return false
+  const pos = shownAt(state.doc, place)
   const node = state.doc.nodeAt(pos)
   const selection = node && !node.isText && node.isAtom && NodeSelection.isSelectable(node)
     ? NodeSelection.create(state.doc, pos)
