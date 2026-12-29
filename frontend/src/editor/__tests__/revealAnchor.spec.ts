@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { Editor } from '@tiptap/vue-3'
 import { createSchemaExtensions } from '../schema'
-import { findAnchor, requestAnchor, revealAnchor, takeAnchor } from '../revealAnchor'
+import { anchorAtCursor, findAnchor, requestAnchor, revealAnchor, scrollToAnchor, takeAnchor } from '../revealAnchor'
 
 const text = (t: string, anchorId?: string) => ({
   type: 'text', text: t, ...(anchorId ? { marks: [{ type: 'semanticSpan', attrs: { anchorId, role: 'term' } }] } : {}),
@@ -49,6 +49,40 @@ describe('revealAnchor', () => {
     expect(ed.state.selection.from).toBe(findAnchor(ed.state.doc, 'fig'))
     expect(ed.getJSON()).toEqual(before)
     expect(updated).not.toHaveBeenCalled()
+  })
+
+  it('knows the anchor the cursor is in (LW-097)', () => {
+    const ed = create()
+    const at = (pos: number) => {
+      ed.commands.setTextSelection(pos)
+      return anchorAtCursor(ed.state)
+    }
+    const span = findAnchor(ed.state.doc, 's1')!
+    expect(at(span - 2)).toBe('p2')
+    expect(at(span + 2)).toBe('s1')
+    expect(at(span + 6)).toBe('p2')
+    ed.commands.setTextSelection({ from: span - 2, to: span + 2 })
+    expect(anchorAtCursor(ed.state)).toBe('s1') // the end that moves
+    revealAnchor(ed, 'fig')
+    expect(anchorAtCursor(ed.state)).toBe('fig')
+    ed.commands.setContent({ type: 'doc', content: [{ type: 'paragraph', content: [text('No anchor')] }] })
+    ed.commands.updateAttributes('paragraph', { anchorId: null })
+    expect(at(2)).toBeNull()
+  })
+
+  it('scrolls to an anchor and leaves the cursor alone (LW-097)', () => {
+    const ed = create()
+    const { from } = ed.state.selection
+    const scrolled: Element[] = []
+    Object.assign(Element.prototype, { scrollIntoView(this: Element) { scrolled.push(this) } })
+    try {
+      scrollToAnchor(ed, 'p2')
+      scrollToAnchor(ed, 'gone')
+    } finally {
+      Reflect.deleteProperty(Element.prototype, 'scrollIntoView')
+    }
+    expect(scrolled.map((e) => e.textContent)).toEqual(['Second span end'])
+    expect(ed.state.selection.from).toBe(from)
   })
 
   it('does nothing for an anchor the text does not have', () => {

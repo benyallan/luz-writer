@@ -345,6 +345,25 @@ describe('LayoutRenderer', () => {
     expect(useLayoutStore().focusedGroupId).toBe('g2')
   })
 
+  it('chooses the sync group of a pane, while there is more than one pane (LW-097)', async () => {
+    const w = await render()
+    const select = () => groupEl(w, 'g1').get<HTMLSelectElement>('[data-testid="luz-sync-group"]')
+    const own = () => findGroup(useLayoutStore().root, 'g1')?.syncGroupId
+    expect(select().element.value).toBe('')
+    await select().setValue('B')
+    expect(own()).toBe('B')
+    await select().setValue('')
+    expect(own()).toBeNull()
+
+    const one = { type: 'tabGroup', id: 'g1', tabs: [], activeTabId: null, syncGroupId: null }
+    useLayoutStore().setRoot(one)
+    await flushPromises()
+    expect(w.find('[data-testid="luz-sync-group"]').exists()).toBe(false)
+    useLayoutStore().setRoot({ ...one, syncGroupId: 'poem' }) // from a file: it can be cleared
+    await flushPromises()
+    expect(select().element.value).toBe('poem')
+  })
+
   it('focuses a group on mousedown', async () => {
     const w = await render()
     await groupEl(w, 'g3').trigger('mousedown')
