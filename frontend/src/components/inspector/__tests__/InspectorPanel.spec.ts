@@ -7,6 +7,7 @@ import { NodeSelection } from '@tiptap/pm/state'
 import { Editor } from '@tiptap/vue-3'
 import { setTransport, type ast } from '../../../bridge'
 import { createSchemaExtensions } from '../../../editor/schema'
+import { useDocumentsStore } from '../../../stores/documents'
 import InspectorPanel from '../InspectorPanel.vue'
 import { useInspectorSchema } from '../schema'
 
@@ -56,9 +57,14 @@ async function select(from: number, to = from): Promise<void> {
 }
 const input = (f: DOMWrapper<Element>) => f.get('input[type=text]')
 const shown = (f: DOMWrapper<Element>) => (input(f).element as HTMLInputElement).value
+/** Types a text and stays in the field. */
+async function type(f: DOMWrapper<Element>, value: string): Promise<void> {
+  ;(input(f).element as HTMLInputElement).value = value
+  await input(f).trigger('input')
+}
 /** Types a text and leaves the field. */
 async function write(f: DOMWrapper<Element>, value: string): Promise<void> {
-  ;(input(f).element as HTMLInputElement).value = value
+  await type(f, value)
   await input(f).trigger('change')
 }
 const attrs = (i = 0) => editor.state.doc.child(i).attrs
@@ -121,9 +127,17 @@ describe('InspectorPanel', () => {
     await write(field('anchorId'), 'two')
     expect(problem(field('anchorId')).text()).toContain('already used')
     expect(attrs(1).anchorId).toBe('two')
+    await type(field('anchorId'), 'tw')
+    expect(problem(field('anchorId')).exists()).toBe(false)
     await write(field('anchorId'), ' one.1 ')
     expect(problem(field('anchorId')).exists()).toBe(false)
     expect(attrs().anchorId).toBe('one.1')
+    editor.commands.undo()
+    await nextTick()
+    expect(shown(field('anchorId'))).toBe('')
+    editor.commands.redo()
+    await nextTick()
+    expect(shown(field('anchorId'))).toBe('one.1')
     await write(field('anchorId'), '')
     expect(attrs().anchorId).toBeNull()
   })
@@ -250,6 +264,55 @@ describe('InspectorPanel', () => {
     await field('role').get('select').setValue('verse')
     expect(editor.state.storedMarks?.map((m) => m.type.name)).toEqual(['bold'])
     expect([attrs(0).role, attrs(1).role]).toEqual(['none', 'verse'])
+  })
+
+  it('stores what is being typed in the block it was typed for, when the cursor moves', async () => {
+    await open(p('One'), p('Two'))
+    await type(field('anchorId'), 'first')
+    expect(attrs(0).anchorId).toBeNull()
+    await select(7)
+    expect([attrs(0).anchorId, attrs(1).anchorId]).toEqual(['first', null])
+    expect(shown(field('anchorId'))).toBe('')
+    expect(editor.state.selection.from).toBe(7)
+  })
+
+  it('keeps what is being typed when the text changes, also from elsewhere', async () => {
+    await open(p('One'), p('Two'))
+    await select(3)
+    const control = input(field('tocTitle')).element
+    await type(field('tocTitle'), 'half a ti')
+    editor.commands.toggleBold()
+    editor.view.dispatch(editor.state.tr.insertText('x', 8))
+    editor.commands.setContent({ type: 'doc', content: [p('Newer'), p('Two')] }, false)
+    editor.commands.setTextSelection(3)
+    await nextTick()
+    expect(input(field('tocTitle')).element).toBe(control)
+    expect(shown(field('tocTitle'))).toBe('half a ti')
+    await useDocumentsStore().flushAll()
+    expect(attrs(0).tocTitle).toBe('half a ti')
+  })
+
+  it('starts again on the new block after Enter', async () => {
+    await open(p('One'))
+    await select(4)
+    await write(field('anchorId'), 'a b')
+    editor.commands.splitBlock()
+    await nextTick()
+    expect(problem(field('anchorId')).exists()).toBe(false)
+    // Typing is no move: the refused value stays.
+    await write(field('anchorId'), 'a b')
+    editor.commands.insertContent('x')
+    await nextTick()
+    expect(problem(field('anchorId')).exists()).toBe(true)
+  })
+
+  it('stores what is being typed before another block of the same place is chosen', async () => {
+    await open({ type: 'blockquote', content: [p('In a quote')] })
+    await select(4)
+    await type(field('anchorId'), 'inner')
+    await w.get('[data-testid="luz-inspector-choose"]').trigger('click')
+    expect(attrs(0).anchorId).toBeNull()
+    expect(editor.state.doc.child(0).child(0).attrs.anchorId).toBe('inner')
   })
 
   it('says what to do when there is no block with properties', async () => {

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 // One property: its label, the field for its control, and what is wrong with the value.
-import { computed, shallowRef, useId, type Component } from 'vue'
+import { computed, ref, shallowRef, useId, type Component } from 'vue'
 import type { ast } from '../../bridge'
 import ColorField from './fields/ColorField.vue'
 import JsonField from './fields/JsonField.vue'
@@ -33,16 +33,30 @@ const FIELDS = new Map<string, Component>([
 
 const id = useId()
 const field = computed<Component>(() => FIELDS.get(props.descriptor.control) ?? JsonField)
-/** A value that cannot be stored stays in the field, with the reason. */
-const refused = shallowRef<{ value: unknown; reason: string } | null>(null)
-const problem = computed(() => refused.value?.reason ?? storedProblem(props.descriptor, props.value, props.nodeType))
+/** What the author typed and is not stored: the field keeps it, whatever happens to the document. */
+const draft = shallowRef<{ text: string; value: unknown } | null>(null)
+/** Why the draft cannot be stored. */
+const refused = ref<string | null>(null)
+const problem = computed(() => refused.value ?? storedProblem(props.descriptor, props.value, props.nodeType))
 
 function change(value: unknown): void {
   const same = sameValue(value, props.value)
-  const reason = same ? null : props.check(value)
-  refused.value = reason === null ? null : { value, reason }
-  if (!same && reason === null) emit('change', value)
+  refused.value = same ? null : props.check(value)
+  if (refused.value !== null) return
+  draft.value = null
+  if (!same) emit('change', value)
 }
+
+function type(text: string, value: unknown): void {
+  draft.value = { text, value }
+  refused.value = null
+}
+
+/** Stores what was typed, without waiting for the author to leave the field. */
+function flush(): void {
+  if (draft.value) change(draft.value.value)
+}
+defineExpose({ flush })
 </script>
 
 <template>
@@ -60,11 +74,12 @@ function change(value: unknown): void {
       :is="field"
       :id="id"
       :descriptor="descriptor"
-      :value="refused ? refused.value : value"
+      :value="draft ? draft.text : value"
       :options="optionsFor(descriptor, nodeType)"
       :invalid="problem !== null"
       :describedby="problem ? `${id}-problem` : undefined"
       @change="change"
+      @draft="type"
     />
     <p
       v-if="problem"

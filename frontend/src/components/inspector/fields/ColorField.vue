@@ -4,11 +4,15 @@
 import type { FieldProps } from './types'
 
 defineProps<FieldProps>()
-const emit = defineEmits<{ change: [value: unknown] }>()
+const emit = defineEmits<{ change: [value: unknown]; draft: [text: string, value: unknown] }>()
 
-function commit(text: string): void {
+function parse(text: string): unknown {
   const t = text.trim().toUpperCase()
-  emit('change', t === '' ? null : t)
+  return t === '' ? null : t
+}
+
+function draft(text: string): void {
+  emit('draft', text, parse(text))
 }
 </script>
 
@@ -18,7 +22,7 @@ function commit(text: string): void {
       type="color"
       :value="typeof value === 'string' ? value.toLowerCase() : '#000000'"
       :aria-label="`${descriptor.label}: choose`"
-      @change="commit(($event.target as HTMLInputElement).value)"
+      @change="emit('change', parse(($event.target as HTMLInputElement).value))"
     >
     <input
       :id="id"
@@ -30,12 +34,13 @@ function commit(text: string): void {
       :value="value ?? ''"
       :aria-invalid="invalid || undefined"
       :aria-describedby="describedby"
-      @change="commit(($event.target as HTMLInputElement).value)"
+      @input="draft(($event.target as HTMLInputElement).value)"
+      @change="emit('change', parse(($event.target as HTMLInputElement).value))"
     >
     <button
       v-if="value !== null"
       type="button"
-      @click="commit('')"
+      @click="emit('change', null)"
     >Clear</button>
   </span>
 </template>

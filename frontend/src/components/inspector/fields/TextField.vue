@@ -3,12 +3,16 @@
 import type { FieldProps } from './types'
 
 const props = defineProps<FieldProps>()
-const emit = defineEmits<{ change: [value: unknown] }>()
+const emit = defineEmits<{ change: [value: unknown]; draft: [text: string, value: unknown] }>()
 
-function commit(text: string): void {
+function parse(text: string): unknown {
   const value = props.descriptor.control === 'text' && props.descriptor.key !== 'anchorId' ? text : text.trim()
   // No text is the default, unless that is a text itself.
-  emit('change', value === '' && typeof props.descriptor.defaultValue !== 'string' ? null : value)
+  return value === '' && typeof props.descriptor.defaultValue !== 'string' ? null : value
+}
+
+function draft(text: string): void {
+  emit('draft', text, parse(text))
 }
 </script>
 
@@ -22,6 +26,7 @@ function commit(text: string): void {
     :value="value ?? ''"
     :aria-invalid="invalid || undefined"
     :aria-describedby="describedby"
-    @change="commit(($event.target as HTMLInputElement).value)"
+    @input="draft(($event.target as HTMLInputElement).value)"
+    @change="emit('change', parse(($event.target as HTMLInputElement).value))"
   >
 </template>

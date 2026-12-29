@@ -2,13 +2,17 @@
 import type { FieldProps } from './types'
 
 const props = defineProps<FieldProps>()
-const emit = defineEmits<{ change: [value: unknown] }>()
+const emit = defineEmits<{ change: [value: unknown]; draft: [text: string, value: unknown] }>()
 
-function commit(text: string): void {
+function parse(text: string): unknown {
   const t = text.trim()
   const n = Number(t.replace(',', '.'))
   // What is not a number goes on as it is, to be refused and stay in the field.
-  emit('change', t === '' ? props.descriptor.defaultValue : Number.isFinite(n) ? n : t)
+  return t === '' ? props.descriptor.defaultValue : Number.isFinite(n) ? n : t
+}
+
+function draft(text: string): void {
+  emit('draft', text, parse(text))
 }
 </script>
 
@@ -22,6 +26,7 @@ function commit(text: string): void {
     :value="value ?? ''"
     :aria-invalid="invalid || undefined"
     :aria-describedby="describedby"
-    @change="commit(($event.target as HTMLInputElement).value)"
+    @input="draft(($event.target as HTMLInputElement).value)"
+    @change="emit('change', parse(($event.target as HTMLInputElement).value))"
   >
 </template>

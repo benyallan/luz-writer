@@ -13,7 +13,7 @@ const inspected = shallowReactive(new Set<string>())
 // `node-editor` tab (LW-092): edits one node document with TipTap. The content lives in the
 // documents store, shared by every pane showing the node; this pane pushes its edits there and
 // applies changes made elsewhere (another pane, a remote reload) while keeping its cursor.
-import { computed, nextTick, onBeforeUnmount, shallowRef, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, shallowRef, useTemplateRef, watch } from 'vue'
 import { ToolbarButton } from 'reka-ui'
 import { Editor, EditorContent } from '@tiptap/vue-3'
 import { TextSelection } from '@tiptap/pm/state'
@@ -130,7 +130,16 @@ watch(
 
 const inspecting = computed<boolean>(() => inspected.has(selectionKey))
 
+const inspector = useTemplateRef<InstanceType<typeof InspectorPanel>>('inspector')
+
+/** A button of the toolbar leaves the focus where it is, so a field of the Inspector does not know
+ *  that the author is done with it. */
+function onMouseDown(e: MouseEvent): void {
+  if (!(e.target as Element).closest('[data-testid="luz-inspector"]')) inspector.value?.flush()
+}
+
 function toggleInspector(): void {
+  inspector.value?.flush()
   if (!inspected.delete(selectionKey)) inspected.add(selectionKey)
 }
 
@@ -142,6 +151,7 @@ const state = computed<string>(() => {
 })
 
 onBeforeUnmount(() => {
+  inspector.value?.flush()
   if (editor.value) {
     const { from, to } = editor.value.state.selection
     selections.set(selectionKey, { from, to })
@@ -160,6 +170,7 @@ onBeforeUnmount(() => {
     :inert="workspace.busy || undefined"
     data-testid="luz-node-editor"
     :data-node-id="nodeId"
+    @mousedown.capture="onMouseDown"
   >
     <EditorToolbar
       :editor="editor"
@@ -228,6 +239,7 @@ onBeforeUnmount(() => {
       />
       <InspectorPanel
         v-if="inspecting"
+        ref="inspector"
         :editor="editor"
       />
     </div>

@@ -2,11 +2,12 @@
 // The Inspector (LW-094): the properties of the block around the cursor and of the selected text,
 // from the descriptors of Core and plugins. Each change is one edit of the document, so it is saved
 // and undone like typing.
-import { computed, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
-import type { Transaction } from '@tiptap/pm/state'
+import { computed, onBeforeUnmount, ref, shallowRef, useTemplateRef, watch } from 'vue'
+import type { EditorState, Transaction } from '@tiptap/pm/state'
 import type { Editor } from '@tiptap/vue-3'
 import type { ast } from '../../bridge'
 import { findAnchor } from '../../editor/revealAnchor'
+import { useDocumentsStore } from '../../stores/documents'
 import InspectorField from './InspectorField.vue'
 import { problemOf } from './rules'
 import { useInspectorSchema } from './schema'
@@ -26,16 +27,44 @@ const chosen = ref<number | null>(null)
 /** Grows when the cursor moves: the fields then start again, without a refused value. */
 const moves = ref(0)
 
+const fields = useTemplateRef<InstanceType<typeof InspectorField>[]>('fields')
+
+/** Stores a text that is still being typed in a field. */
+function flush(): void {
+  fields.value?.forEach((f) => f.flush())
+}
+defineExpose({ flush })
+onBeforeUnmount(useDocumentsStore().onBeforeFlush(flush))
+
+const innermost = (s: EditorState): number => blocksAt(s).at(-1)?.pos ?? -1
+let last = props.editor.state
+
+/** Whether the author's cursor went to another place, and not only the text around it. */
+function moved(tr: Transaction, now: EditorState): boolean {
+  if (tr.docChanged) return tr.mapping.map(innermost(last)) !== innermost(now)
+  return !last.selection.eq(now.selection)
+}
+
 function onTransaction({ transaction }: { transaction: Transaction }): void {
+  const now = props.editor.state
+  // The host puts in a text from elsewhere, and then the cursor where it was.
+  if (transaction.getMeta('preventUpdate') === true) {
+    state.value = now
+    return
+  }
+  const elsewhere = moved(transaction, now)
+  last = now
+  // Still with the old state: what was typed belongs to that block.
+  if (elsewhere && !transaction.docChanged) flush()
   state.value = props.editor.state
-  if (!transaction.selectionSet || transaction.docChanged) return
+  if (!elsewhere) return
   chosen.value = null
   moves.value += 1
 }
 watch(() => props.editor, (ed, old) => {
   old?.off('transaction', onTransaction)
   ed.on('transaction', onTransaction)
-  state.value = ed.state
+  state.value = last = ed.state
 }, { immediate: true })
 onBeforeUnmount(() => props.editor.off('transaction', onTransaction))
 
@@ -49,6 +78,7 @@ const excerpt = computed(() => {
 })
 
 function choose(index: number): void {
+  flush()
   chosen.value = index
   moves.value += 1
 }
@@ -171,6 +201,7 @@ function change(d: ast.PropertyDescriptor, value: unknown): void {
           <h3>{{ g.title }}</h3>
           <InspectorField
             v-for="d in g.properties"
+            ref="fields"
             :key="`${moves}/${d.key}`"
             :descriptor="d"
             :value="getValue(s.attrs, d)"

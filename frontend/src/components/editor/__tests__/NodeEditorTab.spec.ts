@@ -5,7 +5,7 @@ import { nextTick } from 'vue'
 import type { Editor } from '@tiptap/core'
 import { EditorView } from '@tiptap/pm/view'
 import { setTransport, type Transport } from '../../../bridge'
-import { SAVE_DELAY_MS, useDocumentsStore, type DocJSON } from '../../../stores/documents'
+import { SAVE_DELAY_MS, docOf, useDocumentsStore, type DocJSON } from '../../../stores/documents'
 import { useLayoutStore } from '../../../stores/layout'
 import { useWorkspaceStore } from '../../../stores/workspace'
 import { requestAnchor } from '../../../editor/revealAnchor'
@@ -36,8 +36,9 @@ class FakeTransport implements Transport {
     }
     if (method === 'DocumentBridge.SaveNodeDocument' && this.saveError) return Promise.reject(this.saveError)
     if (method === 'PluginAndWindowBridge.GetInspectorSchema') {
+      const title = { key: 'tocTitle', namespace: 'core', target: 'block', group: 'Structure', label: 'Title', control: 'text', defaultValue: null }
       const align = { key: 'textAlign', namespace: 'core', target: 'block', group: 'Appearance', label: 'Text alignment', control: 'select', defaultValue: 'inherit' }
-      return Promise.resolve([{ ...align, options: ['inherit', 'center'].map((value) => ({ value, label: value })) }] as T)
+      return Promise.resolve([title, { ...align, options: ['inherit', 'center'].map((value) => ({ value, label: value })) }] as T)
     }
     if (method === 'ProjectBridge.GetActiveProject') return Promise.reject({ code: 'ERR_PROJECT_NOT_OPEN', message: 'x' })
     return Promise.resolve(undefined as T)
@@ -141,6 +142,39 @@ describe('NodeEditorTab', () => {
     await again.get('[data-testid="luz-toggle-inspector"]').trigger('click')
     expect(again.find('[data-testid="luz-inspector"]').exists()).toBe(false)
     expect(again.get('[data-testid="luz-toggle-inspector"]').attributes('aria-pressed')).toBe('false')
+  })
+
+  it('loses nothing typed in the Inspector when the author does not leave the field first (LW-094)', async () => {
+    const w = mountTab('t-draft')
+    await flushPromises()
+    await w.get('[data-testid="luz-toggle-inspector"]').trigger('click')
+    await flushPromises()
+    const { editor } = w.get('.ProseMirror').element as HTMLElement & { editor: Editor }
+    const typed = async (title: string) => {
+      const input = w.get('[data-property="core:tocTitle"] input')
+      ;(input.element as HTMLInputElement).value = title
+      await input.trigger('input')
+      expect(editor.state.doc.firstChild!.attrs.tocTitle).not.toBe(title)
+    }
+    const stored = () => docOf(useDocumentsStore().get('n1')!.document!).content![0]!.attrs!.tocTitle as string
+
+    await typed('bold')
+    await w.get('[data-testid="luz-toolbar-bold"]').trigger('mousedown')
+    expect(stored()).toBe('bold')
+    await typed('other field')
+    await w.get('[data-property="core:tocTitle"]').trigger('mousedown')
+    expect(stored()).toBe('bold')
+    // With the keyboard there is no mousedown.
+    await w.get('[data-testid="luz-toggle-inspector"]').trigger('click')
+    expect(stored()).toBe('other field')
+    await w.get('[data-testid="luz-toggle-inspector"]').trigger('click')
+    await typed('quit')
+    await useDocumentsStore().flushAll()
+    expect(t.saves().at(-1)![0]).toMatchObject({ doc: { content: [{ attrs: { tocTitle: 'quit' } }] } })
+    await typed('maximized')
+    w.unmount()
+    await flushPromises()
+    expect(t.saves().at(-1)![0]).toMatchObject({ doc: { content: [{ attrs: { tocTitle: 'maximized' } }] } })
   })
 
   it('saves core attrs this version does not know, unchanged (D-47)', async () => {
