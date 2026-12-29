@@ -110,6 +110,14 @@ type window struct {
 	tab        json.RawMessage
 	conn       *conn // nil while the page is not connected
 	conns      int   // connections so far
+
+	closing *closeRequest // the one being answered, or nil
+}
+
+// closeRequest is a running RequestClose. err may be read once done is closed.
+type closeRequest struct {
+	done chan struct{}
+	err  error
 }
 
 // HeldError is the error of RequestClose when the page keeps its window open.
@@ -244,22 +252,53 @@ func (s *Server) CloseWindow(windowID string) {
 
 // RequestClose asks the page to save its pending edits, and then closes the window. The error is a
 // *HeldError when the page could not save them: the window stays open. A page that lost its
-// connection may come back within closeWait. One that does not, or does not answer in time, cannot
-// save anything, and its window is closed.
+// connection, before or while it is asked, may come back within closeWait. One that does not, or
+// does not answer in time, cannot save anything, and its window is closed. A second request during
+// the first gets the same result.
 func (s *Server) RequestClose(windowID string) error {
+	s.mu.Lock()
+	w := s.windows[windowID]
+	if w == nil {
+		s.mu.Unlock()
+		return nil
+	}
+	if r := w.closing; r != nil {
+		s.mu.Unlock()
+		<-r.done
+		return r.err
+	}
+	r := &closeRequest{done: make(chan struct{})}
+	w.closing = r
+	s.mu.Unlock()
+
+	r.err = s.askToClose(windowID)
+	if r.err == nil {
+		s.CloseWindow(windowID)
+	}
+	s.mu.Lock()
+	w.closing = nil
+	s.mu.Unlock()
+	close(r.done)
+	return r.err
+}
+
+// askToClose returns a *HeldError when the page wants to stay open.
+func (s *Server) askToClose(windowID string) error {
 	deadline := time.Now().Add(s.closeWait)
-	c, lost := s.pageOf(windowID)
-	for lost && time.Now().Before(deadline) {
-		time.Sleep(20 * time.Millisecond)
-		c, lost = s.pageOf(windowID)
-	}
-	if c != nil {
-		if reason, held := c.requestClose(deadline); held {
-			return &HeldError{Reason: reason}
+	for {
+		c, lost := s.pageOf(windowID)
+		if c != nil {
+			m, gone := c.requestClose(deadline)
+			if m.Type == "close-held" {
+				return &HeldError{Reason: m.Reason}
+			}
+			lost = gone
 		}
+		if !lost || !time.Now().Before(deadline) {
+			return nil
+		}
+		time.Sleep(20 * time.Millisecond)
 	}
-	s.CloseWindow(windowID)
-	return nil
 }
 
 // pageOf returns the connection of a window. lost is true when its page was connected before, and is
