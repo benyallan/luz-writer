@@ -28,6 +28,26 @@ with SCAD. Newest batch first. Update it at the end of every batch, in a few lin
 
 ## Batches
 
+### Batch 67: 2026-12-29 (02:18 to 03:21), Wails upgrade, saved layout and detached tabs
+- **PRs:** #368, #369, #370 (1 code, 1 contract, 1 dependency upgrade; +3011 / -484)
+- **Cards closed:** LW-329, LW-089, LW-104; new: LW-330, LW-331, LW-332, LW-333
+- **Decisions:** D-51, a detached window closes in agreement with its page, and a new event tells the main window (user, by
+  merging #370). Wails went from v2.11.0 to v2.17.6 in its own PR (user).
+- **Challenges and reviews:** #369 approved first time; #368 went to the user with a recommendation to accept; #370 was refused
+  once, then went to the user.
+  - In #370 the reviewer found that a detached page could not save its layout after a reload and a second split: ids were
+    repeated, and Go refuses that. Neither the author's tests nor the run in the real app had this sequence.
+  - The author reported the tests of #370 as passing from the count alone (832 of 832), but the run ended with an error. CI
+    found it. The author now reads the exit code too.
+  - The new Wails sends errors in another form, which would have turned every message into "[object Object]". The author found
+    this before the merge.
+  - 43 mutations by the author; four survived at first, and led to three better tests and the removal of a needless check. The
+    reviewer tried 42 on #369 and #370, and 13 survived; one of them got a test in #370.
+- **Effort:** about 63 min of wall-clock time, including about 15 min waiting for the approval of #370; 4 human prompts; 126
+  API calls since batch 66; output 207 k / cache write 1.57 M / cache read 32.3 M
+- **Not verified:** detached tabs with a real keyboard and mouse, on Windows and macOS, and in browsers other than Firefox; the
+  real app after the last fixes of #370; macOS on main for #370 when this was written (it passed for #368 and #369)
+
 ### Batch 66: 2026-12-28 (19:07 to 19:45), automatic vulnerability check and companion windows in the app
 - **PRs:** #365, #366 (1 code, 1 contract; +1102 / -231)
 - **Cards closed:** LW-326, LW-327 (split from LW-081); new: LW-328
