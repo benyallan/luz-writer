@@ -58,7 +58,7 @@ export function spanAt({ doc, schema, selection }: EditorState): SpanTarget | nu
       runs.at(-1)!.push({ from: $from.start() + offset, node })
       end = offset + node.nodeSize
     })
-    const run = runs.find((r) => r[0]!.from <= $from.pos && $from.pos <= r.at(-1)!.from + r.at(-1)!.node.nodeSize)
+    const run = runs.find((r) => $from.pos <= r.at(-1)!.from + r.at(-1)!.node.nodeSize)
     pieces.push(...(run ?? []))
   } else {
     for (const { $from, $to } of selection.ranges) {

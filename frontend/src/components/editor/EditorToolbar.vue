@@ -199,6 +199,7 @@ function run(a: Action): void {
 <style scoped>
 .luz-editor-toolbar {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 2px;
   padding: 4px 8px;
@@ -207,7 +208,6 @@ function run(a: Action): void {
 }
 
 .luz-editor-toolbar--table {
-  flex-wrap: wrap;
   font-size: 12px;
 }
 

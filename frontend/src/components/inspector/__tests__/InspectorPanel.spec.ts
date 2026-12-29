@@ -195,10 +195,22 @@ describe('InspectorPanel', () => {
     await nextTick()
     await write(field('textColor', 'core', 'span'), '#445566')
     expect(texts()).toEqual([['Hello ', undefined], ['b', '#445566'], ['ig', '#445566'], [' world', undefined]])
+    expect(editor.state.selection.from).toBe(9)
     await field('textColor', 'core', 'span').get('button').trigger('click')
     expect(texts().every(([, color]) => color === undefined)).toBe(true)
     expect(section('span').exists()).toBe(false)
     expect(editor.isActive('semanticSpan')).toBe(false)
+  })
+
+  it('shows the same block after a change of the selected text', async () => {
+    await open({ type: 'blockquote', content: [p('In a quote')] })
+    await select(3, 5)
+    await w.get('[data-testid="luz-inspector-choose"]').trigger('click')
+    const control = input(field('textColor', 'core', 'span')).element
+    await write(field('textColor', 'core', 'span'), '#112233')
+    expect(w.get('[data-testid="luz-inspector-choose"]').attributes('aria-pressed')).toBe('true')
+    // The same field, so the author keeps the keyboard focus.
+    expect(input(field('textColor', 'core', 'span')).element).toBe(control)
   })
 
   it('edits only the span around the cursor, not another one with the same color', async () => {
@@ -217,6 +229,10 @@ describe('InspectorPanel', () => {
     const [, b, note] = editor.getJSON().content![0]!.content!
     expect([b!.text, b!.marks?.length, note!.marks?.length]).toEqual(['b', 1, 1])
     expect(note!.content![0]!.marks ?? []).toEqual([])
+    // The note selected as a whole is not selected text.
+    editor.commands.setNodeSelection(3)
+    await nextTick()
+    expect(section('span').exists()).toBe(false)
     // Text selected inside the note is its own.
     await select(4, 6)
     await write(field('textColor', 'core', 'span'), '#445566')
