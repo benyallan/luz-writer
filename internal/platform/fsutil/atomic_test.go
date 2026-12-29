@@ -244,9 +244,9 @@ func TestAtomicWriteFile_ConcurrentWritersSamePath(t *testing.T) {
 			defer wg.Done()
 			start := time.Now()
 			err := AtomicWriteFile(path, []byte(p), 0o644)
-			// On Windows the others can keep the file busy for the whole renameRetryTime on a slow
+			// On Windows the others can keep the file busy for the whole RenameRetryTime on a slow
 			// machine. Giving up after that is what AtomicWriteFile promises; sooner is a failure.
-			if IsInUse(err) && time.Since(start) >= renameRetryTime*9/10 {
+			if IsInUse(err) && time.Since(start) >= RenameRetryTime*9/10 {
 				t.Logf("a writer gave up: %v", err)
 				err = nil
 			}
@@ -405,7 +405,7 @@ func TestRetryRename(t *testing.T) {
 
 	start := time.Now()
 	err = retryRename(func(string, string) error { return busy }, transient)("a", "b")
-	if d := time.Since(start); !errors.Is(err, busy) || d < renameRetryTime/2 || d > 5*renameRetryTime {
-		t.Errorf("always busy: err = %v after %v, want the error after about %v", err, d, renameRetryTime)
+	if d := time.Since(start); !errors.Is(err, busy) || d < RenameRetryTime/2 || d > 5*RenameRetryTime {
+		t.Errorf("always busy: err = %v after %v, want the error after about %v", err, d, RenameRetryTime)
 	}
 }
