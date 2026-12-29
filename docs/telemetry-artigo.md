@@ -28,6 +28,22 @@ with SCAD. Newest batch first. Update it at the end of every batch, in a few lin
 
 ## Batches
 
+### Batch 72: 2026-12-29 (15:11 to 15:42), links and cross-references
+- **PRs:** #382 (1 code; +1421 / -79)
+- **Cards closed:** LW-095; new: LW-337, LW-338 (from the review)
+- **Decisions:** none by the user; the agent's choices are listed in the PR
+- **Challenges and reviews:** #382 was approved at the first review.
+  - Ctrl+Click on a reference never reached the app: the installed ProseMirror calls that handler only where a drag may start.
+    The older tests passed because they called the handler directly. A real click in a browser showed it.
+  - Opening a chapter at an exact place did not put the cursor there. The real app showed it, not the tests.
+  - The author's guard against a drag that ends on a reference blocks Ctrl+Click inside a selection. The reviewer found it.
+  - 33 mutations by the author are caught; four survived at first: two led to better tests, two showed code that was not needed.
+    The reviewer tried 10 and five survived (LW-338).
+- **Effort:** about 32 min of wall-clock time, with the wait for CI; 1 human prompt; 51 API calls since batch 71; output 87 k /
+  cache write 0.67 M / cache read 9.9 M
+- **Not verified:** a physical mouse in the app itself; a real companion window; Windows and macOS by hand; macOS on main for #382
+  when this was written (it passed for #380)
+
 ### Batch 71: 2026-12-29 (14:58 to 15:10), the flaws the user found by hand
 - **PRs:** #380 (1 code; +473 / -34)
 - **Cards closed:** LW-334; new: LW-336 (from the review)
