@@ -1,0 +1,92 @@
+// Keeps the layout of the open project in .luz-workspace.json (LW-089): restores it when a project
+// opens and saves it SAVE_DELAY_MS after the last change, and at once before the project is left or
+// the app quits. The layout never goes into the manifest (I-WS-02).
+import { onScopeDispose, watch } from 'vue'
+import { ProjectBridge, toBridgeError } from '../bridge'
+import { allGroups } from '../layout/ops'
+import { restoreLayout } from '../layout/session'
+import type { LayoutNode } from '../layout/types'
+import { useLayoutStore } from '../stores/layout'
+import { useSessionStore, type WorkspaceSession } from '../stores/session'
+import { useWorkspaceStore } from '../stores/workspace'
+
+export const SAVE_DELAY_MS = 500
+const OWNER = 'layout'
+
+export interface LayoutPersistence {
+  /** Saves a change that still waits; resolves when it is written or has failed. */
+  flush: () => Promise<void>
+}
+
+export function useLayoutPersistence(): LayoutPersistence {
+  const workspace = useWorkspaceStore()
+  const layout = useLayoutStore()
+  const session = useSessionStore()
+
+  /** The tree in the file; null until it is read, and then nothing is saved. */
+  let saved: LayoutNode | null = null
+  /** Bumped by every project change, so that a late answer does not touch the next project. */
+  let version = 0
+  let timer: ReturnType<typeof setTimeout> | undefined
+
+  async function load(): Promise<void> {
+    const mine = ++version
+    clearTimeout(timer)
+    saved = null
+    if (workspace.manifest === null) return
+    let inFile: unknown
+    try {
+      inFile = (await ProjectBridge.LoadWorkspaceSession()).layout
+    } catch (e) {
+      console.error('layout: loading the workspace session failed', e)
+      return
+    }
+    if (version !== mine || workspace.manifest === null) return
+    const openedMeanwhile = allGroups(layout.root).flatMap((g) => g.tabs)
+    layout.setRoot(restoreLayout(inFile, workspace.manifest))
+    saved = layout.root
+    for (const tab of openedMeanwhile) layout.open(tab)
+  }
+
+  function schedule(): void {
+    clearTimeout(timer)
+    timer = setTimeout(() => {
+      // During a switch Go may already have the next project open.
+      if (workspace.busy) schedule()
+      else void flush()
+    }, SAVE_DELAY_MS)
+  }
+
+  async function flush(): Promise<void> {
+    clearTimeout(timer)
+    const root = layout.root
+    if (saved === null || root === saved) return session.settled()
+    const mine = version
+    try {
+      await session.update((s) => {
+        s.layout = root as unknown as WorkspaceSession['layout']
+      })
+      if (version === mine) saved = root
+    } catch (e) {
+      workspace.lastError = toBridgeError(e)
+    }
+  }
+
+  watch(() => layout.root, schedule, { flush: 'sync' }) // flush() knows whether there is something to save
+
+  const offs = [
+    workspace.onBeforeProjectSwitch(async () => {
+      await flush()
+      return null
+    }, OWNER),
+    workspace.onProjectChange(() => void load(), OWNER),
+  ]
+  onScopeDispose(() => {
+    clearTimeout(timer)
+    version += 1
+    offs.forEach((off) => off())
+  })
+  if (workspace.isOpen) void load()
+
+  return { flush }
+}

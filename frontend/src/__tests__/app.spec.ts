@@ -11,6 +11,51 @@ import type { ProjectManifest } from '../types/manifest'
 afterEach(() => setTransport(null))
 
 describe('App', () => {
+  it('restores the layout, takes its shortcuts, and saves a change before quitting (LW-089)', async () => {
+    const listeners = new Map<string, () => void>()
+    const emitted: string[] = []
+    vi.stubGlobal('runtime', {
+      EventsOnMultiple: (name: string, cb: () => void) => {
+        listeners.set(name, cb)
+        return () => listeners.delete(name)
+      },
+      EventsEmit: (name: string) => emitted.push(name),
+    })
+    const profiles = (id: string) => ({ id, kind: 'export-profiles', targetId: 'project', title: 'Export profiles', pinned: false })
+    const group = (id: string) => ({ type: 'tabGroup', id, tabs: [profiles(`t-${id}`)], activeTabId: `t-${id}`, syncGroupId: null })
+    let file: unknown = {
+      layout: { type: 'split', id: 's', direction: 'horizontal', sizes: [50, 50], first: group('a'), second: group('b') },
+      companionWindows: [],
+    }
+    setTransport({
+      call: async <T>(method: string, args: unknown[]) => {
+        if (method.endsWith('GetActiveProject')) return { projectId: 'p', title: 'Book', tree: [], compositions: [], exportProfiles: [] } as T
+        if (method.endsWith('LoadWorkspaceSession')) return structuredClone(file) as T
+        if (method.endsWith('SaveWorkspaceSession')) return void (file = JSON.parse(JSON.stringify(args[0]))) as T
+        throw { code: 'ERR_INTERNAL', message: `unexpected call ${method}` }
+      },
+      on: () => () => {},
+    })
+    const wrapper = mount(App, { attachTo: document.body, global: { plugins: [createPinia()] } })
+    try {
+      await flushPromises()
+      const groups = () => wrapper.findAll('[data-testid="luz-tabgroup"]').map((g) => g.attributes('data-group-id'))
+      expect(groups()).toEqual(['a', 'b'])
+      document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'M', ctrlKey: true, shiftKey: true, bubbles: true }))
+      await flushPromises()
+      expect(groups()).toEqual(['a'])
+
+      await wrapper.get('[data-testid="luz-tab-close"]').trigger('click')
+      listeners.get('app:before-close')!()
+      await flushPromises()
+      expect(emitted).toContain('app:close-ready')
+      expect(file).toEqual({ layout: group('b'), companionWindows: [] })
+    } finally {
+      wrapper.unmount()
+      vi.unstubAllGlobals()
+    }
+  })
+
   it('mounts with Pinia installed and renders the #luz-root placeholder', () => {
     setActivePinia(undefined)
     setTransport({

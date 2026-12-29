@@ -19,6 +19,8 @@ import { useWorkspaceStore } from './stores/workspace'
 import { useLayoutStore } from './stores/layout'
 import { useDocumentsStore } from './stores/documents'
 import { useThemeStore } from './stores/theme'
+import { useLayoutPersistence } from './composables/useLayoutPersistence'
+import { useLayoutShortcuts } from './composables/useLayoutShortcuts'
 import { installCloseGuard, type CloseGuard } from './lifecycle/closeGuard'
 import { settingsSaved, unsavedSettings } from './lifecycle/unsavedSettings'
 
@@ -29,6 +31,8 @@ registerTabKind('preamble-form', PreambleFormTab)
 const workspace = useWorkspaceStore()
 const layout = useLayoutStore()
 useThemeStore() // sets <html data-theme>, also while its selector is not shown
+
+const layoutPersistence = useLayoutPersistence()
 
 /** Opens (or focuses) the project's export profiles tab. */
 function openExportProfiles(): void {
@@ -50,6 +54,7 @@ async function closeProject(): Promise<void> {
 const documents = useDocumentsStore()
 const closeGuard = shallowRef<CloseGuard | null>(null)
 const closing = computed(() => closeGuard.value?.closing.value ?? false)
+useLayoutShortcuts(() => workspace.isOpen && !workspace.busy && !closing.value)
 const unsavedTexts = computed(() => closeGuard.value?.asking.value ?? [])
 
 // The inert shell loses the focus: give it back when the author stays.
@@ -66,7 +71,7 @@ onMounted(() => {
     closeGuard.value = installCloseGuard({
       ...lifecycle,
       flush: async () => {
-        await Promise.allSettled([documents.flushAll(), settingsSaved()])
+        await Promise.allSettled([documents.flushAll(), settingsSaved(), layoutPersistence.flush()])
       },
       unsaved: () => [...documents.unsaved(), ...unsavedSettings()],
     })
