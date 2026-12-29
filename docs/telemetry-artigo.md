@@ -28,6 +28,22 @@ with SCAD. Newest batch first. Update it at the end of every batch, in a few lin
 
 ## Batches
 
+### Batch 75: 2026-12-29 (17:18 to 17:32), a save cut off when quitting on Windows
+- **PRs:** #388 (1 code; +26 / -20)
+- **Cards closed:** LW-341 (priority); new: LW-342 (from the review)
+- **Decisions:** the user approved the batch; the agent chose the new limit (6 s) and asked for two green Windows runs before the
+  merge, since the failure was occasional
+- **Challenges and reviews:** #388 was approved at the first review.
+  - Two limits of 2 s, set in different packages, cancelled each other out. One is now written in terms of the other.
+  - The old test failed only now and then, on Windows. The new one fails every time with the old limit, also on Linux.
+  - The failed job passed when it was run again on the same commit without the fix, so a green rerun alone proves little here.
+  - The reviewer found that a layout save in progress is not waited for either (LW-342; no text is lost).
+  - 3 mutations by the author, all caught.
+- **Effort:** about 14 min of wall-clock time, most of it waiting for two Windows runs; 1 human prompt; 35 API calls since batch 74;
+  output 27 k / cache write 0.44 M / cache read 8.5 M
+- **Not verified:** a real Windows machine with a program that holds the file; Windows ending the session; two saves in a row that
+  both use all of their retries; macOS on main for #384, #386 and #388 when this was written
+
 ### Batch 74: 2026-12-29 (17:07 to 17:17), small flaws in footnotes and links
 - **PRs:** #386 (1 code; +203 / -29)
 - **Cards closed:** LW-337, LW-339, LW-340; new: LW-341 (priority)
