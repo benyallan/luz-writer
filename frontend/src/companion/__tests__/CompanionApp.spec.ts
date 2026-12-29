@@ -62,7 +62,8 @@ function answer(name: string, args: unknown[]): unknown {
     case 'LoadWorkspaceSession':
       return { schemaVersion: '1.0.0', layout: group('main', 'c1'), companionWindows: [{ windowId: ID, layout: stored, geometry: { x: 0, y: 0, width: 1, height: 1 } }] }
     case 'SaveWorkspaceSession':
-      saved = args[0] as typeof saved
+      expect(args[0]).toBe('p')
+      saved = args[1] as typeof saved
       return void (stored = saved!.companionWindows[0]!.layout)
     case 'LoadNodeDocument': return { document: { nodeId: args[0], doc: { type: 'doc', content: [{ type: 'paragraph' }] } }, revision: 1 }
     case 'SaveNodeDocument':

@@ -50,8 +50,8 @@ export function SaveCompositions(arg1) {
   return window['go']['bridge']['ProjectBridge']['SaveCompositions'](arg1);
 }
 
-export function SaveWorkspaceSession(arg1) {
-  return window['go']['bridge']['ProjectBridge']['SaveWorkspaceSession'](arg1);
+export function SaveWorkspaceSession(arg1, arg2) {
+  return window['go']['bridge']['ProjectBridge']['SaveWorkspaceSession'](arg1, arg2);
 }
 
 export function UpdateNodeMetadata(arg1, arg2, arg3, arg4) {

@@ -2,7 +2,7 @@
 PKGS:internal/domain/workspace,internal/workspace,internal/workspace/companion,frontend/src/stores/workspace
 
 ## DISK (§1)
-<root>/project.luz.json(normative)|.luz-workspace.json(UI session,git-ignorable)|nodes/<ulid>.ast.json|assets/|preambles/|exports/
+<root>/project.luz.json(normative)|.luz-workspace.json(UI session,git-ignorable)|.luz-workspace.old.json(D-52)|nodes/<ulid>.ast.json|assets/|preambles/|exports/
 VALID_PROJECT:manifest + >=1 content node file
 I-WS-01:CreateProject writes manifest+first content node;block delete of last content node
 I-WS-02:no window/tab/split state in manifest

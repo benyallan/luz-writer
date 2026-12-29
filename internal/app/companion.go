@@ -65,7 +65,7 @@ const saveSession = "ProjectBridge.SaveWorkspaceSession"
 
 // companionCalls returns the handler that runs the calls of companion windows on services, the
 // bound bridges. saveOwn saves the session of one window.
-func companionCalls(services []any, saveOwn func(windowID string, st workspace.WorkspaceSessionState) error) companion.CallHandler {
+func companionCalls(services []any, saveOwn func(windowID, projectID string, st workspace.WorkspaceSessionState) error) companion.CallHandler {
 	byName := map[string]reflect.Value{}
 	for _, s := range services {
 		v := reflect.ValueOf(s)
@@ -83,7 +83,7 @@ func companionCalls(services []any, saveOwn func(windowID string, st workspace.W
 			return nil, err
 		}
 		if method == saveSession {
-			return nil, bridge.MapProjectError(saveOwn(windowID, in[0].Interface().(workspace.WorkspaceSessionState)))
+			return nil, bridge.MapProjectError(saveOwn(windowID, in[0].String(), in[1].Interface().(workspace.WorkspaceSessionState)))
 		}
 		out := fn.Call(in)
 		if err, _ := out[len(out)-1].Interface().(error); err != nil {

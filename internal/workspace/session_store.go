@@ -96,11 +96,31 @@ func SaveSession(projectRoot string, st workspace.WorkspaceSessionState) error {
 	return nil
 }
 
-// SaveSession writes st, as the main window has it, to the open project (see the function SaveSession).
+// keepUnusableSession renames a session file that LoadSession cannot use to oldSessionFile, so that the
+// next save does not destroy it: a newer version of the app may have written it (LW-331). It replaces
+// the copy kept before.
+func keepUnusableSession(projectRoot string) error {
+	_, reset := LoadSession(projectRoot)
+	if reset == nil {
+		return nil
+	}
+	fsys, err := os.OpenRoot(projectRoot)
+	if err != nil {
+		return fmt.Errorf("workspace: keep the old session: %w", err)
+	}
+	defer fsys.Close()
+	if err := fsutil.RenameInRoot(fsys, sessionFile, oldSessionFile); err != nil {
+		return fmt.Errorf("workspace: keep the old session: %w", err)
+	}
+	return nil
+}
+
+// SaveSession writes st, as the main window has it, to the open project (see the function SaveSession),
+// which must be projectID. A session file that cannot be used is kept as oldSessionFile first.
 // A companion window in st that saved its own state keeps that one: the main window read the session
 // before, and would undo what the other window saved meanwhile.
-func (s *Service) SaveSession(st workspace.WorkspaceSessionState) error {
-	root, err := s.Root()
+func (s *Service) SaveSession(projectID string, st workspace.WorkspaceSessionState) error {
+	root, err := s.rootOf(projectID)
 	if err != nil {
 		return err
 	}
@@ -114,6 +134,12 @@ func (s *Service) SaveSession(st workspace.WorkspaceSessionState) error {
 			kept[w.WindowID] = own
 		}
 	}
+	if err := validateSession(st); err != nil {
+		return fmt.Errorf("workspace: save session: %w", err)
+	}
+	if err := keepUnusableSession(root); err != nil {
+		return err
+	}
 	if err := SaveSession(root, st); err != nil {
 		return err
 	}
@@ -124,8 +150,8 @@ func (s *Service) SaveSession(st workspace.WorkspaceSessionState) error {
 // SaveCompanionSession saves what the companion window windowID may change in the session: its own
 // entry in companionWindows. The rest of st is ignored. It does nothing for a window that the
 // session no longer has, which is being closed.
-func (s *Service) SaveCompanionSession(windowID string, st workspace.WorkspaceSessionState) error {
-	root, err := s.Root()
+func (s *Service) SaveCompanionSession(windowID, projectID string, st workspace.WorkspaceSessionState) error {
+	root, err := s.rootOf(projectID)
 	if err != nil {
 		return err
 	}

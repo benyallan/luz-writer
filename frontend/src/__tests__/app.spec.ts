@@ -33,7 +33,7 @@ describe('App', () => {
       call: async <T>(method: string, args: unknown[]) => {
         if (method.endsWith('GetActiveProject')) return { projectId: 'p', title: 'Book', tree: [], compositions: [], exportProfiles: [] } as T
         if (method.endsWith('LoadWorkspaceSession')) return structuredClone(file) as T
-        if (method.endsWith('SaveWorkspaceSession')) return void (file = JSON.parse(JSON.stringify(args[0]))) as T
+        if (method.endsWith('SaveWorkspaceSession')) return void (file = JSON.parse(JSON.stringify(args[1]))) as T
         throw { code: 'ERR_INTERNAL', message: `unexpected call ${method}` }
       },
       on: () => () => {},

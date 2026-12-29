@@ -21,7 +21,7 @@ ProjectBridge:
  UpdateNodeMetadata(nodeID,role,excludeFromDefaultBuild,pluginData)error
  DeleteNode(nodeID)error // ERR_LAST_NODE_PROTECTED if only 1 content node remains
  SaveCompositions([]BuildComposition)error
- LoadWorkspaceSession()(*WorkspaceSessionState,error)|SaveWorkspaceSession(WorkspaceSessionState)error
+ LoadWorkspaceSession()(*WorkspaceSessionState,error)|SaveWorkspaceSession(projectID,WorkspaceSessionState)error // D-52:ERR_PROJECT_NOT_OPEN when projectID is not the open project
 DocumentBridge:
  LoadNodeDocument(nodeID)(*LoadedNodeDocument{document:ast.NodeDocument,revision:uint64},error)
  SaveNodeDocument(doc ast.NodeDocument,baseRevision int64,originWindowID string)(uint64 newRevision,error) // D-44:baseRevision=revision the edit started from;stale=>ERR_REVISION_CONFLICT details{currentRevision},file untouched;-1=no check(the stored file is corrupt;NOT for "keep mine",which sends the revision known at the click,LW-272)

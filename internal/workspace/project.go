@@ -21,12 +21,14 @@ import (
 
 // Project layout names (specs/01 §1, references/01 §DISK).
 const (
-	manifestFile  = "project.luz.json"
-	sessionFile   = ".luz-workspace.json"
-	gitignoreFile = ".gitignore"
-	assetsDir     = "assets"
-	preamblesDir  = "preambles"
-	exportsDir    = "exports"
+	manifestFile = "project.luz.json"
+	sessionFile  = ".luz-workspace.json"
+	// oldSessionFile is the last session file that could not be used, kept when a new one replaced it.
+	oldSessionFile = ".luz-workspace.old.json"
+	gitignoreFile  = ".gitignore"
+	assetsDir      = "assets"
+	preamblesDir   = "preambles"
+	exportsDir     = "exports"
 )
 
 // Defaults written by Service.Create.
@@ -103,7 +105,7 @@ func NewService(gen ids.Generator, roles ast.RoleCatalog) *Service {
 // an empty directory; otherwise Create returns ErrProjectExists. Create writes the layout of
 // specs/01 §1: nodes/, assets/, preambles/ and exports/, one content node "Untitled" with role
 // "chapter" and its nodes/<id>.ast.json (I-WS-01), a default composition "Full work" (merged,
-// strategy all), and a .gitignore that ignores .luz-workspace.json (UI state, I-WS-02). An empty
+// strategy all), and a .gitignore that ignores .luz-workspace.json and its old copy (UI state, I-WS-02). An empty
 // lang means "pt-BR". The node file is written before project.luz.json (see the Service doc).
 //
 // The manifest is validated before the first write, so Create never leaves a project that Open
@@ -173,7 +175,7 @@ func (s *Service) createIn(dir string, m *workspace.ProjectManifest) (_ *project
 	p := newProject(dir, fsys, m, s.roles)
 
 	// A write that fails leaves no file, so a file is listed only once it is written.
-	if err := fsutil.AtomicWriteFileInRoot(fsys, gitignoreFile, []byte(sessionFile+"\n"), 0o644); err != nil {
+	if err := fsutil.AtomicWriteFileInRoot(fsys, gitignoreFile, []byte(sessionFile+"\n"+oldSessionFile+"\n"), 0o644); err != nil {
 		return nil, fmt.Errorf("workspace: create project: %w", err)
 	}
 	created = append(created, gitignoreFile)
@@ -472,6 +474,20 @@ func (s *Service) Root() (string, error) {
 	defer s.mu.RUnlock()
 	if s.manifest == nil {
 		return "", ErrProjectNotOpen
+	}
+	return s.root, nil
+}
+
+// rootOf returns the directory of the active project if its id is projectID, else an error that wraps
+// ErrProjectNotOpen: another project may have been opened since the caller read its data.
+func (s *Service) rootOf(projectID string) (string, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.manifest == nil {
+		return "", ErrProjectNotOpen
+	}
+	if s.manifest.ProjectID != projectID {
+		return "", fmt.Errorf("%w with the id of this session", ErrProjectNotOpen)
 	}
 	return s.root, nil
 }
