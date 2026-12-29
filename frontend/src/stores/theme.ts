@@ -4,6 +4,7 @@
 import { acceptHMRUpdate, defineStore } from 'pinia'
 import { computed, ref, watch } from 'vue'
 import { ProjectBridge, toBridgeError } from '../bridge'
+import { useSessionStore } from './session'
 import { useWorkspaceStore } from './workspace'
 
 export type Theme = 'system' | 'light' | 'dark'
@@ -11,6 +12,7 @@ export const THEMES: readonly Theme[] = ['system', 'light', 'dark']
 
 export const useThemeStore = defineStore('theme', () => {
   const workspace = useWorkspaceStore()
+  const session = useSessionStore()
   const theme = ref<Theme>('system')
 
   watch(theme, (t) => {
@@ -20,8 +22,6 @@ export const useThemeStore = defineStore('theme', () => {
 
   /** Bumped by every choice and project change, so a late load does not undo a newer one. */
   let version = 0
-  /** The saves so far. One at a time: each reads the session, changes the theme and writes it. */
-  let saves: Promise<void> = Promise.resolve()
 
   async function load(): Promise<void> {
     const mine = ++version
@@ -39,10 +39,10 @@ export const useThemeStore = defineStore('theme', () => {
 
   async function save(t: Theme): Promise<void> {
     try {
-      const session = await ProjectBridge.LoadWorkspaceSession()
-      if (t === 'system') delete session.theme
-      else session.theme = t
-      await ProjectBridge.SaveWorkspaceSession(session)
+      await session.update((s) => {
+        if (t === 'system') delete s.theme
+        else s.theme = t
+      })
     } catch (e) {
       workspace.lastError = toBridgeError(e)
     }
@@ -53,8 +53,7 @@ export const useThemeStore = defineStore('theme', () => {
     if (!canChoose.value) return Promise.resolve()
     version += 1
     theme.value = t
-    saves = saves.then(() => save(t))
-    return saves
+    return save(t)
   }
 
   /** Not during a switch: the choice would be saved in the wrong project. */
@@ -62,7 +61,7 @@ export const useThemeStore = defineStore('theme', () => {
 
   // A save still running must end in the project it was made for.
   workspace.onBeforeProjectSwitch(async () => {
-    await saves
+    await session.settled()
     return null
   }, 'theme')
   workspace.onProjectChange(() => void load(), 'theme')
