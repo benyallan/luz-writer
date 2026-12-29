@@ -344,7 +344,7 @@ func TestCompanion_ShutdownWaitsForItsSave(t *testing.T) {
 func TestCompanion_Session(t *testing.T) {
 	rec := &emitRec{}
 	a, m := newCompanionApp(t, rec.emit)
-	node := m.Tree[0].ID
+	node, projectID := m.Tree[0].ID, m.ProjectID
 	p := openPage(t, a, node)
 	layout := func(id, title string) domain.LayoutNode {
 		tab := domain.WorkspaceTab{ID: "tab-" + id, Kind: "node-editor", TargetID: node, Title: title}
@@ -358,7 +358,7 @@ func TestCompanion_Session(t *testing.T) {
 	}
 	pageSaves := func(st domain.WorkspaceSessionState) answer {
 		t.Helper()
-		b, err := json.Marshal([]any{st})
+		b, err := json.Marshal([]any{projectID, st})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -387,12 +387,18 @@ func TestCompanion_Session(t *testing.T) {
 		t.Errorf("a window that the session does not have was added: %+v, %v", st, err)
 	}
 	before := session("one", window(p.id, "old"), window("other", "old"))
-	if err := a.Project.SaveWorkspaceSession(before); err != nil {
+	if err := a.Project.SaveWorkspaceSession(projectID, before); err != nil {
 		t.Fatal(err)
 	}
 	if got := pageSaves(session("page", window("other", "page"), window(p.id, "new"))); got.Type != "result" {
 		t.Fatalf("%+v", got)
 	}
+	check("one", p.id+"=new", "other=old")
+	projectID = "another" // the page was loaded for a project that is not open now
+	if got := pageSaves(session("page", window(p.id, "late"))); got.Error.Code != bridge.ErrProjectNotOpen {
+		t.Errorf("another project: %+v", got)
+	}
+	projectID = m.ProjectID
 	check("one", p.id+"=new", "other=old")
 	bad := window(p.id, "bad")
 	bad.Geometry.Width = 0
@@ -401,7 +407,7 @@ func TestCompanion_Session(t *testing.T) {
 	}
 	// The main window saves what it read before the page saved.
 	before.Layout = layout("main", "two")
-	if err := a.Project.SaveWorkspaceSession(before); err != nil {
+	if err := a.Project.SaveWorkspaceSession(projectID, before); err != nil {
 		t.Fatal(err)
 	}
 	check("two", p.id+"=new", "other=old")
@@ -423,12 +429,12 @@ func TestCompanion_Session(t *testing.T) {
 			return c.name == string(events.TopicCompanionClosed) && c.data[0].(events.Envelope).Payload == any(bridge.CompanionClosedPayload{WindowID: p.id})
 		})
 	})
-	if err := a.Project.SaveWorkspaceSession(session("three")); err != nil {
+	if err := a.Project.SaveWorkspaceSession(projectID, session("three")); err != nil {
 		t.Fatal(err)
 	}
 	check("three")
 	if err := a.Project.CloseProject(); err != nil {
 		t.Fatal(err)
 	}
-	wantBridgeCode(t, a.Project.SaveWorkspaceSession(before), bridge.ErrProjectNotOpen)
+	wantBridgeCode(t, a.Project.SaveWorkspaceSession(projectID, before), bridge.ErrProjectNotOpen)
 }

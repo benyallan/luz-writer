@@ -30,7 +30,10 @@ beforeEach(() => {
       if (name === 'OpenProjectInteractive') return manifest((active = next)) as T
       if (name === 'CloseProject') return void (active = null) as T
       if (name === 'LoadWorkspaceSession') return structuredClone(files[active!]) as T
-      if (name === 'SaveWorkspaceSession') return void (files[active!] = JSON.parse(JSON.stringify(args[0]))) as T
+      if (name === 'SaveWorkspaceSession') {
+        if (args[0] !== active) throw { code: 'ERR_PROJECT_NOT_OPEN', message: 'x' }
+        return void (files[active!] = JSON.parse(JSON.stringify(args[1]))) as T
+      }
       throw { code: 'ERR_INTERNAL', message: `unexpected call ${method}` }
     },
     on: () => () => {},

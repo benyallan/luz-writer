@@ -26,6 +26,6 @@ export function RenameNode(arg1:string,arg2:string):Promise<void>;
 
 export function SaveCompositions(arg1:Array<workspace.BuildComposition>):Promise<void>;
 
-export function SaveWorkspaceSession(arg1:workspace.WorkspaceSessionState):Promise<void>;
+export function SaveWorkspaceSession(arg1:string,arg2:workspace.WorkspaceSessionState):Promise<void>;
 
 export function UpdateNodeMetadata(arg1:string,arg2:string,arg3:boolean,arg4:workspace.PluginDataMap):Promise<void>;

@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { allGroups } from '../ops'
 import { restoreLayout } from '../session'
 import type { NodeItem, ProjectManifest } from '../../types/manifest'
 import type { WorkspaceTab } from '../types'
@@ -29,6 +30,12 @@ describe('restoreLayout (LW-089)', () => {
     want.first.tabs[0]!.title = 'One'
     want.first.tabs[1]!.title = 'Two'
     expect(restoreLayout(JSON.parse(JSON.stringify(saved)), project)).toEqual(want)
+  })
+
+  it('drops a group that had only tabs of unknown kinds, but not one saved empty (LW-331)', () => {
+    const kept = group('b', [tab('t2', 'c1', 'node-editor', 'One')])
+    expect(restoreLayout(split(group('a', [tab('t1', 'x', 'nope')]), kept), project)).toEqual(kept)
+    expect(allGroups(restoreLayout(split(group('a', []), kept), project)).map((g) => g.id)).toEqual(['a', 'b'])
   })
 
   it('drops tabs of chapters and profiles that are gone and of unknown kinds, and the group they leave empty', () => {

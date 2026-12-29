@@ -6,6 +6,7 @@ import { allGroups } from '../../layout/ops'
 import type { LayoutNode, WorkspaceTab } from '../../layout/types'
 import { useLayoutStore } from '../../stores/layout'
 import { useThemeStore } from '../../stores/theme'
+import { useSessionStore } from '../../stores/session'
 import { useWorkspaceStore } from '../../stores/workspace'
 import { SAVE_DELAY_MS, useLayoutPersistence, type LayoutPersistence } from '../useLayoutPersistence'
 
@@ -16,7 +17,7 @@ let files: Record<string, Session>
 let active: string | null
 let next: string
 let saves: number
-let handlers: Record<string, () => unknown>
+let handlers: Record<string, (...args: unknown[]) => unknown>
 let publish: (envelope: unknown) => void
 let scope: EffectScope
 let persistence: LayoutPersistence
@@ -40,13 +41,14 @@ beforeEach(() => {
   setTransport({
     call: async <T>(method: string, args: unknown[]) => {
       const name = method.split('.')[1]!
-      if (handlers[name]) return (await handlers[name]()) as T
+      if (handlers[name]) return (await handlers[name](...args)) as T
       if (name === 'OpenProjectInteractive') return manifest((active = next)) as T
       if (name === 'CloseProject') return void (active = null) as T
       if (name === 'LoadWorkspaceSession') return structuredClone(files[active!]) as T
       if (name === 'SaveWorkspaceSession') {
+        if (args[0] !== active) throw { code: 'ERR_PROJECT_NOT_OPEN', message: 'x' }
         saves += 1
-        files[active!] = JSON.parse(JSON.stringify(args[0])) as Session
+        files[active!] = JSON.parse(JSON.stringify(args[1])) as Session
         return undefined as T
       }
       throw { code: 'ERR_INTERNAL', message: `unexpected call ${method}` }
@@ -178,6 +180,50 @@ describe('useLayoutPersistence (LW-089)', () => {
     useLayoutStore().setRoot(group())
     await vi.advanceTimersByTimeAsync(SAVE_DELAY_MS * 2)
     expect(saves).toBe(0)
+  })
+
+  it('a save that comes when Go has the next project open changes nothing, and is no error (LW-331)', async () => {
+    await open('p1')
+    const before = structuredClone(files)
+    useLayoutStore().open(tab('t3', 'c3'))
+    active = 'p2' // the answer, or the event, is still on its way
+    await persistence.flush()
+    expect(files).toEqual(before)
+    expect(useWorkspaceStore().lastError).toBeNull()
+  })
+
+  it('a save that waited for another one still names the project it was made for (LW-331)', async () => {
+    await open('p1')
+    const session = useSessionStore()
+    let written = (): void => {}
+    const named: unknown[] = []
+    handlers.SaveWorkspaceSession = (...args: unknown[]) => {
+      named.push(args[0])
+      return new Promise<void>((r) => { written = r })
+    }
+    void session.update(() => {})
+    void session.update(() => {})
+    await settle()
+    publish({ topic: 'project:manifest-updated', originWindowId: '', seq: 1, payload: manifest('p2') })
+    void session.update(() => {})
+    for (let i = 0; i < 3; i++) {
+      written()
+      await settle()
+    }
+    expect(named).toEqual(['p1', 'p1', 'p2'])
+  })
+
+  it('can be set up again with the layout on screen (LW-331)', async () => {
+    const one = { ...group(tab('t1', 'c1')), id: 'one' }
+    const two = { ...group(tab('t2', 'c2')), id: 'two' }
+    files.p1!.layout = { type: 'split', id: 's', direction: 'horizontal', sizes: [50, 50], first: one, second: two }
+    await open('p1')
+    scope.stop()
+    useLayoutStore().open(tab('t3', 'c3'), 'two')
+    scope = effectScope()
+    scope.run(() => useLayoutPersistence())
+    await settle()
+    expect(tabsOf(useLayoutStore().root)).toEqual([['c1'], ['c2', 'c3']])
   })
 
   it('never saves over a session it could not read', async () => {

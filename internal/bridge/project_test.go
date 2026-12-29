@@ -122,7 +122,7 @@ func TestProjectBridge_BoundMethodsMatchContract(t *testing.T) {
 		"DeleteNode":               reflect.TypeOf(func(pb, string) error { return nil }),
 		"SaveCompositions":         reflect.TypeOf(func(pb, []workspace.BuildComposition) error { return nil }),
 		"LoadWorkspaceSession":     reflect.TypeOf(func(pb) (*workspace.WorkspaceSessionState, error) { return nil, nil }),
-		"SaveWorkspaceSession":     reflect.TypeOf(func(pb, workspace.WorkspaceSessionState) error { return nil }),
+		"SaveWorkspaceSession":     reflect.TypeOf(func(pb, string, workspace.WorkspaceSessionState) error { return nil }),
 	}
 	for name, fn := range sigs {
 		if got := reflect.TypeOf(fn); got != wantSigs[name] {
@@ -146,7 +146,7 @@ func TestProjectBridge_NoProjectOpen(t *testing.T) {
 		"DeleteNode":           func() error { return f.b.DeleteNode("01J0000000000000000000000A") },
 		"SaveCompositions":     func() error { return f.b.SaveCompositions(nil) },
 		"LoadWorkspaceSession": func() error { _, err := f.b.LoadWorkspaceSession(); return err },
-		"SaveWorkspaceSession": func() error { return f.b.SaveWorkspaceSession(wsvc.DefaultSession()) },
+		"SaveWorkspaceSession": func() error { return f.b.SaveWorkspaceSession("p", wsvc.DefaultSession()) },
 	}
 	for name, call := range calls {
 		t.Run(name, func(t *testing.T) {
@@ -483,7 +483,7 @@ func TestProjectBridge_WorkspaceSession(t *testing.T) {
 		CompanionWindows: []workspace.CompanionWindowState{},
 		ActiveNodeID:     m.Tree[0].ID,
 	}
-	if err := f.b.SaveWorkspaceSession(next); err != nil {
+	if err := f.b.SaveWorkspaceSession(m.ProjectID, next); err != nil {
 		t.Fatalf("SaveWorkspaceSession: %v", err)
 	}
 	got, err := f.b.LoadWorkspaceSession()
@@ -497,12 +497,20 @@ func TestProjectBridge_WorkspaceSession(t *testing.T) {
 	// An invalid layout is refused and the saved session is kept.
 	bad := next
 	bad.Layout = workspace.LayoutNode{Type: "nope", ID: "x"}
-	be := wantCode(t, f.b.SaveWorkspaceSession(bad), ErrValidationFailed)
+	be := wantCode(t, f.b.SaveWorkspaceSession(m.ProjectID, bad), ErrValidationFailed)
 	if _, ok := be.Details.(map[string]any)["problems"]; !ok {
 		t.Errorf("details = %#v, want problems", be.Details)
 	}
 	if got, _ := f.b.LoadWorkspaceSession(); !reflect.DeepEqual(*got, next) {
 		t.Fatalf("session after a refused save = %+v", got)
+	}
+
+	// So is one of a project that is not the open one (D-52).
+	other := next
+	other.ActiveNodeID = ""
+	wantCode(t, f.b.SaveWorkspaceSession("another", other), ErrProjectNotOpen)
+	if got, _ := f.b.LoadWorkspaceSession(); !reflect.DeepEqual(*got, next) {
+		t.Fatalf("session after a save for another project = %+v", got)
 	}
 
 	// The session never touches the manifest and publishes nothing (I-WS-02).

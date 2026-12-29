@@ -145,7 +145,7 @@ func TestService_CreateWritesExactLayout(t *testing.T) {
 	}
 
 	gi, err := os.ReadFile(filepath.Join(dir, ".gitignore"))
-	if err != nil || string(gi) != ".luz-workspace.json\n" {
+	if err != nil || string(gi) != ".luz-workspace.json\n.luz-workspace.old.json\n" {
 		t.Fatalf(".gitignore = %q, %v", gi, err)
 	}
 
