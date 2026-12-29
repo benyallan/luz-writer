@@ -28,6 +28,22 @@ with SCAD. Newest batch first. Update it at the end of every batch, in a few lin
 
 ## Batches
 
+### Batch 69: 2026-12-29 (03:47 to 04:12), panes that follow each other and safer saves of the layout
+- **PRs:** #375, #376 (1 code, 1 contract; +690 / -55)
+- **Cards closed:** LW-097, LW-331; new: none
+- **Decisions:** D-52, a save of the layout names its project, and an unusable session file is kept (user, by merging #376). Panes
+  with the same chapter follow by position, beyond the card (user).
+- **Challenges and reviews:** #375 was refused once, then approved; #376 went to the user with a recommendation to accept.
+  - The first version of #375 did nothing in any chapter written in the app: it needed anchors, and the app never creates them.
+    The author's tests passed because their texts had anchors written in by hand. The author had also told the user, without
+    checking, that each paragraph has an id. The reviewer found both by running the real app.
+  - 35 mutations by the author; five survived at first: three led to better tests, and two showed checks that were not needed.
+    The reviewer tried 19, all caught.
+- **Effort:** about 25 min of wall-clock time, including one question to the user; 3 human prompts (one of them for the telemetry
+  of batch 68); 71 API calls since batch 68; output 93 k / cache write 0.71 M / cache read 17.7 M
+- **Not verified:** a real mouse and keyboard, and both changes in the app on Windows and macOS; panes with different chapters,
+  which need LW-094; macOS on main for #375 when this was written (it passed for #376 and batch 68)
+
 ### Batch 68: 2026-12-29 (03:27 to 03:41), cursor kept by the pane shortcuts and two cases of closing a detached window
 - **PRs:** #372, #373 (2 code; +366 / -41)
 - **Cards closed:** LW-330, LW-333; new: none
