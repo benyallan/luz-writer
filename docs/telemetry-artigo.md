@@ -28,6 +28,21 @@ with SCAD. Newest batch first. Update it at the end of every batch, in a few lin
 
 ## Batches
 
+### Batch 71: 2026-12-29 (14:58 to 15:10), the flaws the user found by hand
+- **PRs:** #380 (1 code; +473 / -34)
+- **Cards closed:** LW-334; new: LW-336 (from the review)
+- **Decisions:** the user confirmed the agent's proposal: a gear for the settings, a new project opens its first chapter, one
+  click opens a chapter
+- **Challenges and reviews:** #380 was approved at the first review.
+  - The first version passed all its tests, but in a browser with a real keyboard the cursor was not in the text of a new
+    project: the focus was asked for before the editor was in the page. The tests had loaded the text in another order. One test
+    now covers that order.
+  - 22 mutations by the author and 6 by the reviewer, all caught.
+- **Effort:** about 12 min of wall-clock time; 1 human prompt; 39 API calls since batch 70; output 56 k / cache write 0.70 M /
+  cache read 9.0 M
+- **Not verified:** a real mouse in the app itself; Windows and macOS by hand; macOS on main for #380 when this was written (it
+  passed for #378)
+
 ### Batch 70: 2026-12-29 (13:48 to 14:16), the Inspector, and the user's first test by hand
 - **PRs:** #378 (1 code; +1482 / -13)
 - **Cards closed:** LW-094; new: LW-334 (from the user's test), LW-335 (from the review)
