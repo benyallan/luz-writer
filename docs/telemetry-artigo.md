@@ -28,6 +28,21 @@ with SCAD. Newest batch first. Update it at the end of every batch, in a few lin
 
 ## Batches
 
+### Batch 74: 2026-12-29 (17:07 to 17:17), small flaws in footnotes and links
+- **PRs:** #386 (1 code; +203 / -29)
+- **Cards closed:** LW-337, LW-339, LW-340; new: LW-341 (priority)
+- **Decisions:** the user approved the batch, proposed by the agent: flaws in features the user was about to try
+- **Challenges and reviews:** #386 was approved at the first review, with two nits left as they are.
+  - The Windows job on main failed after #384, in a Go test that neither #384 nor #386 touches: quitting waits 2 s for a save,
+    and a save may retry for 2 s while Windows holds the file. The last text can be lost, so LW-341 has priority. The agent asked
+    the reviewer to hold #386, but it was already merged, with its own Windows job green.
+  - 19 mutations by the author: five survived at first; better tests catch four, and the fifth has no effect in the app. The
+    reviewer tried 9 and one survived.
+- **Effort:** about 10 min of wall-clock time; 1 human prompt; 31 API calls since batch 73; output 43 k / cache write 0.45 M /
+  cache read 7.2 M
+- **Not verified:** a physical mouse in the app itself; Windows and macOS by hand; macOS on main for #384 and #386 when this was
+  written; what held the file in the failed Windows job
+
 ### Batch 73: 2026-12-29 (16:52 to 17:05), footnotes
 - **PRs:** #384 (1 code; +809 / -13)
 - **Cards closed:** LW-093; new: LW-339, LW-340 (from the review)
