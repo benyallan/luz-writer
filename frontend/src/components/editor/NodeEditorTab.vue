@@ -17,6 +17,7 @@ import { computed, nextTick, onBeforeUnmount, shallowRef, useTemplateRef, watch 
 import { ToolbarButton } from 'reka-ui'
 import { Editor, EditorContent } from '@tiptap/vue-3'
 import { TextSelection, type EditorState, type Transaction } from '@tiptap/pm/state'
+import type { Node as PMNode, ResolvedPos } from '@tiptap/pm/model'
 import type { EditorView } from '@tiptap/pm/view'
 import { createSchemaExtensions, fromEditorContent, toEditorContent, type CrossRefNavigation } from '../../editor/schema'
 import { brokenRefsPlugin, checkRefs, linkAt, removeLink, setLink, type LinkName, type LinkTarget } from '../../editor/links'
@@ -95,24 +96,39 @@ function shows(ed: Editor, content: DocJSON): boolean {
   }
 }
 
-/** Selects a range of text, clamped to the text there is. */
+/** Selects a range of the text that is in the page, clamped to the text there is. */
 function select(ed: Editor, from: number, to: number): void {
-  const max = ed.state.doc.content.size
-  const sel = TextSelection.between(ed.state.doc.resolve(Math.min(from, max)), ed.state.doc.resolve(Math.min(to, max)))
+  const { doc } = ed.state
+  const at = (pos: number): ResolvedPos => {
+    const $pos = doc.resolve(Math.min(pos, doc.content.size))
+    // The text of a footnote is not in the page: after its marker.
+    return $pos.parent.type.name === 'footnote' ? doc.resolve($pos.after()) : $pos
+  }
+  const sel = TextSelection.between(at(from), at(to))
   ed.view.dispatch(ed.state.tr.setSelection(sel))
 }
 
+/** Where a position of `old` is in `now`: what is after the part that differs moves with the text. */
+function moveOf(old: PMNode, now: PMNode): (pos: number) => number {
+  const start = old.content.findDiffStart(now.content)
+  if (start === null) return (pos) => pos
+  const { a, b } = old.content.findDiffEnd(now.content)!
+  const overlap = Math.max(0, start - Math.min(a, b))
+  return (pos) => (pos >= a + overlap && pos > start ? pos + b - a : Math.min(pos, Math.max(start, b + overlap)))
+}
+
 /**
- * Replaces the editor content with `content`, keeping the cursor at the same position (clamped).
+ * Replaces the editor content with `content`, keeping the cursor at the same place in the text.
  * The same content again is left alone: replacing it would add an Undo step (LW-288).
  */
 function applyContent(ed: Editor, content: DocJSON): void {
   if (shows(ed, content)) return
-  const { from, to } = ed.state.selection
+  const { doc: old, selection: { from, to } } = ed.state
   applying = true
   try {
     ed.commands.setContent(toEditorContent(content), false)
-    select(ed, from, to)
+    const move = moveOf(old, ed.state.doc)
+    select(ed, move(from), move(to))
   } finally {
     applying = false
   }
@@ -134,7 +150,7 @@ watch(
       editor.value = createEditor(content)
       editor.value.registerPlugin(brokenRefsPlugin(anchors.isBroken))
       // First, or Enter splits the paragraph.
-      editor.value.registerPlugin(openFootnotePlugin((id) => (noteId.value = id)), (own, others) => [own, ...others])
+      editor.value.registerPlugin(openFootnotePlugin(showFootnote), (own, others) => [own, ...others])
       const last = selections.get(selectionKey)
       if (last) select(editor.value, last.from, last.to)
       const anchorId = takeAnchor(props.tab.id)
@@ -181,16 +197,24 @@ function navigate({ nodeId: id, anchorId }: CrossRefNavigation): void {
 const noteId = shallowRef<string | null>(null)
 const footnote = useTemplateRef<InstanceType<typeof FootnotePopover>>('footnote')
 
+function showFootnote(id: string): void {
+  if (id === noteId.value) return footnote.value?.focus()
+  footnote.value?.leave(false)
+  noteId.value = id
+}
+
 /** Opens the selected footnote, or makes one after the selection. */
 function openFootnote(): void {
   if (!editor.value) return
   inspector.value?.flush()
+  const chosen = selectedFootnote(editor.value.state)
+  if (chosen) return showFootnote(chosen)
   footnote.value?.leave(false)
   const { state: now, view } = editor.value
-  const chosen = selectedFootnote(now)
-  const made = chosen ? null : insertFootnote(now)
-  if (made) view.dispatch(made.tr)
-  noteId.value = chosen ?? made?.id ?? null
+  const made = insertFootnote(now)
+  if (!made) return
+  view.dispatch(made.tr)
+  noteId.value = made.id
 }
 
 /** `view` is the editor the link is for: the chapter's, or that of a footnote. */

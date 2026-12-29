@@ -1,6 +1,6 @@
 import { Mark, mergeAttributes } from '@tiptap/core'
 import { Plugin, PluginKey } from '@tiptap/pm/state'
-import { markAtModClick } from './markAtClick'
+import { markAtModClick, recordPress } from './markAtClick'
 
 /** crossRef.displayMode values (02-ast.min.md §INLINE MARKS). */
 export const CROSS_REF_DISPLAY_MODES = [
@@ -84,6 +84,7 @@ export const CrossRef = Mark.create<CrossRefOptions>({
         key: new PluginKey('crossRefNavigate'),
         props: {
           handleDOMEvents: {
+            pointerdown: recordPress,
             click(view, event) {
               if (!options.onNavigate) return false
               const mark = markAtModClick(view, event, 'crossRef', '[data-type="cross-ref"]')
