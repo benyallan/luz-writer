@@ -18,6 +18,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	_ "embed"
 	"encoding/json"
 	"errors"
@@ -132,10 +133,16 @@ func goModules(root string, env ...string) ([]goModule, error) {
 		return nil, err
 	}
 	std.dir = strings.TrimSpace(out)
-	if out, err = goCommand(root, env, "list", "-m", "-f", "{{.GoVersion}}"); err != nil {
+	// The version that builds the app: the toolchain line of go.mod, or else its go line. The
+	// version that runs this tool may be newer.
+	if out, err = goCommand(root, env, "mod", "edit", "-json"); err != nil {
 		return nil, err
 	}
-	std.version = "go" + strings.TrimSpace(out)
+	var mod struct{ Go, Toolchain string }
+	if err := json.Unmarshal([]byte(out), &mod); err != nil {
+		return nil, err
+	}
+	std.version = cmp.Or(mod.Toolchain, "go"+mod.Go)
 
 	byPath := map[string]*goModule{}
 	for _, target := range []string{"linux/amd64", "linux/arm64", "windows/amd64", "windows/arm64", "darwin/amd64", "darwin/arm64"} {

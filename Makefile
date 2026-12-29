@@ -1,4 +1,4 @@
-.PHONY: fmt-check vet test fe-check notices notices-check check dev build
+.PHONY: fmt-check vet test fe-check notices notices-check vulncheck check dev build
 
 # fmt-check: fail if any Go file is not gofmt-formatted.
 fmt-check:
@@ -23,6 +23,11 @@ notices:
 # notices-check: fail if THIRD_PARTY_NOTICES.md is stale. It uses no network.
 notices-check:
 	go run ./tools/notices -check
+
+# vulncheck: fail if the app can reach code with a known vulnerability. It uses the network, and needs
+# jq and `go install golang.org/x/vuln/cmd/govulncheck@v1.11.0`.
+vulncheck:
+	tools/vulncheck.sh
 
 # check: all mandatory gates (Go and frontend).
 check: fmt-check vet test fe-check notices-check
