@@ -171,6 +171,7 @@ function onDrop(event: DragEvent, beforeTabId: string | null): void {
     :data-group-id="group.id"
     data-testid="luz-tabgroup"
     @mousedown="store.focus(group.id)"
+    @keyup.tab="store.focus(group.id)"
   >
     <div
       class="luz-tabgroup__strip"

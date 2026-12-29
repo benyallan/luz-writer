@@ -337,6 +337,14 @@ describe('LayoutRenderer', () => {
     expect(w.findAll('[data-testid="luz-tabgroup"]')).toHaveLength(3)
   })
 
+  it('focuses the group that Tab brings the keyboard into (LW-330)', async () => {
+    const w = await render()
+    await groupEl(w, 'g2').get('[role="tab"]').trigger('keyup', { key: 'Tab' })
+    expect(useLayoutStore().focusedGroupId).toBe('g2')
+    await groupEl(w, 'g1').get('[role="tab"]').trigger('keyup', { key: 'a' })
+    expect(useLayoutStore().focusedGroupId).toBe('g2')
+  })
+
   it('focuses a group on mousedown', async () => {
     const w = await render()
     await groupEl(w, 'g3').trigger('mousedown')

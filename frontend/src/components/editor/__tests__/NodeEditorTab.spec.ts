@@ -303,6 +303,34 @@ describe('NodeEditorTab', () => {
   })
 })
 
+describe('a pane that is mounted again (LW-330)', () => {
+  const editorOf = (w: VueWrapper) => (w.get('[data-testid="luz-node-editor-content"]').element as HTMLElement & { editor: Editor }).editor
+  const at = (w: VueWrapper) => [editorOf(w).state.selection.from, editorOf(w).state.selection.to]
+  async function open(id: string): Promise<VueWrapper> {
+    const w = mountTab(id)
+    await flushPromises()
+    return w
+  }
+
+  it('keeps the selection of its tab', async () => {
+    const w = await open('again')
+    editorOf(w).commands.setTextSelection({ from: 3, to: 6 })
+    w.unmount()
+    expect(at(await open('again'))).toEqual([3, 6])
+    expect(at(await open('another'))).not.toEqual([3, 6])
+  })
+
+  it('stays inside a text that got shorter', async () => {
+    const w = await open('shorter')
+    editorOf(w).commands.setTextSelection(12)
+    w.unmount()
+    await flushPromises()
+    setActivePinia(createPinia())
+    t.text = 'Hi'
+    expect(at(await open('shorter'))).toEqual([3, 3])
+  })
+})
+
 describe('App', () => {
   it('registers the node-editor tab kind', () => {
     const pinia = createPinia()

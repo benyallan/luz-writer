@@ -4,6 +4,7 @@
 // - Ctrl+Shift+M: maximize the focused pane, or restore the layout.
 // On macOS Cmd takes the place of Ctrl, except for Ctrl+Tab. While a pane is maximized, the pane
 // that gets the focus takes its place.
+import type { Editor } from '@tiptap/vue-3'
 import { nextTick, onScopeDispose } from 'vue'
 import { allGroups } from '../layout/ops'
 import type { LayoutNode } from '../layout/types'
@@ -64,13 +65,47 @@ export function neighbourGroupId(root: LayoutNode, groupId: string, side: Side):
   return best
 }
 
-/** Puts the keyboard focus in a group: in its text, else on its active tab. */
+/** How long the focus waits for the text of a pane that is still loading. */
+const TEXT_WAIT_MS = 5000
+
+/** Ends the wait of the last focusContent. */
+let stopWaiting = (): void => {}
+
+/**
+ * Puts the keyboard focus in a group: in its text, where the cursor was, else on its active tab. The
+ * text of a pane that was just mounted comes later: it then gets the focus, unless the author has
+ * gone elsewhere (LW-330).
+ */
 function focusContent(groupId: string): void {
+  stopWaiting()
   const group = [...document.querySelectorAll<HTMLElement>('[data-group-id]')].find((el) => el.dataset.groupId === groupId)
-  const target =
-    group?.querySelector<HTMLElement>('[role="tabpanel"] [contenteditable="true"]') ??
-    group?.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]')
-  target?.focus()
+  if (!group || focusText(group)) return
+  const tab = group.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]')
+  tab?.focus()
+  const observer = new MutationObserver(() => {
+    const now = document.activeElement
+    if ((now !== tab && now !== null && now !== document.body) || focusText(group)) stopWaiting()
+  })
+  const timer = setTimeout(() => stopWaiting(), TEXT_WAIT_MS)
+  stopWaiting = () => {
+    observer.disconnect()
+    clearTimeout(timer)
+  }
+  observer.observe(group, { childList: true, subtree: true })
+}
+
+/** False when the group shows no text (yet). */
+function focusText(group: HTMLElement): boolean {
+  const text = group.querySelector<HTMLElement & { editor?: Editor }>('[role="tabpanel"] [contenteditable="true"]')
+  if (!text) return false
+  const view = text.editor?.view
+  if (view) {
+    view.focus() // text.focus() would lose the place of the cursor
+    view.dispatch(view.state.tr.scrollIntoView())
+  } else {
+    text.focus()
+  }
+  return true
 }
 
 /** Installs the shortcuts on the window for as long as the scope lives; they work while `enabled()`. */
@@ -121,5 +156,8 @@ export function useLayoutShortcuts(enabled: () => boolean): void {
 
   // Before the editor and the tree, which have uses of their own for the arrows and Tab.
   window.addEventListener('keydown', onKeydown, true)
-  onScopeDispose(() => window.removeEventListener('keydown', onKeydown, true))
+  onScopeDispose(() => {
+    window.removeEventListener('keydown', onKeydown, true)
+    stopWaiting()
+  })
 }
