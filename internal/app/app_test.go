@@ -2,7 +2,6 @@ package app
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -225,24 +224,25 @@ func TestApp_HeadlessWithoutEmit(t *testing.T) {
 	}
 }
 
-func TestFormatError_SendsBridgeErrorsAsObjects(t *testing.T) {
+func TestFormatError_SendsBridgeErrorsAsJSONText(t *testing.T) {
 	be := &bridge.BridgeError{Code: bridge.ErrValidationFailed, Message: "bad", Details: map[string]any{"problems": []string{"x"}}}
-	if got := FormatError(be); got != be {
-		t.Fatalf("FormatError(*BridgeError) = %#v, want the same *BridgeError", got)
-	}
-	if got := FormatError(fmt.Errorf("wrapped: %w", be)); got != be {
-		t.Fatalf("FormatError(wrapped) = %#v, want the inner *BridgeError", got)
-	}
-	got, ok := FormatError(errors.New("boom /home/secret")).(*bridge.BridgeError)
-	if !ok || got.Code != bridge.ErrInternal || strings.Contains(got.Message, "/home/secret") {
-		t.Fatalf("FormatError(plain) = %#v, want sanitised ERR_INTERNAL", got)
-	}
-	if FormatError(nil) != nil {
-		t.Fatal("FormatError(nil) != nil")
-	}
-	b, err := json.Marshal(FormatError(be))
-	if err != nil || string(b) != `{"code":"ERR_VALIDATION_FAILED","message":"bad","details":{"problems":["x"]}}` {
-		t.Fatalf("JSON = %s, %v", b, err)
+	const text = `{"code":"ERR_VALIDATION_FAILED","message":"bad","details":{"problems":["x"]}}`
+	for name, tc := range map[string]struct {
+		err  error
+		want any
+	}{
+		"bridge error": {be, text},
+		"wrapped":      {fmt.Errorf("wrapped: %w", be), text},
+		"other error":  {errors.New("boom /home/secret"), `{"code":"ERR_INTERNAL","message":"an unexpected internal error occurred"}`},
+		"details that JSON cannot hold": {
+			&bridge.BridgeError{Code: bridge.ErrValidationFailed, Message: "bad", Details: func() {}},
+			`{"code":"ERR_VALIDATION_FAILED","message":"bad"}`,
+		},
+		"none": {nil, nil},
+	} {
+		if got := FormatError(tc.err); got != tc.want {
+			t.Errorf("%s: FormatError = %#v, want %#v", name, got, tc.want)
+		}
 	}
 }
 

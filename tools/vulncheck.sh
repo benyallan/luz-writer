@@ -7,7 +7,6 @@ set -euo pipefail
 # Accepted vulnerabilities, one id a line with the reason. Remove a line once its fix is in go.mod;
 # the script says when one is not needed any more.
 accepted=(
-  GO-2026-6862 # Wails, fixed in v2.13.0: only for a "*" in options.App.BindingsAllowedOrigins, which main.go does not set
 )
 
 # The build tags of `wails build`: without them Wails leaves its window out, and so would the scan.

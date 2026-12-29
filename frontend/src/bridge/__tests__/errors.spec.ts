@@ -34,6 +34,15 @@ describe('toBridgeError', () => {
     })
   })
 
+  it('parses the JSON text in the Error that Wails rejects with', () => {
+    const text = '{"code":"ERR_VALIDATION_FAILED","message":"bad","details":{"problems":["x"]}}'
+    expect(toBridgeError(new Error(text))).toEqual({
+      code: 'ERR_VALIDATION_FAILED',
+      message: 'bad',
+      details: { problems: ['x'] },
+    })
+  })
+
   it('wraps a plain string, an Error and anything else as ERR_INTERNAL', () => {
     expect(toBridgeError('boom')).toEqual({ code: 'ERR_INTERNAL', message: 'boom' })
     expect(toBridgeError('{"code":"ERR_NOPE","message":"x"}').code).toBe('ERR_INTERNAL')

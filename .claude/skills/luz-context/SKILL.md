@@ -10,7 +10,7 @@ PROJECT:LuzWriter;Kind=OfflineFirstDesktop;Model=EditorialMicrokernel(DomainAgno
 REPO:github.com/benyallan/luz-writer;GoModule=github.com/benyallan/luz-writer;Lang(repo)=EN;Lang(UI default)=pt-BR
 
 # 1. STACK (closed; any new lib/framework => ADR in docs/adr/ BEFORE use)
-STACK:Host=Go1.26(go.mod "go 1.26",G-01)+WailsV2(v2.11);FE=Vue3(<script setup lang="ts">)+Pinia;TS=strict,NO any;UI=RekaUI(custom comps);Editor=TipTap v2.27.3(closed JSON AST,ADR-0001);TeX=lualatex(default)|xelatex|pdflatex;PluginBackend=goja(pure Go);PluginFE=iframe sandbox="allow-scripts"+MessageChannel
+STACK:Host=Go1.26(go.mod "go 1.26",G-01)+WailsV2(v2.17);FE=Vue3(<script setup lang="ts">)+Pinia;TS=strict,NO any;UI=RekaUI(custom comps);Editor=TipTap v2.27.3(closed JSON AST,ADR-0001);TeX=lualatex(default)|xelatex|pdflatex;PluginBackend=goja(pure Go);PluginFE=iframe sandbox="allow-scripts"+MessageChannel
 FORBIDDEN_UI_LIBS:shadcn-vue,vuetify,quasar,flowbite
 ADR_PENDING(D-09):ulid lib,websocket lib,license token lib(JWT|PASETO),PDF pageCount strategy
 VERSIONS:asdf .tool-versions(golang 1.26.0;nodejs lts)
