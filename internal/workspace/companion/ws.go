@@ -9,7 +9,6 @@ import (
 	"net/http"
 	"regexp"
 	"runtime/debug"
-	"sync"
 	"sync/atomic"
 	"time"
 
@@ -79,7 +78,6 @@ type conn struct {
 	hub      *events.Hub
 	closing  atomic.Bool
 
-	closeMu sync.Mutex       // one close request at a time
 	answers chan callMessage // to the close request; holds one
 	gone    chan struct{}    // closed when the page has gone
 
@@ -257,10 +255,9 @@ func (c *conn) send(msg []byte) {
 	}
 }
 
-// requestClose asks the page to get ready to close. held is true when it wants to stay open.
-func (c *conn) requestClose(deadline time.Time) (reason string, held bool) {
-	c.closeMu.Lock()
-	defer c.closeMu.Unlock()
+// requestClose asks the page to get ready to close, and returns its answer. It has no Type when none
+// came in time. gone is true when the page disconnected instead. One call runs at a time.
+func (c *conn) requestClose(deadline time.Time) (answer callMessage, gone bool) {
 	select {
 	case <-c.answers: // too late for the request before
 	default:
@@ -272,12 +269,13 @@ func (c *conn) requestClose(deadline time.Time) (reason string, held bool) {
 		if r := []rune(m.Reason); len(r) > maxReason {
 			m.Reason = string(r[:maxReason])
 		}
-		return m.Reason, m.Type == "close-held"
+		return m, false
 	case <-c.gone:
+		return callMessage{}, true
 	case <-timeout:
 		slog.Warn("companion: the window did not answer; closing it", "window", c.windowID)
+		return callMessage{}, false
 	}
-	return "", false
 }
 
 // close ends the connection without waiting for the page.

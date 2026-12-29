@@ -741,17 +741,6 @@ func TestServer_RequestCloseDoesNotWaitForever(t *testing.T) {
 	if err := s.RequestClose(id); err != nil || nextClosed(t, ch) != id {
 		t.Errorf("a silent page: %v", err)
 	}
-
-	s, hub, _ = startServer(t, nil, closeEvents(ch), func(s *Server) { s.closeWait = time.Hour })
-	id, page = s.NewWindow(nil)
-	c := dial(t, page)
-	eventually(t, "connected", connected(hub, id))
-	go func() { _ = s.RequestClose(id) }()
-	receive(t, c)
-	_ = c.CloseNow() // while it is asked
-	if got := nextClosed(t, ch); got != id {
-		t.Errorf("closed %q, want %q", got, id)
-	}
 }
 
 func TestServer_WindowEndsWhenItsPageIsGone(t *testing.T) {
@@ -824,5 +813,79 @@ func TestServer_GoneTimerIsThatOfTheLastConnection(t *testing.T) {
 	}
 	if got := nextClosed(t, ch); got != id {
 		t.Errorf("closed %q, want %q", got, id)
+	}
+}
+
+// TestServer_RequestCloseWhenTheConnectionDrops: the page is asked again if it comes back in time.
+func TestServer_RequestCloseWhenTheConnectionDrops(t *testing.T) {
+	ch := make(chan string, 8)
+	s, hub, _ := startServer(t, nil, closeEvents(ch), func(s *Server) { s.closeWait = 500 * time.Millisecond })
+	id, page := s.NewWindow(nil)
+	result := make(chan error, 1)
+	drop := func() {
+		t.Helper()
+		c := dial(t, page)
+		eventually(t, "connected", connected(hub, id))
+		go func() { result <- s.RequestClose(id) }()
+		receive(t, c)
+		_ = c.CloseNow()
+		select {
+		case <-result:
+			t.Fatal("the request ended with the connection")
+		case <-time.After(100 * time.Millisecond):
+		}
+	}
+	drop()
+	c := dial(t, page)
+	if got := receive(t, c); got != `{"type":"close-request"}` {
+		t.Fatalf("the page got %s", got)
+	}
+	send(t, c, `{"type":"close-held","reason":"not saved"}`)
+	var held *HeldError
+	if err := <-result; !errors.As(err, &held) || len(ch) != 0 {
+		t.Fatalf("err = %v, want a *HeldError", err)
+	}
+	_ = c.CloseNow()
+	eventually(t, "disconnected", func() bool { return !connected(hub, id)() })
+
+	drop()
+	select {
+	case err := <-result:
+		if err != nil || nextClosed(t, ch) != id {
+			t.Errorf("a page that did not come back: %v", err)
+		}
+	case <-time.After(3 * time.Second): // less than goneWait
+		t.Error("the request did not end at closeWait")
+	}
+}
+
+// TestServer_RequestCloseTwice: a second request must not close a window that says it cannot save.
+func TestServer_RequestCloseTwice(t *testing.T) {
+	ch := make(chan string, 8)
+	s, hub, _ := startServer(t, nil, closeEvents(ch))
+	id, page := s.NewWindow(nil)
+	c := dial(t, page)
+	eventually(t, "connected", connected(hub, id))
+	for _, answer := range []string{"close-held", "close-ready"} {
+		result := make(chan error, 2)
+		go func() { result <- s.RequestClose(id) }()
+		receive(t, c)
+		go func() { result <- s.RequestClose(id) }()
+		time.Sleep(50 * time.Millisecond) // the second one is waiting now
+		send(t, c, `{"type":"`+answer+`","reason":"not saved"}`)
+		for range 2 {
+			select {
+			case err := <-result:
+				var held *HeldError
+				if errors.As(err, &held) != (answer == "close-held") {
+					t.Errorf("%s: %v", answer, err)
+				}
+			case <-time.After(time.Second): // less than closeWait
+				t.Fatalf("%s: a request got no result", answer)
+			}
+		}
+	}
+	if got := nextClosed(t, ch); got != id || len(ch) != 0 {
+		t.Errorf("closed %q and %d more, want %q once", got, len(ch), id)
 	}
 }
