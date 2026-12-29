@@ -152,6 +152,7 @@ function dropAsChild(): void {
       tabindex="0"
       draggable="true"
       :title="node.excludeFromDefaultBuild ? 'Excluded from the default build' : undefined"
+      @click="ctx.show(node)"
       @dblclick="ctx.activate(node)"
       @keydown="onKey"
       @dragstart="onDragStart"
@@ -186,6 +187,7 @@ function dropAsChild(): void {
         aria-label="Node title"
         @keydown.stop="onRenameKey"
         @blur="onRenameBlur"
+        @click.stop
         @dblclick.stop
       >
       <span

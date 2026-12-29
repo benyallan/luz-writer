@@ -309,7 +309,7 @@ function onDrop(event: DragEvent, beforeTabId: string | null): void {
           class="luz-tabgroup__placeholder"
           data-testid="luz-tabgroup-empty"
         >
-          No open tabs.
+          No open tabs.{{ popOut ? ' Click a chapter in the side panel to open it.' : '' }}
         </div>
       </div>
       <div

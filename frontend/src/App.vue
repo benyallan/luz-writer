@@ -6,7 +6,7 @@ import { computed, nextTick, onMounted, onUnmounted, provide, shallowRef, useTem
 import { wailsAppLifecycle } from './bridge'
 import AppShell from './components/shell/AppShell.vue'
 import StatusBar from './components/shell/StatusBar.vue'
-import ThemeSelect from './components/shell/ThemeSelect.vue'
+import SettingsDialog from './components/shell/SettingsDialog.vue'
 import QuitDialog from './components/shell/QuitDialog.vue'
 import LayoutRenderer from './components/layout/LayoutRenderer.vue'
 import WelcomeScreen from './components/welcome/WelcomeScreen.vue'
@@ -28,7 +28,7 @@ registerTabKinds()
 
 const workspace = useWorkspaceStore()
 const layout = useLayoutStore()
-useThemeStore() // sets <html data-theme>, also while its selector is not shown
+useThemeStore() // sets <html data-theme>
 
 // On a project switch these stores act in this order. Before the layout: the detached tabs come back first, and are saved with it.
 const documents = useDocumentsStore() // first: text that is not saved stops the switch before that
@@ -41,6 +41,21 @@ const layoutPersistence = useLayoutPersistence(undefined, (session) => {
 /** Opens (or focuses) the project's export profiles tab. */
 function openExportProfiles(): void {
   layout.open({ id: `export-profiles-${Date.now().toString(36)}`, kind: 'export-profiles', targetId: 'project', title: 'Export profiles', pinned: false })
+}
+
+/** The settings button while the settings show; it gets the focus back. */
+const settingsButton = shallowRef<HTMLElement | null>(null)
+const settingsOpen = computed(() => settingsButton.value !== null)
+
+function closeSettings(): void {
+  const button = settingsButton.value
+  settingsButton.value = null
+  void nextTick(() => button?.focus()) // no longer inert
+}
+
+function openProfilesFromSettings(): void {
+  settingsButton.value = null
+  openExportProfiles()
 }
 
 const welcome = useTemplateRef<InstanceType<typeof WelcomeScreen>>('welcome')
@@ -57,8 +72,13 @@ async function closeProject(): Promise<void> {
 // or a companion browser window).
 const closeGuard = shallowRef<CloseGuard | null>(null)
 const closing = computed(() => closeGuard.value?.closing.value ?? false)
-useLayoutShortcuts(() => workspace.isOpen && !workspace.busy && !closing.value)
+useLayoutShortcuts(() => workspace.isOpen && !workspace.busy && !closing.value && !settingsOpen.value)
 const unsavedTexts = computed(() => closeGuard.value?.asking.value ?? [])
+
+// Settings belong to a project, and must not stay in front of the question about quitting.
+watch(() => closing.value || !workspace.isOpen, (now) => {
+  if (now && settingsOpen.value) closeSettings()
+})
 
 // The inert shell loses the focus: give it back when the author stays.
 let focused: Element | null = null
@@ -88,8 +108,10 @@ onUnmounted(() => closeGuard.value?.uninstall())
 <template>
   <div id="luz-root">
     <AppShell
-      :inert="closing || undefined"
+      :inert="closing || settingsOpen || undefined"
       :companion="false"
+      :settings="workspace.isOpen"
+      @settings="settingsButton = $event"
     >
       <template #sidebar>
         <ProjectTree v-if="workspace.isOpen" />
@@ -130,7 +152,6 @@ onUnmounted(() => closeGuard.value?.uninstall())
           </button>
           <template #right>
             <template v-if="workspace.isOpen">
-              <ThemeSelect />
               <button
                 type="button"
                 class="luz-status-button"
@@ -154,6 +175,12 @@ onUnmounted(() => closeGuard.value?.uninstall())
         </StatusBar>
       </template>
     </AppShell>
+
+    <SettingsDialog
+      v-if="settingsOpen"
+      @close="closeSettings"
+      @profiles="openProfilesFromSettings"
+    />
 
     <ErrorToast :inert="unsavedTexts.length > 0 || undefined" />
 

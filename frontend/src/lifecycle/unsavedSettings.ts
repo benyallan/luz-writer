@@ -8,9 +8,9 @@ import type { UnsavedText } from './closeGuard'
 
 function drafts() {
   return [
-    { nodeId: 'compositions', title: 'Compositions', store: useCompositionsStore() },
-    { nodeId: 'export-profiles', title: 'Export profiles', store: useExportProfilesStore() },
-    { nodeId: 'typesetting-defaults', title: 'Typesetting defaults', store: useEngineConfigStore() },
+    { nodeId: 'compositions', title: 'Compositions', store: useCompositionsStore(), place: 'the Export profiles tab' },
+    { nodeId: 'export-profiles', title: 'Export profiles', store: useExportProfilesStore(), place: 'the Export profiles tab' },
+    { nodeId: 'typesetting-defaults', title: 'Typesetting defaults', store: useEngineConfigStore(), place: 'the Settings' },
   ]
 }
 
@@ -24,9 +24,9 @@ export function settingsSaved(): Promise<void> {
 }
 
 export function unsavedSettings(): UnsavedText[] {
-  return drafts().filter((d) => d.store.dirty).map(({ nodeId, title }) => ({
+  return drafts().filter((d) => d.store.dirty).map(({ nodeId, title, place }) => ({
     nodeId,
     title,
-    reason: 'there are changes to save or revert in the Export profiles tab',
+    reason: `there are changes to save or revert in ${place}`,
   }))
 }

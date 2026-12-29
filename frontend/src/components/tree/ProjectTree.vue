@@ -58,7 +58,10 @@ export interface TreeContext {
   pendingDeleteId: Ref<string | null>
   dragId: Ref<string | null>
   toggle(id: string): void
+  /** Opens a chapter with the cursor in its text, or toggles a group. */
   activate(node: NodeItem): void
+  /** Opens a chapter; the focus stays in the tree. */
+  show(node: NodeItem): void
   startRename(id: string): void
   commitRename(node: NodeItem, title: string): void
   cancelRename(): void
@@ -76,16 +79,16 @@ export const TREE_CONTEXT: InjectionKey<TreeContext> = Symbol('luz-project-tree'
 
 <script setup lang="ts">
 // Project tree panel (LW-088): the manifest tree in children order. Content nodes open in the
-// focused tab group (double-click / Enter); logical groups only expand and collapse. Create,
+// focused tab group with one click, and take the cursor with a double click or Enter (LW-334);
+// logical groups only expand and collapse. Create,
 // rename, delete and drag-to-move go through useWorkspaceStore; the new tree comes back on
 // project:manifest-updated. G-04: there is no hasContent toggle.
 import { computed, provide, ref, shallowRef } from 'vue'
 import { useWorkspaceStore } from '../../stores/workspace'
-import { useLayoutStore } from '../../stores/layout'
+import { openChapter } from '../../layout/openChapter'
 import TreeNodeItem from './TreeNodeItem.vue'
 
 const workspace = useWorkspaceStore()
-const layout = useLayoutStore()
 
 const tree = computed<NodeItem[]>(() => workspace.manifest?.tree ?? [])
 const totalContent = computed<number>(() => countContent(tree.value))
@@ -94,12 +97,6 @@ const collapsed = shallowRef<ReadonlySet<string>>(new Set())
 const renamingId = ref<string | null>(null)
 const pendingDeleteId = ref<string | null>(null)
 const dragId = ref<string | null>(null)
-
-let tabSeq = 0
-function newTabId(nodeId: string): string {
-  tabSeq += 1
-  return `node-editor-${nodeId}-${Date.now().toString(36)}-${tabSeq}`
-}
 
 function toggle(id: string): void {
   const next = new Set(collapsed.value)
@@ -113,7 +110,11 @@ function activate(node: NodeItem): void {
     toggle(node.id)
     return
   }
-  layout.open({ id: newTabId(node.id), kind: 'node-editor', targetId: node.id, title: node.title, pinned: false })
+  openChapter(node, true)
+}
+
+function show(node: NodeItem): void {
+  if (node.hasContent) openChapter(node)
 }
 
 function startRename(id: string): void {
@@ -187,6 +188,7 @@ provide(TREE_CONTEXT, {
   dragId,
   toggle,
   activate,
+  show,
   startRename,
   commitRename,
   cancelRename,

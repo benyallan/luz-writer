@@ -7,6 +7,7 @@ import type { NodeItem, ProjectManifest } from '../../../types/manifest'
 import { useWorkspaceStore } from '../../../stores/workspace'
 import { useLayoutStore } from '../../../stores/layout'
 import { findGroup } from '../../../layout/ops'
+import { wantsFocus } from '../../../layout/openChapter'
 import ProjectTree, { countContent, locate, resolveMove } from '../ProjectTree.vue'
 import TreeNodeItem from '../TreeNodeItem.vue'
 
@@ -156,6 +157,28 @@ describe('ProjectTree', () => {
     // Opening again activates the existing tab instead of adding one.
     await row('a1').trigger('dblclick')
     expect(findGroup(layout.root, layout.focusedGroupId)?.tabs).toHaveLength(2)
+  })
+
+  it('one click opens a chapter; a double click or Enter asks for the cursor in its text too (LW-334)', async () => {
+    mountTree()
+    const layout = useLayoutStore()
+    const active = () => findGroup(layout.root, layout.focusedGroupId)!.activeTabId!
+    await row('a1').trigger('click')
+    const tab = active()
+    expect(findGroup(layout.root, layout.focusedGroupId)?.tabs.map((x) => x.targetId)).toEqual(['a1'])
+    expect(wantsFocus(tab)).toBe(false)
+    await row('a1').trigger('dblclick')
+    expect(active()).toBe(tab)
+    expect(wantsFocus(tab)).toBe(true)
+    await row('b').trigger('keydown', { key: 'Enter' })
+    expect(wantsFocus(active())).toBe(true)
+
+    // A click on a group, or in the field of a name, opens nothing.
+    await row('g').trigger('click')
+    expect(titles()).toContain('T g1')
+    await row('a').trigger('keydown', { key: 'F2' })
+    await row('a').get('[data-testid="luz-tree-rename-input"]').trigger('click')
+    expect(findGroup(layout.root, layout.focusedGroupId)?.tabs.map((x) => x.targetId)).toEqual(['a1', 'b'])
   })
 
   it('logical groups only expand and collapse', async () => {

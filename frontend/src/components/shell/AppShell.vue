@@ -8,9 +8,16 @@ const props = withDefaults(
   defineProps<{
     /** Overrides the ?companion=true URL detection when set. */
     companion?: boolean | undefined
+    /** Shows the settings button. */
+    settings?: boolean
   }>(),
-  { companion: undefined },
+  { companion: undefined, settings: false },
 )
+
+const emit = defineEmits<{
+  /** The settings button, which gets the focus back later. */
+  settings: [button: HTMLElement]
+}>()
 
 defineSlots<{
   sidebar?: () => unknown
@@ -55,6 +62,16 @@ function toggleSidebar(): void {
           @click="toggleSidebar"
         >
           <span aria-hidden="true">☰</span>
+        </ToolbarButton>
+        <ToolbarButton
+          v-if="settings"
+          class="luz-shell__activity-button luz-shell__activity-button--end"
+          data-testid="luz-open-settings"
+          aria-label="Settings"
+          title="Settings"
+          @click="emit('settings', $event.currentTarget as HTMLElement)"
+        >
+          <span aria-hidden="true">⚙</span>
         </ToolbarButton>
       </ToolbarRoot>
 
@@ -118,6 +135,10 @@ function toggleSidebar(): void {
   color: var(--luz-fg-muted);
   font-size: 18px;
   cursor: pointer;
+}
+
+.luz-shell__activity-button--end {
+  margin-top: auto;
 }
 
 .luz-shell__activity-button:hover,
