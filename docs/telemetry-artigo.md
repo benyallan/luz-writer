@@ -28,6 +28,19 @@ with SCAD. Newest batch first. Update it at the end of every batch, in a few lin
 
 ## Batches
 
+### Batch 68: 2026-12-29 (03:27 to 03:41), cursor kept by the pane shortcuts and two cases of closing a detached window
+- **PRs:** #372, #373 (2 code; +366 / -41)
+- **Cards closed:** LW-330, LW-333; new: none
+- **Decisions:** none new
+- **Challenges and reviews:** both approved first time, with three small notes that need no card.
+  - Both cards came from earlier reviews (#369 and #370), not from new features.
+  - 19 mutations by the author; one survived at first, because another timer hid the missing time limit, and led to a stricter
+    test. The reviewer tried 16, and 4 survived.
+  - The reviewer ran #372 in the real app without a screen, with keys sent by a script: the cursor stayed in place.
+- **Effort:** about 14 min of wall-clock time; 2 human prompts (one of them for the telemetry of batch 67); 42 API calls since
+  batch 67; output 47 k / cache write 0.50 M / cache read 10.2 M
+- **Not verified:** a real keyboard; #373 with a real browser; macOS on main when this was written (it passed for batch 67)
+
 ### Batch 67: 2026-12-29 (02:18 to 03:21), Wails upgrade, saved layout and detached tabs
 - **PRs:** #368, #369, #370 (1 code, 1 contract, 1 dependency upgrade; +3011 / -484)
 - **Cards closed:** LW-329, LW-089, LW-104; new: LW-330, LW-331, LW-332, LW-333
