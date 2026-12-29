@@ -38,6 +38,10 @@ export const usePopOut = defineStore('popOut', () => {
     held.clear()
   }, 'popOut')
 
+  function drop(s: WorkspaceSession, id: string): void {
+    s.companionWindows = s.companionWindows.filter((w) => w.windowId !== id)
+  }
+
   /** Saves what the tab shows; resolves to why it must stay here, or null. */
   async function notSaved(tab: WorkspaceTab): Promise<string | null> {
     if (tab.kind === 'node-editor') {
@@ -71,9 +75,11 @@ export const usePopOut = defineStore('popOut', () => {
       await session.update((s) => {
         s.companionWindows.push({ windowId: info.windowId, layout: root, geometry: { x: 0, y: 0, width: 1, height: 1 } } as unknown as CompanionWindow)
       })
+      const sameProject = () => !workspace.busy && workspace.manifest?.projectId === projectId
       const group = allGroups(layout.root).find((g) => g.tabs.some((t) => t.id === tab.id))
-      if (workspace.busy || workspace.manifest?.projectId !== projectId || !group) {
-        // The project or the tab was closed meanwhile.
+      if (!sameProject() || !group) {
+        // The project or the tab was closed meanwhile: a closed tab must not come back.
+        if (sameProject()) await session.update((s) => drop(s, info.windowId))
         void PluginAndWindowBridge.CloseCompanionWindow(opened).catch(() => undefined)
         return
       }
@@ -94,7 +100,7 @@ export const usePopOut = defineStore('popOut', () => {
     try {
       await session.update((s) => {
         saved = s.companionWindows.find((w) => w.windowId === id)?.layout
-        s.companionWindows = s.companionWindows.filter((w) => w.windowId !== id)
+        drop(s, id)
       })
     } catch (e) {
       const err = toBridgeError(e)

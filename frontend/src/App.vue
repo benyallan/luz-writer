@@ -30,7 +30,8 @@ const workspace = useWorkspaceStore()
 const layout = useLayoutStore()
 useThemeStore() // sets <html data-theme>, also while its selector is not shown
 
-// Before the layout: on a project switch the detached tabs come back first, and are saved with it.
+// On a project switch these stores act in this order. Before the layout: the detached tabs come back first, and are saved with it.
+const documents = useDocumentsStore() // first: text that is not saved stops the switch before that
 const popOut = usePopOut()
 provide(POP_OUT, (tab) => void popOut.popOut(tab))
 const layoutPersistence = useLayoutPersistence(undefined, (session) => {
@@ -54,7 +55,6 @@ async function closeProject(): Promise<void> {
 // LW-204, LW-278: save pending edits before the app closes, and ask when some could not be, or
 // when project settings are not saved (LW-285). Only in the Wails main window (not in tests
 // or a companion browser window).
-const documents = useDocumentsStore()
 const closeGuard = shallowRef<CloseGuard | null>(null)
 const closing = computed(() => closeGuard.value?.closing.value ?? false)
 useLayoutShortcuts(() => workspace.isOpen && !workspace.busy && !closing.value)

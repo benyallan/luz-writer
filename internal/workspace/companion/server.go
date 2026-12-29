@@ -243,22 +243,35 @@ func (s *Server) CloseWindow(windowID string) {
 }
 
 // RequestClose asks the page to save its pending edits, and then closes the window. The error is a
-// *HeldError when the page could not save them: the window stays open. A page that is not connected,
-// or does not answer in time, has nothing to say, and its window is closed.
+// *HeldError when the page could not save them: the window stays open. A page that lost its
+// connection may come back within closeWait. One that does not, or does not answer in time, cannot
+// save anything, and its window is closed.
 func (s *Server) RequestClose(windowID string) error {
-	s.mu.Lock()
-	var c *conn
-	if w := s.windows[windowID]; w != nil {
-		c = w.conn
+	deadline := time.Now().Add(s.closeWait)
+	c, lost := s.pageOf(windowID)
+	for lost && time.Now().Before(deadline) {
+		time.Sleep(20 * time.Millisecond)
+		c, lost = s.pageOf(windowID)
 	}
-	s.mu.Unlock()
 	if c != nil {
-		if reason, held := c.requestClose(s.closeWait); held {
+		if reason, held := c.requestClose(deadline); held {
 			return &HeldError{Reason: reason}
 		}
 	}
 	s.CloseWindow(windowID)
 	return nil
+}
+
+// pageOf returns the connection of a window. lost is true when its page was connected before, and is
+// not now.
+func (s *Server) pageOf(windowID string) (c *conn, lost bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	w := s.windows[windowID]
+	if w == nil {
+		return nil, false
+	}
+	return w.conn, w.conn == nil && w.conns > 0
 }
 
 // closeIfGone closes a window whose page did not connect again after its conns-th connection.

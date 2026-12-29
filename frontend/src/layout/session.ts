@@ -57,6 +57,12 @@ export function scopeIds(root: LayoutNode, windowId: string): LayoutNode {
   return mapIds(root, (id) => (id.startsWith(scope) ? id : scope + id))
 }
 
+/** The layout that scopeIds was given. The window works with these ids: new ones are made without the
+ *  prefix, and must not equal one that has it. */
+export function unscopeIds(root: LayoutNode, windowId: string): LayoutNode {
+  return mapIds(root, (id) => unscopedId(id, windowId))
+}
+
 /** The id that scopeIds was given. */
 export function unscopedId(id: string, windowId: string): string {
   return id.startsWith(`${windowId}:`) ? id.slice(windowId.length + 1) : id

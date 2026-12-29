@@ -748,7 +748,7 @@ func TestServer_RequestCloseDoesNotWaitForever(t *testing.T) {
 	eventually(t, "connected", connected(hub, id))
 	go func() { _ = s.RequestClose(id) }()
 	receive(t, c)
-	_ = c.CloseNow()
+	_ = c.CloseNow() // while it is asked
 	if got := nextClosed(t, ch); got != id {
 		t.Errorf("closed %q, want %q", got, id)
 	}
@@ -775,5 +775,54 @@ func TestServer_WindowEndsWhenItsPageIsGone(t *testing.T) {
 	}
 	if _, ok := s.Tab(id); ok {
 		t.Error("the window is still open")
+	}
+}
+
+// TestServer_RequestCloseWaitsForAPageThatComesBack: its text may not be saved yet.
+func TestServer_RequestCloseWaitsForAPageThatComesBack(t *testing.T) {
+	ch := make(chan string, 8)
+	s, hub, _ := startServer(t, nil, closeEvents(ch), func(s *Server) { s.closeWait = 10 * time.Second })
+	id, page := s.NewWindow(nil)
+	c := dial(t, page)
+	eventually(t, "connected", connected(hub, id))
+	_ = c.CloseNow()
+	eventually(t, "disconnected", func() bool { return !connected(hub, id)() })
+	result := make(chan error, 1)
+	go func() { result <- s.RequestClose(id) }()
+	select {
+	case <-ch:
+		t.Fatal("closed without the page")
+	case <-time.After(100 * time.Millisecond):
+	}
+	c = dial(t, page)
+	if got := receive(t, c); got != `{"type":"close-request"}` {
+		t.Fatalf("the page got %s", got)
+	}
+	send(t, c, `{"type":"close-held","reason":"not saved"}`)
+	var held *HeldError
+	if err := <-result; !errors.As(err, &held) {
+		t.Errorf("err = %v, want a *HeldError", err)
+	}
+}
+
+// TestServer_GoneTimerIsThatOfTheLastConnection: the timer of an earlier reload closes nothing.
+func TestServer_GoneTimerIsThatOfTheLastConnection(t *testing.T) {
+	ch := make(chan string, 8)
+	s, hub, _ := startServer(t, nil, closeEvents(ch), func(s *Server) { s.goneWait = time.Second })
+	id, page := s.NewWindow(nil)
+	for range 2 {
+		c := dial(t, page)
+		eventually(t, "connected", connected(hub, id))
+		time.Sleep(700 * time.Millisecond)
+		_ = c.CloseNow()
+		eventually(t, "disconnected", func() bool { return !connected(hub, id)() })
+	}
+	select {
+	case <-ch:
+		t.Fatal("closed by the timer of the first connection")
+	case <-time.After(600 * time.Millisecond):
+	}
+	if got := nextClosed(t, ch); got != id {
+		t.Errorf("closed %q, want %q", got, id)
 	}
 }

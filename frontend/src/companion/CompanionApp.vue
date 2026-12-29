@@ -12,7 +12,8 @@ import LayoutRenderer from '../components/layout/LayoutRenderer.vue'
 import { registerTabKinds } from '../components/layout/tabKinds'
 import { useLayoutPersistence, type SessionPart } from '../composables/useLayoutPersistence'
 import { useLayoutShortcuts } from '../composables/useLayoutShortcuts'
-import { scopeIds } from '../layout/session'
+import { scopeIds, unscopeIds } from '../layout/session'
+import type { LayoutNode } from '../layout/types'
 import { settingsSaved, unsavedSettings } from '../lifecycle/unsavedSettings'
 import { useDocumentsStore } from '../stores/documents'
 import { useLayoutStore } from '../stores/layout'
@@ -32,7 +33,10 @@ useThemeStore() // sets <html data-theme>
 
 const ownEntry = (s: WorkspaceSession) => s.companionWindows.find((w) => w.windowId === windowId)
 const ownPart: SessionPart = {
-  read: (s) => ownEntry(s)?.layout,
+  read: (s) => {
+    const own = ownEntry(s)
+    return own && unscopeIds(own.layout as unknown as LayoutNode, windowId)
+  },
   write: (s, root) => {
     const own = ownEntry(s)
     if (!own) return
@@ -101,8 +105,8 @@ function save(): void {
 }
 
 function onBeforeUnload(e: BeforeUnloadEvent): void {
-  if (link.value === 'closed' || unsaved().length === 0) return
-  save()
+  if (unsaved().length === 0) return
+  if (link.value !== 'closed') save()
   e.preventDefault()
 }
 

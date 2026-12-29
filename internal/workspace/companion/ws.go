@@ -258,14 +258,14 @@ func (c *conn) send(msg []byte) {
 }
 
 // requestClose asks the page to get ready to close. held is true when it wants to stay open.
-func (c *conn) requestClose(wait time.Duration) (reason string, held bool) {
+func (c *conn) requestClose(deadline time.Time) (reason string, held bool) {
 	c.closeMu.Lock()
 	defer c.closeMu.Unlock()
 	select {
 	case <-c.answers: // too late for the request before
 	default:
 	}
-	timeout := time.After(wait)
+	timeout := time.After(time.Until(deadline))
 	go c.send([]byte(`{"type":"close-request"}`)) // may wait for a page that does not read
 	select {
 	case m := <-c.answers:

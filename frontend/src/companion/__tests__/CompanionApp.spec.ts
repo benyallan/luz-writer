@@ -51,6 +51,7 @@ let refuse: boolean
 let calls: string[]
 let saveError: unknown
 let saved: { companionWindows: { windowId: string, layout: LayoutNode, geometry: { width: number } }[] } | null
+let stored: LayoutNode
 let wrapper: VueWrapper
 let documents: ReturnType<typeof import('../../stores/documents')['useDocumentsStore']>
 
@@ -59,8 +60,10 @@ function answer(name: string, args: unknown[]): unknown {
   switch (name) {
     case 'GetActiveProject': return { projectId: 'p', title: 'Book', tree: [node('c1'), node('c2')], compositions: [], exportProfiles: [] }
     case 'LoadWorkspaceSession':
-      return { schemaVersion: '1.0.0', layout: group('main', 'c1'), companionWindows: [{ windowId: ID, layout: group(`${ID}:g`, 'c2'), geometry: { x: 0, y: 0, width: 1, height: 1 } }] }
-    case 'SaveWorkspaceSession': return void (saved = args[0] as typeof saved)
+      return { schemaVersion: '1.0.0', layout: group('main', 'c1'), companionWindows: [{ windowId: ID, layout: stored, geometry: { x: 0, y: 0, width: 1, height: 1 } }] }
+    case 'SaveWorkspaceSession':
+      saved = args[0] as typeof saved
+      return void (stored = saved!.companionWindows[0]!.layout)
     case 'LoadNodeDocument': return { document: { nodeId: args[0], doc: { type: 'doc', content: [{ type: 'paragraph' }] } }, revision: 1 }
     case 'SaveNodeDocument':
       if (typeof saveError === 'string') return new Promise(() => {})
@@ -76,18 +79,24 @@ beforeEach(async () => {
   calls = []
   saveError = null
   saved = null
+  stored = group(`${ID}:g`, 'c2')
   Socket.made = []
   vi.stubGlobal('WebSocket', Socket)
   vi.stubGlobal('close', vi.fn())
   vi.spyOn(console, 'debug').mockImplementation(() => {})
   history.replaceState(null, '', `/?companion=true&windowId=${ID}&token=secret`)
+  await load()
+})
+
+/** Loads the page. */
+async function load(): Promise<void> {
   vi.resetModules() // the window id is read once, when the bridge is loaded
   const { rootComponent } = await import('../bootstrap')
   documents = undefined as never
   wrapper = mount(rootComponent(location.search), { attachTo: document.body, global: { plugins: [createPinia()] } })
   documents = (await import('../../stores/documents')).useDocumentsStore()
   await flushPromises()
-})
+}
 
 afterEach(() => {
   wrapper.unmount()
@@ -131,7 +140,7 @@ describe('CompanionApp (LW-104)', () => {
   it('saves its text and its layout, and then agrees to close', async () => {
     type()
     const { useLayoutStore } = await import('../../stores/layout')
-    useLayoutStore().togglePin(`${ID}:g`, `${ID}:g-tab`)
+    useLayoutStore().togglePin('g', 'g-tab')
     expect(await askToClose()).toEqual({ type: 'close-ready' })
     expect(calls).toContain('SaveNodeDocument')
     expect(saved?.companionWindows[0]).toMatchObject({ layout: { id: `${ID}:g`, tabs: [{ id: `${ID}:g-tab`, pinned: true }] } })
@@ -141,6 +150,25 @@ describe('CompanionApp (LW-104)', () => {
     expect(notice().text()).toContain('This window is closed')
     expect(wrapper.find('[data-testid="luz-shell"]').exists()).toBe(false)
     expect(Socket.made).toHaveLength(1)
+  })
+
+  it('saves only ids that are unique, also when a pane is split again after a reload', async () => {
+    const split = async () => {
+      const { useLayoutStore } = await import('../../stores/layout')
+      const { allGroups } = await import('../../layout/ops')
+      const layout = useLayoutStore()
+      const from = allGroups(layout.root)[0]!
+      layout.split(from.id, 'horizontal', from.tabs[0]!.id, 'duplicate')
+      await askToClose()
+      return [...JSON.stringify(stored).matchAll(/"id":"([^"]*)"/g)].map((m) => m[1]!)
+    }
+    await split()
+    wrapper.unmount()
+    await load()
+    const ids = await split()
+    expect(ids).toHaveLength(8) // 2 splits, 3 groups and 3 tabs
+    expect(new Set(ids).size).toBe(ids.length)
+    expect(ids.every((id) => id.startsWith(`${ID}:`) && !id.startsWith(`${ID}:${ID}:`))).toBe(true)
   })
 
   it('stays open with text that cannot be saved, and says which', async () => {
@@ -183,6 +211,7 @@ describe('CompanionApp (LW-104)', () => {
     await vi.advanceTimersByTimeAsync(9999)
     expect(notice().text()).toContain('“Chapter c2” could not be saved')
     expect(isInert()).toBe(false)
+    expect(window.dispatchEvent(new Event('beforeunload', { cancelable: true }))).toBe(false) // it asks
     const tries = Socket.made.length
     await vi.advanceTimersByTimeAsync(60_000)
     expect(Socket.made).toHaveLength(tries)
