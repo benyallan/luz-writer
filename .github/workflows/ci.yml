@@ -19,7 +19,7 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  WAILS_VERSION: v2.11.0 # the version in go.mod
+  WAILS_VERSION: v2.17.6 # the version in go.mod
 
 jobs:
   go:

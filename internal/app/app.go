@@ -480,22 +480,27 @@ func (a *App) OnShutdown(_ context.Context) {
 	}
 }
 
-// FormatError is the wails.Run ErrorFormatter: a *BridgeError reaches the frontend as the
-// JSON object {code, message, details} of references/06-ipc §BridgeError, not as its Error()
-// string, so the UI can switch on code and read details. Any other error (there should be
-// none: every bridge method maps its errors) is mapped with bridge.MapError first.
+// FormatError is the wails.Run ErrorFormatter: a *BridgeError reaches the frontend as the JSON text
+// of {code, message, details} (references/06-ipc §BridgeError), not as its Error() string, so the UI
+// can switch on code and read details. It must be text: Wails puts the value in `new Error(value)`,
+// which turns an object into "[object Object]" (LW-329). Any other error (there should be none:
+// every bridge method maps its errors) is mapped with bridge.MapError first.
 func FormatError(err error) any {
 	if err == nil {
 		return nil
 	}
 	var be *bridge.BridgeError
-	if errors.As(err, &be) && be != nil {
-		return be
+	if !errors.As(err, &be) || be == nil {
+		if !errors.As(bridge.MapError(err), &be) || be == nil {
+			return err.Error()
+		}
 	}
-	if errors.As(bridge.MapError(err), &be) && be != nil {
-		return be
+	text, jsonErr := json.Marshal(be)
+	if jsonErr != nil {
+		slog.Error("app: details of a bridge error left out", "code", be.Code, "error", jsonErr)
+		text, _ = json.Marshal(&bridge.BridgeError{Code: be.Code, Message: be.Message})
 	}
-	return err.Error()
+	return string(text)
 }
 
 // windowEmitter forwards hub envelopes to a Wails window. The window receives the whole

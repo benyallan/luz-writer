@@ -1,6 +1,6 @@
 // BridgeError: the only error shape a bridge call rejects with
-// (06-ipc §BridgeError). The Go side serialises *bridge.BridgeError through
-// Wails' ErrorFormatter, so a rejected call carries this object, not a string.
+// (06-ipc §BridgeError). In the main window, Go sends it as JSON text and Wails
+// rejects the call with an Error that has this text as its message.
 
 export const ERROR_CODES = [
   'ERR_PROJECT_NOT_OPEN',
@@ -36,21 +36,19 @@ export function isBridgeError(e: unknown): e is BridgeError {
 
 /**
  * Normalises whatever a transport rejected with into a BridgeError, so callers
- * only ever handle one shape. A JSON string holding a BridgeError (the shape
- * Wails used before ErrorFormatter) is parsed; anything else becomes
- * ERR_INTERNAL with its text as the message.
+ * only ever handle one shape. A BridgeError as JSON text, plain or as the
+ * message of an Error, is parsed; anything else becomes ERR_INTERNAL with its
+ * text as the message.
  */
 export function toBridgeError(e: unknown): BridgeError {
   if (isBridgeError(e)) return e
-  if (typeof e === 'string') {
-    try {
-      const parsed: unknown = JSON.parse(e)
-      if (isBridgeError(parsed)) return parsed
-    } catch {
-      // not JSON: fall through
-    }
-    return { code: 'ERR_INTERNAL', message: e }
+  const text = e instanceof Error ? e.message : e
+  if (typeof text !== 'string') return { code: 'ERR_INTERNAL', message: 'unexpected bridge failure' }
+  try {
+    const parsed: unknown = JSON.parse(text)
+    if (isBridgeError(parsed)) return parsed
+  } catch {
+    // not JSON: fall through
   }
-  if (e instanceof Error) return { code: 'ERR_INTERNAL', message: e.message }
-  return { code: 'ERR_INTERNAL', message: 'unexpected bridge failure' }
+  return { code: 'ERR_INTERNAL', message: text }
 }

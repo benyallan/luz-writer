@@ -54,7 +54,7 @@ the module source (LICENSE files, `go.mod`, `import "C"` search) and `npm view`.
 | 8 | Unicode normalisation and case folding | `golang.org/x/text/unicode/norm`, `golang.org/x/text/cases` (module `golang.org/x/text`) | `v0.45.0` | BSD-3-Clause | 1.26.0 | none in the packages used (`cases/icu.go` needs the `icu` build tag, never set) |
 
 Already in the stack and **not** new dependencies: Plugin package signatures use
-`crypto/ed25519` and `crypto/sha256` from the standard library (specs/05 §2). Wails `v2.11.0`
+`crypto/ed25519` and `crypto/sha256` from the standard library (specs/05 §2). Wails `v2.17.6`
 and Vue `^3.5` are already accepted.
 
 Usage rules that apply to all entries:
