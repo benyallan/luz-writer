@@ -6,6 +6,10 @@ export function CloseCompanionWindow(arg1) {
   return window['go']['bridge']['PluginAndWindowBridge']['CloseCompanionWindow'](arg1);
 }
 
+export function GetInspectorSchema() {
+  return window['go']['bridge']['PluginAndWindowBridge']['GetInspectorSchema']();
+}
+
 export function OpenCompanionWindow(arg1) {
   return window['go']['bridge']['PluginAndWindowBridge']['OpenCompanionWindow'](arg1);
 }

@@ -96,5 +96,6 @@ export const ExportBridge = service<ExportBridgeApi>('ExportBridge', [
 export const PluginAndWindowBridge = service<PluginAndWindowBridgeApi>('PluginAndWindowBridge', [
   'OpenCompanionWindow',
   'CloseCompanionWindow',
+  'GetInspectorSchema',
 ])
 export { openInBrowser, wailsAppLifecycle, type AppLifecycle } from './appLifecycle'

@@ -108,7 +108,8 @@ type Options struct {
 // App owns the Core services and the Wails bridges. Bound by main.go through Bind, started by
 // OnStartup and stopped by OnShutdown.
 //
-// PluginAndWindowBridge has only the companion windows yet; the plugins arrive with LW-081.
+// PluginAndWindowBridge has only the companion windows and the Inspector schema yet; the plugins
+// arrive with LW-081.
 type App struct {
 	ws      *workspace.Service
 	hub     *events.Hub

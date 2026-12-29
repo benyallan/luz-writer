@@ -11,6 +11,7 @@ const props = defineProps<{
   /** Save state text ("Saved", "Saving…", …). */
   state: string
 }>()
+defineSlots<{ end?: () => unknown }>()
 
 // Re-render on every transaction so active states follow the selection.
 const tick = ref(0)
@@ -170,6 +171,7 @@ function run(a: Action): void {
       class="luz-editor-toolbar__state"
       data-testid="luz-editor-state"
     >{{ state }}</span>
+    <slot name="end" />
   </ToolbarRoot>
 
   <ToolbarRoot

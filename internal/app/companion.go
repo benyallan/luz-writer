@@ -57,6 +57,7 @@ var companionMethods = map[string]int{
 	"ExportBridge.RevealExport":            noOrigin,
 
 	"PluginAndWindowBridge.CloseCompanionWindow": 0, // only itself
+	"PluginAndWindowBridge.GetInspectorSchema":   noOrigin,
 }
 
 // saveSession is the one method that does less for a companion window: see

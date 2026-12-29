@@ -1,7 +1,12 @@
 <script lang="ts">
+import { shallowReactive } from 'vue'
+
 /** The selection of each tab when it was last on screen, by chapter and tab. A pane is mounted again
  *  when it is maximized, moved, or shows this tab again (LW-330). */
 const selections = new Map<string, { from: number; to: number }>()
+
+/** The tabs whose Inspector is open, for the same reason. */
+const inspected = shallowReactive(new Set<string>())
 </script>
 
 <script setup lang="ts">
@@ -9,6 +14,7 @@ const selections = new Map<string, { from: number; to: number }>()
 // documents store, shared by every pane showing the node; this pane pushes its edits there and
 // applies changes made elsewhere (another pane, a remote reload) while keeping its cursor.
 import { computed, nextTick, onBeforeUnmount, shallowRef, watch } from 'vue'
+import { ToolbarButton } from 'reka-ui'
 import { Editor, EditorContent } from '@tiptap/vue-3'
 import { TextSelection } from '@tiptap/pm/state'
 import { createSchemaExtensions, fromEditorContent, toEditorContent } from '../../editor/schema'
@@ -17,6 +23,7 @@ import { useSyncGroup } from '../../composables/useSyncGroup'
 import { docOf, useDocumentsStore, type DocJSON } from '../../stores/documents'
 import { useWorkspaceStore } from '../../stores/workspace'
 import type { TabComponentProps } from '../layout/tabRegistry'
+import InspectorPanel from '../inspector/InspectorPanel.vue'
 import EditorToolbar from './EditorToolbar.vue'
 
 const props = defineProps<TabComponentProps>()
@@ -121,6 +128,12 @@ watch(
   { immediate: true },
 )
 
+const inspecting = computed<boolean>(() => inspected.has(selectionKey))
+
+function toggleInspector(): void {
+  if (!inspected.delete(selectionKey)) inspected.add(selectionKey)
+}
+
 const state = computed<string>(() => {
   if (entry.status === 'loading') return 'Loading…'
   if (entry.saving) return 'Saving…'
@@ -151,7 +164,20 @@ onBeforeUnmount(() => {
     <EditorToolbar
       :editor="editor"
       :state="state"
-    />
+    >
+      <template #end>
+        <ToolbarButton
+          class="luz-node-editor__inspect"
+          data-testid="luz-toggle-inspector"
+          title="Properties of the paragraph and of the selected text"
+          :aria-pressed="inspecting"
+          @mousedown.prevent
+          @click="toggleInspector"
+        >
+          Properties
+        </ToolbarButton>
+      </template>
+    </EditorToolbar>
 
     <div
       v-if="entry.conflict"
@@ -192,11 +218,19 @@ onBeforeUnmount(() => {
       Loading…
     </p>
 
-    <EditorContent
+    <div
       v-if="editor"
-      class="luz-node-editor__scroll"
-      :editor="editor"
-    />
+      class="luz-node-editor__body"
+    >
+      <EditorContent
+        class="luz-node-editor__scroll"
+        :editor="editor"
+      />
+      <InspectorPanel
+        v-if="inspecting"
+        :editor="editor"
+      />
+    </div>
   </section>
 </template>
 
@@ -208,8 +242,35 @@ onBeforeUnmount(() => {
   min-height: 0;
 }
 
-.luz-node-editor__scroll {
+.luz-node-editor__body {
+  display: flex;
   flex: 1 1 auto;
+  min-height: 0;
+}
+
+.luz-node-editor__inspect {
+  height: 26px;
+  margin-left: 8px;
+  padding: 0 8px;
+  border: 1px solid var(--luz-border);
+  border-radius: 4px;
+  background: var(--luz-bg);
+  color: var(--luz-fg);
+  cursor: pointer;
+}
+
+.luz-node-editor__inspect[aria-pressed='true'] {
+  background: var(--luz-bg-activity);
+}
+
+.luz-node-editor__inspect:focus-visible {
+  outline: 2px solid var(--luz-focus-ring);
+  outline-offset: -2px;
+}
+
+.luz-node-editor__scroll {
+  flex: 1 1 0;
+  min-width: 0;
   overflow: auto;
   padding: 24px max(24px, calc((100% - 720px) / 2));
 }

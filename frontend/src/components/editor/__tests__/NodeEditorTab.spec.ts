@@ -35,6 +35,10 @@ class FakeTransport implements Transport {
       return Promise.resolve({ document, revision: this.loads += 1 } as T)
     }
     if (method === 'DocumentBridge.SaveNodeDocument' && this.saveError) return Promise.reject(this.saveError)
+    if (method === 'PluginAndWindowBridge.GetInspectorSchema') {
+      const align = { key: 'textAlign', namespace: 'core', target: 'block', group: 'Appearance', label: 'Text alignment', control: 'select', defaultValue: 'inherit' }
+      return Promise.resolve([{ ...align, options: ['inherit', 'center'].map((value) => ({ value, label: value })) }] as T)
+    }
     if (method === 'ProjectBridge.GetActiveProject') return Promise.reject({ code: 'ERR_PROJECT_NOT_OPEN', message: 'x' })
     return Promise.resolve(undefined as T)
   }
@@ -114,6 +118,29 @@ describe('NodeEditorTab', () => {
     const { view } = (w.get('.ProseMirror').element as HTMLElement & { editor: { view: EditorView } }).editor
     const { dom } = view.serializeForClipboard(view.state.doc.slice(0, view.state.doc.content.size))
     expect(dom.innerHTML).toContain('data-luz-source="n1"')
+  })
+
+  it('opens the Inspector from the toolbar, saves its changes, and keeps it open when the tab comes back (LW-094)', async () => {
+    const w = mountTab('t-inspect')
+    await flushPromises()
+    const button = () => w.get('[data-testid="luz-toggle-inspector"]')
+    expect(w.find('[data-testid="luz-inspector"]').exists()).toBe(false)
+    await button().trigger('click')
+    await flushPromises()
+    vi.useFakeTimers()
+    await w.get('[data-property="core:textAlign"] select').setValue('center')
+    vi.advanceTimersByTime(SAVE_DELAY_MS)
+    await flushPromises()
+    expect(t.saves()[0]![0]).toMatchObject({ doc: { content: [{ attrs: { textAlign: 'center', anchorId: 'a1' } }] } })
+    vi.useRealTimers()
+
+    w.unmount()
+    const again = mountTab('t-inspect')
+    await flushPromises()
+    expect(again.find('[data-testid="luz-inspector"]').exists()).toBe(true)
+    await again.get('[data-testid="luz-toggle-inspector"]').trigger('click')
+    expect(again.find('[data-testid="luz-inspector"]').exists()).toBe(false)
+    expect(again.get('[data-testid="luz-toggle-inspector"]').attributes('aria-pressed')).toBe('false')
   })
 
   it('saves core attrs this version does not know, unchanged (D-47)', async () => {
