@@ -24,7 +24,7 @@ const jsonPerm fs.FileMode = 0o644
 //
 // perm is applied (subject to the umask) to the new file, like os.WriteFile. Concurrent
 // calls for the same path are safe: each uses its own temp file and the last rename wins.
-// On Windows a rename that finds path in use is tried again for up to renameRetryTime. After
+// On Windows a rename that finds path in use is tried again for up to RenameRetryTime. After
 // the rename the parent directory is synced on a best-effort basis (not on Windows).
 func AtomicWriteFile(path string, data []byte, perm fs.FileMode) error {
 	return osAtomicFS().writeFile(path, data, perm)
@@ -83,7 +83,7 @@ func osAtomicFS() atomicFS {
 	}
 }
 
-// Rename is os.Rename, repeated for up to renameRetryTime while Windows refuses it because another
+// Rename is os.Rename, repeated for up to RenameRetryTime while Windows refuses it because another
 // program holds a file open (see IsInUse). On other systems it is plain os.Rename.
 func Rename(oldpath, newpath string) error {
 	return retryRename(os.Rename, isTransientRename)(oldpath, newpath)
@@ -99,15 +99,15 @@ func RenameInRoot(root *os.Root, oldname, newname string) error {
 // name both causes. It is always false on other systems, where an open file can be replaced.
 func IsInUse(err error) bool { return isTransientRename(err) }
 
-// renameRetryTime bounds how long retryRename keeps trying. On Windows a lasting refusal, such as
+// RenameRetryTime bounds how long retryRename keeps trying. On Windows a lasting refusal, such as
 // a read-only target, costs all of it, and the caller holds its locks meanwhile.
-const renameRetryTime = 2 * time.Second
+const RenameRetryTime = 2 * time.Second
 
 // retryRename returns rename, repeated with growing pauses while it fails with an error that
-// transient accepts, for renameRetryTime in all. The last error is returned.
+// transient accepts, for RenameRetryTime in all. The last error is returned.
 func retryRename(rename func(oldpath, newpath string) error, transient func(error) bool) func(oldpath, newpath string) error {
 	return func(oldpath, newpath string) error {
-		deadline := time.Now().Add(renameRetryTime)
+		deadline := time.Now().Add(RenameRetryTime)
 		pause := time.Millisecond
 		for {
 			err := rename(oldpath, newpath)

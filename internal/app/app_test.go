@@ -19,6 +19,7 @@ import (
 	domain "github.com/benyallan/luz-writer/internal/domain/workspace"
 	"github.com/benyallan/luz-writer/internal/events"
 	"github.com/benyallan/luz-writer/internal/exporter"
+	"github.com/benyallan/luz-writer/internal/platform/fsutil"
 	"github.com/benyallan/luz-writer/internal/platform/ids"
 )
 
@@ -400,7 +401,7 @@ func TestOnBeforeClose_WithoutWindowNeverHolds(t *testing.T) {
 }
 
 // LW-212: a node save that reached Go before shutdown finishes, and is written, before the
-// project is closed.
+// project is closed, also when it takes longer than the retries of one rename (LW-341).
 func TestApp_OnShutdownWaitsForSaveInProgress(t *testing.T) {
 	a := newApp(t, nil)
 	root := filepath.Join(t.TempDir(), "book")
@@ -443,7 +444,7 @@ func TestApp_OnShutdownWaitsForSaveInProgress(t *testing.T) {
 	select {
 	case <-shut:
 		t.Fatal("OnShutdown returned while a save was in progress")
-	case <-time.After(100 * time.Millisecond):
+	case <-time.After(fsutil.RenameRetryTime + 200*time.Millisecond):
 	}
 	close(unlock)
 	if err := <-saved; err != nil {

@@ -17,6 +17,7 @@ import (
 	"github.com/benyallan/luz-writer/internal/compiler/solver"
 	"github.com/benyallan/luz-writer/internal/events"
 	"github.com/benyallan/luz-writer/internal/exporter"
+	"github.com/benyallan/luz-writer/internal/platform/fsutil"
 	"github.com/benyallan/luz-writer/internal/workspace"
 	"github.com/benyallan/luz-writer/internal/workspace/companion"
 )
@@ -65,9 +66,13 @@ const CloseGuardReadyEvent = "app:close-guard-ready"
 // OnStartup while the window loads, and an event nobody listens for yet is lost.
 const CloseGuardQueryEvent = "app:close-guard-query"
 
-// shutdownWriteWait bounds how long OnShutdown waits for the calls of companion windows, and then
-// for node writes in progress (LW-212).
-const shutdownWriteWait = 2 * time.Second
+// companionStopWait bounds how long OnShutdown waits for the calls of companion windows.
+const companionStopWait = 2 * time.Second
+
+// documentWriteWait bounds how long OnShutdown then waits for node writes in progress (LW-212).
+// Closing the project under a write loses its text, so this is longer than two writes of one node
+// take, one after the other, when Windows holds the file for all of their retries (LW-341).
+const documentWriteWait = 2*fsutil.RenameRetryTime + 2*time.Second
 
 // closeGrace is how long OnBeforeClose waits for the window's answer before quitting anyway. It is longer than the window's own flush timeout.
 const closeGrace = 5 * time.Second
@@ -456,8 +461,8 @@ func (a *App) stopFallbackLocked() {
 }
 
 // OnShutdown is the wails.Run OnShutdown hook: it cancels the app context and a running batch
-// export, disconnects the main window, closes the companion windows, waits (at most
-// shutdownWriteWait each) for their calls and for node saves in progress, and closes the open
+// export, disconnects the main window, closes the companion windows, waits for their calls (at most
+// companionStopWait) and for node saves in progress (at most documentWriteWait), and closes the open
 // project.
 func (a *App) OnShutdown(_ context.Context) {
 	a.mu.Lock()
@@ -468,13 +473,13 @@ func (a *App) OnShutdown(_ context.Context) {
 		slog.Warn("app: cancel batch export on shutdown", "error", err)
 	}
 	a.hub.RemoveEmitter(MainWindowEmitterID)
-	ctx, cancel := context.WithTimeout(context.Background(), shutdownWriteWait)
+	ctx, cancel := context.WithTimeout(context.Background(), companionStopWait)
 	defer cancel()
 	if err := a.companions.shutdown(ctx); err != nil {
 		slog.Warn("app: close companion windows on shutdown", "error", err)
 	}
-	if !bridge.WaitForDocumentWrites(a.Document, shutdownWriteWait) {
-		slog.Warn("app: node saves still running at shutdown", "waited", shutdownWriteWait)
+	if !bridge.WaitForDocumentWrites(a.Document, documentWriteWait) {
+		slog.Warn("app: node saves still running at shutdown", "waited", documentWriteWait)
 	}
 	if err := a.ws.Close(); err != nil {
 		slog.Warn("app: close project on shutdown", "error", err)
