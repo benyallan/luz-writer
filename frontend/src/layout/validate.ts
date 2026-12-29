@@ -19,7 +19,7 @@ export const MAX_LAYOUT_DEPTH = 32
  *   first pane clamped to 10..90 (as `resize` does), or 50/50 when unusable;
  * - a tab that is not an object with a kind of the contract union and a string targetId is
  *   dropped (Go refuses a session with any other kind, D-49); a missing title becomes "" and a
- *   missing pinned false;
+ *   missing pinned false; a group of a split that keeps none of its tabs is dropped too;
  * - empty or duplicate ids (one namespace across splits, groups and tabs, first occurrence in
  *   depth-first order wins) get new ids from `generateId`;
  * - activeTabId must name a tab of its group, else it becomes the first tab or null;
@@ -73,8 +73,8 @@ function parseNode(v: unknown, depth: number): LayoutNode | null {
   if (v.type === 'tabGroup') return parseGroup(v)
   if (v.type !== 'split' || depth >= MAX_LAYOUT_DEPTH) return null
 
-  const first = parseNode(v.first, depth + 1)
-  const second = parseNode(v.second, depth + 1)
+  const first = parseChild(v.first, depth + 1)
+  const second = parseChild(v.second, depth + 1)
   if (!first || !second) return first ?? second
   const split: SplitPaneNode = {
     type: 'split',
@@ -85,6 +85,13 @@ function parseNode(v: unknown, depth: number): LayoutNode | null {
     second,
   }
   return split
+}
+
+/** Like parseNode, but null for a group that had tabs and keeps none. */
+function parseChild(v: unknown, depth: number): LayoutNode | null {
+  const node = parseNode(v, depth)
+  const emptied = node?.type === 'tabGroup' && node.tabs.length === 0 && isRecord(v) && Array.isArray(v.tabs) && v.tabs.length > 0
+  return emptied ? null : node
 }
 
 function parseSizes(v: unknown): [number, number] {

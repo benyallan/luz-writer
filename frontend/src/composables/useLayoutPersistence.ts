@@ -61,7 +61,9 @@ export function useLayoutPersistence(part = MAIN_WINDOW, restored: (session: Wor
     const openedMeanwhile = allGroups(layout.root).flatMap((g) => g.tabs)
     layout.setRoot(restoreLayout(inFile, workspace.manifest))
     saved = layout.root
-    for (const tab of openedMeanwhile) layout.open(tab)
+    // All of them are there already when this runs again on the same layout (hot update).
+    const restoredIds = new Set(allGroups(layout.root).flatMap((g) => g.tabs).map((t) => t.id))
+    for (const tab of openedMeanwhile) if (!restoredIds.has(tab.id)) layout.open(tab)
     restored(session)
   }
 
@@ -83,7 +85,9 @@ export function useLayoutPersistence(part = MAIN_WINDOW, restored: (session: Wor
       await store.update((s) => part.write(s, root))
       if (version === mine) saved = root
     } catch (e) {
-      workspace.lastError = toBridgeError(e)
+      const error = toBridgeError(e)
+      // Go has closed the project, or opened another: its layout was saved before that.
+      if (error.code !== 'ERR_PROJECT_NOT_OPEN') workspace.lastError = error
     }
   }
 

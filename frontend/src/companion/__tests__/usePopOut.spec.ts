@@ -60,7 +60,7 @@ beforeEach(async () => {
       switch (name) {
         case 'GetActiveProject': return structuredClone(manifest) as T
         case 'LoadWorkspaceSession': return structuredClone(file) as T
-        case 'SaveWorkspaceSession': return void (file = JSON.parse(JSON.stringify(args[0])) as Session) as T
+        case 'SaveWorkspaceSession': return void (file = JSON.parse(JSON.stringify(args[1])) as Session) as T
         case 'LoadNodeDocument': return { document: { nodeId: args[0], doc: { type: 'doc', content: [{ type: 'paragraph' }] } }, revision: 1 } as T
         case 'SaveNodeDocument': return 2 as T
         case 'OpenCompanionWindow': {

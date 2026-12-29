@@ -609,3 +609,67 @@ func TestSession_KeepsTheTheme(t *testing.T) {
 		}
 	}
 }
+
+// TestService_SaveSessionKeepsAnUnusableFile: it may be of a newer version of the app (D-52).
+func TestService_SaveSessionKeepsAnUnusableFile(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	s := NewService(nil, nil)
+	m, err := s.Create(dir, "Book", "en")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = s.Close() }()
+	path, old := filepath.Join(dir, sessionFile), filepath.Join(dir, oldSessionFile)
+	save := func(st workspace.WorkspaceSessionState) error { return s.SaveSession(m.ProjectID, st) }
+
+	if err := save(DefaultSession()); err != nil {
+		t.Fatal(err)
+	}
+	if err := save(nestedSession()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(old); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("a good file was kept: %v", err)
+	}
+
+	for _, content := range []string{`{"schemaVersion":"9.0.0","layout":{"type":"new"}}`, "{ not JSON"} {
+		if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := save(workspace.WorkspaceSessionState{}); err == nil {
+			t.Fatal("an invalid session was saved")
+		}
+		if got, err := os.ReadFile(path); err != nil || string(got) != content {
+			t.Errorf("a refused save changed the file: %q, %v", got, err)
+		}
+		for range 2 { // the second save must not replace the copy
+			if err := save(DefaultSession()); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if got, err := os.ReadFile(old); err != nil || string(got) != content {
+			t.Errorf("kept %q, %v; want %q", got, err, content)
+		}
+		if _, err := LoadSession(dir); err != nil {
+			t.Errorf("the new file: %v", err)
+		}
+	}
+
+	// It cannot be kept: nothing is replaced.
+	if err := os.WriteFile(path, []byte("bad"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(old); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(old, "x"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := save(DefaultSession()); err == nil {
+		t.Error("saved over a file that could not be kept")
+	}
+	if got, err := os.ReadFile(path); err != nil || string(got) != "bad" {
+		t.Errorf("the file is %q, %v", got, err)
+	}
+}
