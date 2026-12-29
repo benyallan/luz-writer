@@ -49,15 +49,17 @@ export function useLayoutPersistence(part = MAIN_WINDOW, restored: (session: Wor
     saved = null
     if (workspace.manifest === null) return
     let session: WorkspaceSession
+    let inFile: unknown
     try {
       session = await ProjectBridge.LoadWorkspaceSession()
+      inFile = part.read(session)
     } catch (e) {
       console.error('layout: loading the workspace session failed', e)
       return
     }
     if (version !== mine || workspace.manifest === null) return
     const openedMeanwhile = allGroups(layout.root).flatMap((g) => g.tabs)
-    layout.setRoot(restoreLayout(part.read(session), workspace.manifest))
+    layout.setRoot(restoreLayout(inFile, workspace.manifest))
     saved = layout.root
     for (const tab of openedMeanwhile) layout.open(tab)
     restored(session)
