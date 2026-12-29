@@ -3,6 +3,7 @@ package bridge
 import (
 	"errors"
 
+	"github.com/benyallan/luz-writer/internal/compiler/ast"
 	"github.com/benyallan/luz-writer/internal/domain/workspace"
 	wsvc "github.com/benyallan/luz-writer/internal/workspace"
 )
@@ -35,8 +36,8 @@ type CompanionWindowInfo struct {
 	URL      string `json:"url"`
 }
 
-// PluginAndWindowBridge is the Wails service for the companion windows and, with LW-081, the
-// plugins (specs/06 §3, references/06-ipc.min.md §PluginAndWindowBridge). Every exported method is
+// PluginAndWindowBridge is the Wails service for the companion windows, the Inspector schema and,
+// with LW-081, the plugins (specs/06 §3, references/06-ipc.min.md §PluginAndWindowBridge). Every exported method is
 // bound to the frontend; all errors it returns are *BridgeError.
 type PluginAndWindowBridge struct {
 	ws      *wsvc.Service
@@ -94,4 +95,10 @@ func (b *PluginAndWindowBridge) CloseCompanionWindow(windowID string) error {
 		return &BridgeError{Code: ErrValidationFailed, Message: sanitizeMessage(held.Reason)}
 	}
 	return MapError(err)
+}
+
+// GetInspectorSchema returns the properties the Inspector edits, in display order. They are those of
+// Core; the ones of active plugins join them with LW-081. It needs no open project.
+func (b *PluginAndWindowBridge) GetInspectorSchema() ([]ast.PropertyDescriptor, error) {
+	return ast.CoreProperties(), nil
 }

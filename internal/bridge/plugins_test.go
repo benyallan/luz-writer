@@ -3,10 +3,12 @@ package bridge_test
 import (
 	"errors"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
 	"github.com/benyallan/luz-writer/internal/bridge"
+	"github.com/benyallan/luz-writer/internal/compiler/ast"
 	domain "github.com/benyallan/luz-writer/internal/domain/workspace"
 	"github.com/benyallan/luz-writer/internal/workspace"
 )
@@ -52,6 +54,9 @@ func TestPluginAndWindowBridge(t *testing.T) {
 	}
 	tab := domain.WorkspaceTab{ID: "t1", Kind: "preamble-form", TargetID: "project", Title: "Defaults", Pinned: true}
 
+	if got, err := b.GetInspectorSchema(); err != nil || !reflect.DeepEqual(got, ast.CoreProperties()) {
+		t.Errorf("GetInspectorSchema = %+v, %v", got, err)
+	}
 	if _, err := b.OpenCompanionWindow(tab); code(err) != bridge.ErrProjectNotOpen {
 		t.Errorf("no project: %v", err)
 	}

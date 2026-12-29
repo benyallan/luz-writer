@@ -414,9 +414,19 @@ export const useDocumentsStore = defineStore('documents', () => {
     }
   }
 
+  const beforeFlush = new Set<() => void>()
+
+  /** Registers what flushAll runs first, such as storing a text still in a field of the Inspector.
+   *  Returns its removal. */
+  function onBeforeFlush(hook: () => void): () => void {
+    beforeFlush.add(hook)
+    return () => beforeFlush.delete(hook)
+  }
+
   /** Saves every entry with pending edits, each once its running remote reload has decided;
    *  an entry whose reload is still running after RELOAD_WAIT_MS is left unsaved. */
   async function flushAll(): Promise<void> {
+    for (const hook of [...beforeFlush]) hook()
     do {
       await Promise.all([...entries.keys()].map(async (id) => {
         const i = internals.get(id)
@@ -549,7 +559,7 @@ export const useDocumentsStore = defineStore('documents', () => {
     return find(workspace.manifest?.tree ?? [])?.title ?? nodeId
   }
 
-  return { entries, acquire, release, update, flush, flushAll, unsaved, keepMine, loadTheirs, get }
+  return { entries, acquire, release, update, flush, flushAll, onBeforeFlush, unsaved, keepMine, loadTheirs, get }
 })
 
 if (import.meta.hot) import.meta.hot.accept(acceptHMRUpdate(useDocumentsStore, import.meta.hot))
