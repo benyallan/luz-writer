@@ -130,6 +130,19 @@ describe('useWorkspaceStore: project lifecycle', () => {
     expect(s.manifest?.title).toBe('Meu Livro')
   })
 
+  it('a new project opens its first chapter; an opened one does not (LW-334)', async () => {
+    const group = { id: 'g', title: 'Part', slug: 'part', hasContent: false, excludeFromDefaultBuild: false, children: manifest('x').tree }
+    t.handlers['ProjectBridge.CreateProjectInteractive'] = () => ({ ...manifest('p1'), tree: [{ ...group, id: 'e', children: [] }, group] })
+    t.handlers['ProjectBridge.OpenProjectInteractive'] = () => manifest('p2')
+    const s = useWorkspaceStore()
+    const layout = useLayoutStore()
+    const tabs = () => (layout.root.type === 'tabGroup' ? layout.root.tabs.map((x) => [x.kind, x.targetId, x.title]) : null)
+    await s.createProject('Book')
+    expect(tabs()).toEqual([['node-editor', 'n1', 'Chapter']])
+    await s.openProject()
+    expect(tabs()).toEqual([])
+  })
+
   it('openProject opens what Go returns; closeProject closes', async () => {
     t.handlers['ProjectBridge.OpenProjectInteractive'] = () => manifest('p2')
     t.handlers['ProjectBridge.CloseProject'] = () => undefined

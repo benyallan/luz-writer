@@ -5,6 +5,7 @@ import type { Editor } from '@tiptap/core'
 import App from '../App.vue'
 import { setTransport } from '../bridge'
 import { useCompositionsStore } from '../stores/compositions'
+import { useEngineConfigStore } from '../stores/engineConfig'
 import { useDocumentsStore } from '../stores/documents'
 import { useLayoutStore } from '../stores/layout'
 import { useWorkspaceStore } from '../stores/workspace'
@@ -249,6 +250,82 @@ describe('App', () => {
     } finally {
       wrapper.unmount()
       vi.unstubAllGlobals()
+    }
+  })
+
+  it('has one place for the settings (LW-334)', async () => {
+    const listeners = new Map<string, () => void>()
+    vi.stubGlobal('runtime', {
+      EventsOnMultiple: (name: string, cb: () => void) => {
+        listeners.set(name, cb)
+        return () => listeners.delete(name)
+      },
+      EventsEmit: () => {},
+    })
+    let open = false
+    setTransport({
+      call: async <T>(method: string) => {
+        if (method.endsWith('GetActiveProject')) {
+          if (!open) throw { code: 'ERR_PROJECT_NOT_OPEN', message: 'no project is open' }
+          return { projectId: 'p', title: 'Book', tree: [], compositions: [], exportProfiles: [] } as T
+        }
+        if (method.endsWith('LoadWorkspaceSession')) return { layout: {}, companionWindows: [] } as T
+        return undefined as T
+      },
+      on: () => () => {},
+    })
+    const pinia = createPinia()
+    setActivePinia(pinia)
+    const wrapper = mount(App, { attachTo: document.body, global: { plugins: [pinia] } })
+    const find = (id: string) => wrapper.find<HTMLElement>(`[data-testid="${id}"]`)
+    const inert = () => find('luz-shell').attributes('inert') !== undefined
+    const escape = async () => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
+      await flushPromises()
+    }
+    try {
+      await flushPromises()
+      expect(find('luz-open-settings').exists()).toBe(false)
+      open = true
+      await useWorkspaceStore().init()
+      await flushPromises()
+
+      await find('luz-open-settings').trigger('click')
+      expect(inert()).toBe(true)
+      expect(document.activeElement).toBe(find('luz-settings-close').element)
+      expect(find('luz-settings').find('[data-testid="luz-engine-config"]').exists()).toBe(true)
+      await find('luz-theme').setValue('dark')
+      expect(document.documentElement.dataset.theme).toBe('dark')
+      // The panes behind take no shortcut.
+      document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'M', ctrlKey: true, shiftKey: true, bubbles: true }))
+      expect(useLayoutStore().maximizedGroupId).toBeNull()
+      await escape()
+      expect(find('luz-settings').exists()).toBe(false)
+      expect(inert()).toBe(false)
+      expect(document.activeElement).toBe(find('luz-open-settings').element)
+
+      await find('luz-open-settings').trigger('click')
+      await find('luz-settings-profiles').trigger('click')
+      expect(find('luz-settings').exists()).toBe(false)
+      expect(find('luz-export-profiles').exists()).toBe(true)
+
+      // The question about quitting takes its place.
+      await find('luz-open-settings').trigger('click')
+      useEngineConfigStore().dirty = true
+      listeners.get('app:before-close')!()
+      await flushPromises()
+      expect(find('luz-settings').exists()).toBe(false)
+      expect(find('luz-quit-dialog').text()).toContain('Typesetting defaults: there are changes to save or revert in the Settings')
+      await escape()
+
+      await find('luz-open-settings').trigger('click')
+      useWorkspaceStore().manifest = null
+      await flushPromises()
+      expect(find('luz-settings').exists()).toBe(false)
+    } finally {
+      wrapper.unmount()
+      vi.unstubAllGlobals()
+      delete document.documentElement.dataset.theme
     }
   })
 

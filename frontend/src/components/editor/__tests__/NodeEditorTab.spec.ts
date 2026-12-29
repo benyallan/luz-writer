@@ -8,6 +8,7 @@ import { setTransport, type Transport } from '../../../bridge'
 import { SAVE_DELAY_MS, docOf, useDocumentsStore, type DocJSON } from '../../../stores/documents'
 import { useLayoutStore } from '../../../stores/layout'
 import { useWorkspaceStore } from '../../../stores/workspace'
+import { openChapter, wantsFocus } from '../../../layout/openChapter'
 import { requestAnchor } from '../../../editor/revealAnchor'
 import type { WorkspaceTab } from '../../../layout/types'
 import { resolveTabKind } from '../../layout/tabRegistry'
@@ -142,6 +143,52 @@ describe('NodeEditorTab', () => {
     await again.get('[data-testid="luz-toggle-inspector"]').trigger('click')
     expect(again.find('[data-testid="luz-inspector"]').exists()).toBe(false)
     expect(again.get('[data-testid="luz-toggle-inspector"]').attributes('aria-pressed')).toBe('false')
+  })
+
+  it('takes the cursor when asked, once the project is ready, unless the author is elsewhere (LW-334)', async () => {
+    const layout = useLayoutStore()
+    const workspace = useWorkspaceStore()
+    const open = () => {
+      openChapter({ id: 'n1', title: 'Chapter' }, true)
+      return layout.root.type === 'tabGroup' ? layout.root.activeTabId! : ''
+    }
+    const elsewhere = document.body.appendChild(document.createElement('input'))
+    try {
+      workspace.busy = true
+      const id = open()
+      const w = mountTab(id)
+      await flushPromises()
+      const content = w.get<HTMLElement>('[data-testid="luz-node-editor-content"]').element
+      expect(document.activeElement).toBe(document.body)
+      workspace.busy = false
+      await flushPromises()
+      expect(document.activeElement).toBe(content)
+
+      // The project is ready before the text.
+      w.unmount()
+      open()
+      const again = mountTab(id)
+      await flushPromises()
+      expect(document.activeElement).toBe(again.get('[data-testid="luz-node-editor-content"]').element)
+
+      // Asked again from the tree, which has the focus.
+      elsewhere.focus()
+      expect(open()).toBe(id)
+      await flushPromises()
+      expect(document.activeElement).toBe(again.get('[data-testid="luz-node-editor-content"]').element)
+
+      // The author goes on to another field while the text is not ready.
+      ;(document.activeElement as HTMLElement).blur()
+      workspace.busy = true
+      open()
+      elsewhere.focus()
+      workspace.busy = false
+      await flushPromises()
+      expect(document.activeElement).toBe(elsewhere)
+      expect(wantsFocus(id)).toBe(false)
+    } finally {
+      elsewhere.remove()
+    }
   })
 
   it('loses nothing typed in the Inspector when the author does not leave the field first (LW-094)', async () => {

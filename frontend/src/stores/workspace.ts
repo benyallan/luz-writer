@@ -30,6 +30,7 @@ import {
 } from '../types/manifest'
 import { DEFAULT_GROUP_ID, useLayoutStore } from './layout'
 import { allGroups } from '../layout/ops'
+import { firstChapter, openChapter } from '../layout/openChapter'
 
 /**
  * How long a reopened project holds the editors and the project buttons while its state is loaded
@@ -222,12 +223,16 @@ export const useWorkspaceStore = defineStore('workspace', () => {
     dismissError()
   }
 
-  /** Asks Go for a folder and creates the project there. Cancelling the dialog changes nothing. */
+  /** Asks Go for a folder and creates the project there, ready to write in its first chapter.
+   *  Cancelling the dialog changes nothing. */
   function createProject(name: string, defaultLang = ''): Promise<void> {
     return exclusive(async () => {
       if (!(await mayLeaveProject())) return
       const m = await ProjectBridge.CreateProjectInteractive(name.trim(), defaultLang)
-      if (m) switched(m)
+      if (!m) return
+      switched(m)
+      const first = firstChapter(m.tree)
+      if (first) openChapter(first, true)
     })
   }
 

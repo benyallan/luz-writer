@@ -6,7 +6,8 @@ import { findGroup } from '../../../layout/ops'
 import type { LayoutNode, WorkspaceTab } from '../../../layout/types'
 import { useLayoutStore } from '../../../stores/layout'
 import LayoutRenderer from '../LayoutRenderer.vue'
-import { clearTabKinds, registerTabKind } from '../tabRegistry'
+import TabGroup from '../TabGroup.vue'
+import { POP_OUT, clearTabKinds, registerTabKind } from '../tabRegistry'
 
 function tab(id: string, kind: WorkspaceTab['kind'] = 'node-editor'): WorkspaceTab {
   return { id, kind, targetId: `target-${id}`, title: `Tab ${id}`, pinned: false }
@@ -117,6 +118,18 @@ describe('LayoutRenderer', () => {
       expect.stringContaining('Tab b'),
     ])
     expect(groupEl(w, 'g3').find('[data-testid="luz-tabgroup-empty"]').exists()).toBe(true)
+  })
+
+  it('an empty pane says how to open a chapter, where there is a list of them (LW-334)', () => {
+    const group = { type: 'tabGroup' as const, id: 'g', tabs: [], activeTabId: null, syncGroupId: null }
+    const text = (provide: Record<symbol, unknown>) => {
+      const w = mount(TabGroup, { props: { group }, global: { plugins: [createPinia()], provide } })
+      const shown = w.get('[data-testid="luz-tabgroup-empty"]').text()
+      w.unmount()
+      return shown
+    }
+    expect(text({ [POP_OUT as symbol]: () => {} })).toBe('No open tabs. Click a chapter in the side panel to open it.')
+    expect(text({})).toBe('No open tabs.')
   })
 
   it('mounts the registered component for the active tab kind', async () => {

@@ -22,6 +22,7 @@ import { placeOfCursor, revealAnchor, scrollToAnchor, scrollToPos, takeAnchor } 
 import { useSyncGroup } from '../../composables/useSyncGroup'
 import { docOf, useDocumentsStore, type DocJSON } from '../../stores/documents'
 import { useWorkspaceStore } from '../../stores/workspace'
+import { takeFocus, wantsFocus } from '../../layout/openChapter'
 import type { TabComponentProps } from '../layout/tabRegistry'
 import InspectorPanel from '../inspector/InspectorPanel.vue'
 import EditorToolbar from './EditorToolbar.vue'
@@ -124,6 +125,18 @@ watch(
       return
     }
     if (entry.source !== sourceId) applyContent(editor.value, content)
+  },
+  { immediate: true },
+)
+
+// Not while the project is being created: the editor is inert until then.
+watch(
+  () => editor.value !== null && !workspace.busy && wantsFocus(props.tab.id),
+  async (ready) => {
+    if (!ready) return
+    await nextTick()
+    await nextTick() // EditorContent puts the text in the page one tick after its own render
+    if (editor.value && takeFocus(props.tab.id)) editor.value.view.focus()
   },
   { immediate: true },
 )
@@ -284,11 +297,20 @@ onBeforeUnmount(() => {
   flex: 1 1 0;
   min-width: 0;
   overflow: auto;
-  padding: 24px max(24px, calc((100% - 720px) / 2));
+  background: var(--luz-bg-activity);
 }
 
 .luz-node-editor__scroll :deep(.luz-node-editor__content) {
+  /* The space around the page belongs to the text: a click there puts the cursor in the nearest line
+     (LW-334). The page and its edges are painted below it. */
+  --page: calc(720px + 2 * 24px);
+
+  box-sizing: border-box;
   min-height: 100%;
+  padding: 24px max(24px, calc((100% - 720px) / 2));
+  background:
+    linear-gradient(var(--luz-bg), var(--luz-bg)) center / var(--page) 100% no-repeat,
+    linear-gradient(var(--luz-border), var(--luz-border)) center / calc(var(--page) + 2px) 100% no-repeat;
   outline: none;
   font-size: 16px;
   line-height: 1.6;
