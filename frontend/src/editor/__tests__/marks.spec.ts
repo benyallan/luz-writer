@@ -75,11 +75,11 @@ afterEach(() => {
   while (editors.length > 0) editors.pop()?.destroy()
 })
 
-/** Runs the editor's handleClick props at pos, as ProseMirror does after a mouse click. */
+/** Clicks the text at pos in the page, as a mouse does; ProseMirror itself calls no handler for it. */
 function click(editor: Editor, pos: number, init: MouseEventInit = {}): { handled: boolean; event: MouseEvent } {
   const event = new MouseEvent('click', { bubbles: true, cancelable: true, ...init })
-  const handled = editor.view.someProp('handleClick', (f) => f(editor.view, pos, event)) ?? false
-  return { handled, event }
+  editor.view.domAtPos(pos).node.parentElement!.dispatchEvent(event)
+  return { handled: event.defaultPrevented, event }
 }
 
 /** A doc "see REF here" where REF carries mark; returns the position inside REF. */
@@ -203,12 +203,13 @@ describe('crossRef Ctrl/Cmd+Click navigation', () => {
     expect(onNavigate).toHaveBeenCalledExactlyOnceWith({ nodeId: NODE_ID, anchorId: 'cap-01' })
   })
 
-  it('navigates when the click lands on the last character of the reference', () => {
+  it('does not navigate at the end of a drag that selected text', () => {
     const onNavigate = vi.fn()
-    const { doc } = refDoc([ref])
-    // "REF" spans 5..8; position 8 is its end, where the marks of the run still apply.
-    click(makeEditor(doc, { onNavigate }), 8, { ctrlKey: true })
-    expect(onNavigate).toHaveBeenCalledOnce()
+    const { doc, inside } = refDoc([ref])
+    const editor = makeEditor(doc, { onNavigate })
+    editor.commands.setTextSelection({ from: 5, to: 7 })
+    expect(click(editor, inside, { ctrlKey: true }).handled).toBe(false)
+    expect(onNavigate).not.toHaveBeenCalled()
   })
 
   it('does nothing on a plain click, outside a reference, or with no callback', () => {
@@ -258,7 +259,7 @@ describe('externalLink opening', () => {
   it('does nothing on a plain click', () => {
     const onOpenExternal = vi.fn()
     const { doc, inside } = refDoc([link('https://example.com')])
-    expect(click(makeEditor(doc, { onOpenExternal }), inside).handled).toBe(false)
+    click(makeEditor(doc, { onOpenExternal }), inside)
     expect(onOpenExternal).not.toHaveBeenCalled()
   })
 

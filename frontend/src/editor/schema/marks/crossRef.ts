@@ -1,6 +1,6 @@
 import { Mark, mergeAttributes } from '@tiptap/core'
 import { Plugin, PluginKey } from '@tiptap/pm/state'
-import { isModClick, markAtClick } from './markAtClick'
+import { markAtModClick } from './markAtClick'
 
 /** crossRef.displayMode values (02-ast.min.md §INLINE MARKS). */
 export const CROSS_REF_DISPLAY_MODES = [
@@ -83,15 +83,17 @@ export const CrossRef = Mark.create<CrossRefOptions>({
       new Plugin({
         key: new PluginKey('crossRefNavigate'),
         props: {
-          handleClick(view, pos, event) {
-            if (!isModClick(event) || !options.onNavigate) return false
-            const mark = markAtClick(view, pos, 'crossRef')
-            if (!mark) return false
-            const { targetNodeId, targetAnchorId } = mark.attrs as Record<string, unknown>
-            if (typeof targetNodeId !== 'string' || typeof targetAnchorId !== 'string') return false
-            event.preventDefault()
-            options.onNavigate({ nodeId: targetNodeId, anchorId: targetAnchorId })
-            return true
+          handleDOMEvents: {
+            click(view, event) {
+              if (!options.onNavigate) return false
+              const mark = markAtModClick(view, event, 'crossRef', '[data-type="cross-ref"]')
+              if (!mark) return false
+              const { targetNodeId, targetAnchorId } = mark.attrs as Record<string, unknown>
+              if (typeof targetNodeId !== 'string' || typeof targetAnchorId !== 'string') return false
+              event.preventDefault()
+              options.onNavigate({ nodeId: targetNodeId, anchorId: targetAnchorId })
+              return true
+            },
           },
         },
       }),

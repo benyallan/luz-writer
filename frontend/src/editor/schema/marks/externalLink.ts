@@ -1,6 +1,6 @@
 import { Mark, mergeAttributes } from '@tiptap/core'
 import { Plugin, PluginKey } from '@tiptap/pm/state'
-import { isModClick, markAtClick } from './markAtClick'
+import { markAtModClick } from './markAtClick'
 
 export interface ExternalLinkOptions {
   /**
@@ -88,21 +88,16 @@ export const ExternalLink = Mark.create<ExternalLinkOptions>({
       new Plugin({
         key: new PluginKey('externalLinkOpen'),
         props: {
-          handleClick(view, pos, event) {
-            if (!isModClick(event)) return false
-            const mark = markAtClick(view, pos, 'externalLink')
-            if (!mark) return false
-            event.preventDefault()
-            const url = (mark.attrs as Record<string, unknown>).url
-            if (typeof url === 'string' && isOpenableUrl(url)) options.onOpenExternal?.(url)
-            return true
-          },
           handleDOMEvents: {
             // The webview must never follow a link of the document itself.
-            click(_view, event) {
+            click(view, event) {
               const target = event.target
               if (target instanceof Element && target.closest('a')) event.preventDefault()
-              return false
+              const mark = markAtModClick(view, event, 'externalLink', 'a')
+              if (!mark) return false
+              const url = (mark.attrs as Record<string, unknown>).url
+              if (typeof url === 'string' && isOpenableUrl(url)) options.onOpenExternal?.(url)
+              return true
             },
             // Middle-click (open in a new window) neither (LW-197).
             auxclick(_view, event) {

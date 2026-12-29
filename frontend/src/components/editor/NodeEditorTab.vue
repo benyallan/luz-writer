@@ -16,21 +16,26 @@ const inspected = shallowReactive(new Set<string>())
 import { computed, nextTick, onBeforeUnmount, shallowRef, useTemplateRef, watch } from 'vue'
 import { ToolbarButton } from 'reka-ui'
 import { Editor, EditorContent } from '@tiptap/vue-3'
-import { TextSelection } from '@tiptap/pm/state'
-import { createSchemaExtensions, fromEditorContent, toEditorContent } from '../../editor/schema'
-import { placeOfCursor, revealAnchor, scrollToAnchor, scrollToPos, takeAnchor } from '../../editor/revealAnchor'
+import { TextSelection, type EditorState, type Transaction } from '@tiptap/pm/state'
+import { createSchemaExtensions, fromEditorContent, toEditorContent, type CrossRefNavigation } from '../../editor/schema'
+import { brokenRefsPlugin, checkRefs, linkAt, removeLink, setLink, type LinkName, type LinkTarget } from '../../editor/links'
+import { hasAnchorRequest, placeOfCursor, revealAnchor, scrollToAnchor, scrollToPos, takeAnchor } from '../../editor/revealAnchor'
 import { useSyncGroup } from '../../composables/useSyncGroup'
 import { docOf, useDocumentsStore, type DocJSON } from '../../stores/documents'
 import { useWorkspaceStore } from '../../stores/workspace'
-import { takeFocus, wantsFocus } from '../../layout/openChapter'
+import { useAnchorsStore } from '../../stores/anchors'
+import { findChapter, openAt, takeFocus, wantsFocus } from '../../layout/openChapter'
 import type { TabComponentProps } from '../layout/tabRegistry'
 import InspectorPanel from '../inspector/InspectorPanel.vue'
+import CrossRefDialog from './CrossRefDialog.vue'
 import EditorToolbar from './EditorToolbar.vue'
+import LinkDialog from './LinkDialog.vue'
 
 const props = defineProps<TabComponentProps>()
 
 const documents = useDocumentsStore()
 const workspace = useWorkspaceStore()
+const anchors = useAnchorsStore()
 const nodeId = props.tab.targetId
 const entry = documents.acquire(nodeId)
 
@@ -65,7 +70,7 @@ function focusMoved(): boolean {
 
 function createEditor(content: DocJSON): Editor {
   return new Editor({
-    extensions: createSchemaExtensions({ documentId: nodeId }),
+    extensions: createSchemaExtensions({ documentId: nodeId, onNavigate: navigate }),
     content: toEditorContent(content),
     editorProps: { attributes: { class: 'luz-node-editor__content', 'data-testid': 'luz-node-editor-content' } },
     onSelectionUpdate: followCursor,
@@ -110,6 +115,13 @@ function applyContent(ed: Editor, content: DocJSON): void {
   }
 }
 
+/** Resolves when a new editor is in the page, where it can scroll and have the focus: EditorContent
+ *  puts it there one tick after its own render. */
+async function inPage(): Promise<void> {
+  await nextTick()
+  await nextTick()
+}
+
 watch(
   () => [entry.status, entry.rev] as const,
   () => {
@@ -117,11 +129,11 @@ watch(
     const content = docOf(entry.document)
     if (!editor.value) {
       editor.value = createEditor(content)
+      editor.value.registerPlugin(brokenRefsPlugin(anchors.isBroken))
       const last = selections.get(selectionKey)
       if (last) select(editor.value, last.from, last.to)
       const anchorId = takeAnchor(props.tab.id)
-      // After the render that puts the editor in the page, so it can scroll.
-      if (anchorId) void nextTick(() => editor.value && revealAnchor(editor.value, anchorId, !focusMoved()))
+      if (anchorId) void inPage().then(() => editor.value && revealAnchor(editor.value, anchorId, !focusMoved()))
       return
     }
     if (entry.source !== sourceId) applyContent(editor.value, content)
@@ -134,12 +146,46 @@ watch(
   () => editor.value !== null && !workspace.busy && wantsFocus(props.tab.id),
   async (ready) => {
     if (!ready) return
-    await nextTick()
-    await nextTick() // EditorContent puts the text in the page one tick after its own render
+    await inPage()
     if (editor.value && takeFocus(props.tab.id)) editor.value.view.focus()
   },
   { immediate: true },
 )
+
+// This tab is asked for an anchor while it is open.
+watch(
+  () => editor.value !== null && hasAnchorRequest(props.tab.id),
+  async (asked) => {
+    if (!asked) return
+    await nextTick()
+    const anchorId = takeAnchor(props.tab.id)
+    if (editor.value && anchorId) revealAnchor(editor.value, anchorId)
+  },
+)
+
+watch(() => anchors.list, () => editor.value?.view.dispatch(checkRefs(editor.value.state)))
+
+/** Goes to the target of a crossRef. */
+function navigate({ nodeId: id, anchorId }: CrossRefNavigation): void {
+  const chapter = findChapter(workspace.manifest?.tree ?? [], id)
+  if (chapter && !anchors.isBroken(id, anchorId)) return openAt(chapter, anchorId)
+  workspace.lastError = { code: 'ERR_VALIDATION_FAILED', message: 'The target of this reference no longer exists.' }
+}
+
+const dialog = shallowRef<{ name: LinkName; target: LinkTarget } | null>(null)
+
+function openDialog(name: LinkName): void {
+  inspector.value?.flush()
+  const target = editor.value && linkAt(editor.value.state, name)
+  if (target) dialog.value = { name, target }
+}
+
+/** Closes the dialog and goes back to the text, with `change` made there. */
+function closeDialog(change?: (state: EditorState) => Transaction): void {
+  dialog.value = null
+  if (change && editor.value) editor.value.view.dispatch(change(editor.value.state))
+  void nextTick(() => editor.value?.view.focus()) // no longer inert
+}
 
 const inspecting = computed<boolean>(() => inspected.has(selectionKey))
 
@@ -188,6 +234,7 @@ onBeforeUnmount(() => {
     <EditorToolbar
       :editor="editor"
       :state="state"
+      @link="openDialog"
     >
       <template #end>
         <ToolbarButton
@@ -254,8 +301,25 @@ onBeforeUnmount(() => {
         v-if="inspecting"
         ref="inspector"
         :editor="editor"
+        @edit="openDialog"
+        @navigate="navigate"
       />
     </div>
+
+    <LinkDialog
+      v-if="dialog?.name === 'externalLink'"
+      :target="dialog.target"
+      @save="(attrs, text) => closeDialog((s) => setLink(s, 'externalLink', attrs, text))"
+      @remove="closeDialog((s) => removeLink(s, 'externalLink'))"
+      @close="closeDialog()"
+    />
+    <CrossRefDialog
+      v-if="dialog?.name === 'crossRef'"
+      :target="dialog.target"
+      @save="(attrs, text) => closeDialog((s) => setLink(s, 'crossRef', attrs, text))"
+      @remove="closeDialog((s) => removeLink(s, 'crossRef'))"
+      @close="closeDialog()"
+    />
   </section>
 </template>
 
@@ -361,6 +425,19 @@ onBeforeUnmount(() => {
 .luz-node-editor__scroll :deep(.luz-node-editor__content .selectedCell) {
   outline: 2px solid var(--luz-focus-ring);
   outline-offset: -2px;
+}
+
+.luz-node-editor__scroll :deep(.luz-node-editor__content a) {
+  color: var(--luz-accent);
+}
+
+.luz-node-editor__scroll :deep(.luz-node-editor__content [data-type='cross-ref']) {
+  border-bottom: 1px dashed var(--luz-accent);
+}
+
+.luz-node-editor__scroll :deep(.luz-node-editor__content .luz-broken-ref) {
+  background: color-mix(in srgb, var(--luz-danger) 15%, transparent);
+  text-decoration: underline wavy var(--luz-danger);
 }
 
 .luz-node-editor__conflict,
