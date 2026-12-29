@@ -28,6 +28,22 @@ with SCAD. Newest batch first. Update it at the end of every batch, in a few lin
 
 ## Batches
 
+### Batch 66: 2026-12-28 (19:07 to 19:45), automatic vulnerability check and companion windows in the app
+- **PRs:** #365, #366 (1 code, 1 contract; +1102 / -231)
+- **Cards closed:** LW-326, LW-327 (split from LW-081); new: LW-328
+- **Decisions:** one accepted exception in the scan, GO-2026-6862 in Wails v2.11.0, which the app's settings do not trigger.
+- **Challenges and reviews:** the code PR was approved first time; the contract PR went to the user after one fix.
+  - The first scan found 30 known vulnerabilities in the standard library of Go 1.26.0, in code the app uses. The app is now
+    built with Go 1.26.12.
+  - The author's scan missed the window code twice: on every system without the build tags of the app (found by the author), and
+    on Windows, where govulncheck cannot follow the callbacks (found by the reviewer).
+  - After the approval, Windows CI failed on a new test that removed its folder before the project was closed. The app was right.
+  - 14 mutations by the author, all caught; the reviewer named three more faults that no test covers (LW-328).
+- **Effort:** about 38 min of wall-clock time, then a wait for the user's approval of #365 (merged 02:17 on 2026-12-29); 3 human
+  prompts; 61 API calls; output 73 k / cache write 0.73 M / cache read 16.3 M
+- **Not verified:** macOS on main for #365 when this was written (it passed for #366 and for all of batch 65); companion windows
+  have no button yet (LW-104)
+
 ### Batch 65: 2026-12-28 (18:25 to 19:01), trust for imported fonts and the companion window server
 - **PRs:** #361, #362, #363 (2 code, 1 ADR; +1434 / -28)
 - **Cards closed:** LW-181, LW-076; new: LW-325
