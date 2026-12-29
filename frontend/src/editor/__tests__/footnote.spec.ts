@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import type { Editor, JSONContent } from '@tiptap/core'
@@ -7,6 +7,7 @@ import type { EditorView } from '@tiptap/pm/view'
 import { setTransport } from '../../bridge'
 import FootnotePopover from '../../components/editor/FootnotePopover.vue'
 import NodeEditorTab from '../../components/editor/NodeEditorTab.vue'
+import { useDocumentsStore } from '../../stores/documents'
 import { useAnchorsStore } from '../../stores/anchors'
 import { requestAnchor } from '../revealAnchor'
 import { canInsertFootnote, insertFootnote } from '../commands/footnote'
@@ -221,6 +222,8 @@ describe('FootnotePopover', () => {
     await key('z', { ctrlKey: true }).catch(() => {}) // the popover may be gone already
     expect(shape()).toEqual(['one'])
     expect(popover().exists()).toBe(false)
+    expect(document.activeElement).toBe(editor.view.dom)
+    expect(editor.state.selection.from).toBe(4)
     editor.commands.redo()
     editor.commands.redo()
     expect(shape()).toEqual(['one', ['first']])
@@ -240,6 +243,106 @@ describe('FootnotePopover', () => {
     expect(shape()).toEqual(['zero one'])
     expect(popover().exists()).toBe(false)
     expect(document.activeElement).toBe(editor.view.dom)
+  })
+
+  it('a note that goes away elsewhere does not take the focus', async () => {
+    await open(p(text('one'), note(text('x'))))
+    await marker()
+    const field = document.body.appendChild(document.createElement('input'))
+    field.focus()
+    editor.view.dispatch(editor.state.tr.delete(4, 7))
+    await flushPromises()
+    expect(popover().exists()).toBe(false)
+    expect(document.activeElement).toBe(field)
+    field.remove()
+  })
+
+  it('an empty note goes away only after the click that leaves it, so the click still counts', async () => {
+    const B = '01J8ZQ6E2H5XKQ3M4N5P6R7S9B'
+    await open(p(text('one'), note(), text('two'), { type: 'footnote', attrs: { id: B, pluginData: {} }, content: [text('b')] }))
+    await marker()
+    // Not in the middle of what gives the chapter the focus, either.
+    editor.view.focus()
+    expect(shape()).toEqual(['one', [], 'two', ['b']])
+    inner().focus()
+    await flushPromises()
+    expect(popover().exists()).toBe(true)
+
+    const press = async (id: string) => {
+      const target = w.get(`[data-id="${id}"]`).element
+      target.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true }))
+      editor.view.focus()
+      await flushPromises()
+      expect(shape()).toEqual(['one', [], 'two', ['b']])
+      target.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }))
+      target.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }))
+      await new Promise((r) => setTimeout(r, 5))
+      await flushPromises()
+    }
+    await press(ID) // its own marker: the author goes on with it
+    expect(document.activeElement).toBe(inner().dom)
+    await press(B)
+    expect(shape()).toEqual(['onetwo', ['b']])
+    expect(inner().dom.textContent).toBe('b')
+    expect(document.activeElement).toBe(inner().dom)
+  })
+
+  it('an empty note goes away after a click in the text', async () => {
+    await open(p(text('one'), note(), text('two')))
+    await marker()
+    editor.view.dom.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true }))
+    editor.view.focus()
+    await flushPromises()
+    expect(shape()).toEqual(['one', [], 'two'])
+    editor.view.dom.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }))
+    await vi.waitFor(() => expect(shape()).toEqual(['onetwo']))
+    expect(popover().exists()).toBe(false)
+  })
+
+  it('moves with the width of the text', async () => {
+    const seen: { move: () => void; of: Element }[] = []
+    vi.stubGlobal('ResizeObserver', class {
+      constructor(readonly move: () => void) {}
+      observe(of: Element) { seen.push({ move: this.move, of }) }
+      disconnect() { seen.length = 0 }
+    })
+    await open(p(text('one'), note(text('x'))))
+    await marker()
+    const mine = seen.filter((s) => s.of === editor.view.dom.parentElement)
+    expect(mine).toHaveLength(1)
+    vi.spyOn(w.get('[data-id]').element, 'getBoundingClientRect').mockReturnValue(new DOMRect(100, 50, 10, 10))
+    vi.spyOn(popover().element as HTMLElement, 'offsetParent', 'get').mockReturnValue(document.body)
+    vi.spyOn(editor.view.dom.parentElement!, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 800, 600))
+    mine[0]!.move()
+    await flushPromises()
+    expect((popover().element as HTMLElement).style.left).toBe('76px')
+    await key('Escape')
+    expect(seen).toHaveLength(0)
+    vi.unstubAllGlobals()
+  })
+
+  it('keeps the cursor of another pane at its place in the text, never inside a note', async () => {
+    await open(p(text('one'), note(text('x')), text('two')))
+    const documents = useDocumentsStore()
+    const from = async (at: number, ...now: JSONContent[]) => {
+      editor.commands.setTextSelection(at)
+      documents.update('n1', { type: 'doc', content: now } as never, 'another pane')
+      await flushPromises()
+      return editor.state.selection.from
+    }
+    // Just after the note (4..7), which gets longer, then shorter.
+    expect(await from(7, p(text('one'), note(text('x and more')), text('two')))).toBe(16)
+    expect(await from(16, p(text('one'), note(text('x')), text('two')))).toBe(7)
+    expect(await from(8, p(text('zero one'), note(text('x')), text('two')))).toBe(13)
+    expect(await from(2, p(text('zero one'), note(text('x')), text('two!')))).toBe(2)
+    // Text that comes in right at the cursor goes after it.
+    expect(await from(2, p(text('z...ero one'), note(text('x')), text('two!')))).toBe(2)
+    // A cursor in text that is deleted goes to where it was, also among equal letters.
+    await from(1, p(text('aaaa end')))
+    expect(await from(4, p(text('aa end')))).toBe(3)
+    await from(1, p(text('zero one'), note(text('x')), text('two!')))
+    // The place is gone: a note is there now.
+    expect(await from(6, p(text('zer'), note(text('long text'))))).toBe(15)
   })
 
   it('opening at an anchor in a note selects its marker', async () => {

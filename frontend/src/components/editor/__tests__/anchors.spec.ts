@@ -286,8 +286,8 @@ describe('LinkDialog', () => {
   })
 
   it('completes a site or mail address', () => {
-    expect(['example.com', 'www.a.org/x?y', 'a@b.org', 'HTTP://x', 'file:x.y', 'a b.c', 'word', ''].map(completeUrl)).toEqual([
-      'https://example.com', 'https://www.a.org/x?y', 'mailto:a@b.org', 'HTTP://x', 'file:x.y', 'a b.c', 'word', '',
+    expect(['example.com', 'www.a.org/x?y', 'a@b.org', 'HTTP://x', 'file:x.y', 'a b.c', 'word', '', 'example.com:8080/a', 'javascript:a.b', 'mailto:a@b.org', 'a@b.org:80'].map(completeUrl)).toEqual([
+      'https://example.com', 'https://www.a.org/x?y', 'mailto:a@b.org', 'HTTP://x', 'file:x.y', 'a b.c', 'word', '', 'https://example.com:8080/a', 'javascript:a.b', 'mailto:a@b.org', 'mailto:a@b.org:80',
     ])
   })
 })

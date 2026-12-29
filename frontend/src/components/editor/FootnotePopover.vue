@@ -57,11 +57,27 @@ function sync(): void {
   if (!open || !note.value) return
   if (note.value.sync()) return move()
   open = false
+  // Undo in the note can take the note away; the focus would go with it.
+  if (box.value?.contains(document.activeElement)) chapter.view.focus()
   emit('close')
 }
 
-// Later: the chapter may be in the middle of a click, with a position that the change would move.
-const onChapterFocus = (): void => queueMicrotask(() => leave(false))
+// The chapter may be in the middle of a change or a click: an empty note that goes away would move what
+// the author is clicking on. Not when the focus has come back, as after a click on this note's marker.
+let pressing = false
+const onPress = (): void => void (pressing = true)
+const leaveIfChapterHasFocus = (): void => {
+  if (chapter.view.hasFocus()) leave(false)
+}
+function onChapterFocus(): void {
+  if (!pressing) queueMicrotask(() => open && leaveIfChapterHasFocus())
+}
+function onRelease(): void {
+  pressing = false
+  setTimeout(() => open && leaveIfChapterHasFocus()) // after the click event
+}
+
+const observer = 'ResizeObserver' in window ? new ResizeObserver(move) : null
 
 onMounted(() => {
   note.value = createNoteEditor(
@@ -73,8 +89,11 @@ onMounted(() => {
   if (!note.value) return emit('close')
   chapter.on('transaction', sync)
   chapter.on('focus', onChapterFocus)
-  window.addEventListener('resize', move)
-  chapter.view.dom.parentElement?.addEventListener('scroll', move)
+  chapter.view.dom.addEventListener('pointerdown', onPress)
+  window.addEventListener('mouseup', onRelease)
+  const area = chapter.view.dom.parentElement
+  area?.addEventListener('scroll', move)
+  if (area) observer?.observe(area)
   move()
   note.value.view.focus()
 })
@@ -83,7 +102,9 @@ onBeforeUnmount(() => {
   open = false
   chapter.off('transaction', sync)
   chapter.off('focus', onChapterFocus)
-  window.removeEventListener('resize', move)
+  chapter.view.dom?.removeEventListener('pointerdown', onPress)
+  window.removeEventListener('mouseup', onRelease)
+  observer?.disconnect()
   chapter.view.dom?.parentElement?.removeEventListener('scroll', move)
   note.value?.view.destroy()
 })
@@ -118,7 +139,7 @@ function toggle(name: string): void {
   view.focus()
 }
 
-defineExpose({ leave })
+defineExpose({ leave, focus: () => note.value?.view.focus() })
 </script>
 
 <template>

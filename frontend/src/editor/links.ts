@@ -94,9 +94,11 @@ const LETTER_SCHEME = /^[A-Za-z][A-Za-z0-9+.-]*:/
 /** What the author meant: a site or mail address may come without its https:// or mailto:. */
 export function completeUrl(text: string): string {
   const t = text.trim()
-  if (t === '' || LETTER_SCHEME.test(t) || /\s/.test(t)) return t
-  if (/^[^/@]+@[^/@]+\.[^/@]+$/.test(t)) return `mailto:${t}`
-  return /^[^/.]+(\.[^/.]+)+(\/|$|[?#])/.test(t) ? `https://${t}` : t
+  if (t === '' || /\s/.test(t)) return t
+  // "example.com:8080" also reads as a scheme.
+  if (/^[^/.:@]+(\.[^/.:@]+)+(:\d+)?(\/|$|[?#])/.test(t)) return `https://${t}`
+  if (LETTER_SCHEME.test(t)) return t
+  return /^[^/@]+@[^/@]+\.[^/@]+$/.test(t) ? `mailto:${t}` : t
 }
 
 const brokenKey = new PluginKey<DecorationSet>('brokenCrossRefs')

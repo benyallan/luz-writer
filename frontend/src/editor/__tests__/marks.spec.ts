@@ -203,13 +203,18 @@ describe('crossRef Ctrl/Cmd+Click navigation', () => {
     expect(onNavigate).toHaveBeenCalledExactlyOnceWith({ nodeId: NODE_ID, anchorId: 'cap-01' })
   })
 
-  it('does not navigate at the end of a drag that selected text', () => {
+  it('navigates inside a selection, but not at the end of a drag', () => {
     const onNavigate = vi.fn()
     const { doc, inside } = refDoc([ref])
     const editor = makeEditor(doc, { onNavigate })
     editor.commands.setTextSelection({ from: 5, to: 7 })
-    expect(click(editor, inside, { ctrlKey: true }).handled).toBe(false)
+    const press = (clientX: number) => editor.view.dom.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, clientX, clientY: 10 }))
+    press(10)
+    expect(click(editor, inside, { ctrlKey: true, clientX: 40, clientY: 10 }).handled).toBe(false)
     expect(onNavigate).not.toHaveBeenCalled()
+    press(38)
+    expect(click(editor, inside, { ctrlKey: true, clientX: 40, clientY: 10 }).handled).toBe(true)
+    expect(onNavigate).toHaveBeenCalledOnce()
   })
 
   it('does nothing on a plain click, outside a reference, or with no callback', () => {

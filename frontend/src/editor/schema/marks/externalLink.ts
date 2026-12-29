@@ -1,6 +1,6 @@
 import { Mark, mergeAttributes } from '@tiptap/core'
 import { Plugin, PluginKey } from '@tiptap/pm/state'
-import { markAtModClick } from './markAtClick'
+import { markAtModClick, recordPress } from './markAtClick'
 
 export interface ExternalLinkOptions {
   /**
@@ -89,6 +89,7 @@ export const ExternalLink = Mark.create<ExternalLinkOptions>({
         key: new PluginKey('externalLinkOpen'),
         props: {
           handleDOMEvents: {
+            pointerdown: recordPress,
             // The webview must never follow a link of the document itself.
             click(view, event) {
               const target = event.target
