@@ -27,6 +27,7 @@ import {
 import { dropEdgeAt, type DropEdge, type SplitDirection, type SplitMode } from '../../layout/ops'
 import type { TabGroupNode, WorkspaceTab } from '../../layout/types'
 import { useLayoutStore } from '../../stores/layout'
+import SyncGroupMenu from './SyncGroupMenu.vue'
 import { POP_OUT, resolveTabKind } from './tabRegistry'
 
 const props = defineProps<{ group: TabGroupNode }>()
@@ -262,6 +263,10 @@ function onDrop(event: DragEvent, beforeTabId: string | null): void {
         </ContextMenuPortal>
       </ContextMenuRoot>
       <div class="luz-tabgroup__spacer" />
+      <SyncGroupMenu
+        v-if="group.syncGroupId !== null || store.root.type === 'split'"
+        :group="group"
+      />
       <button
         type="button"
         class="luz-tabgroup__maximize"

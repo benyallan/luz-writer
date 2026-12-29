@@ -6,6 +6,7 @@ import type { Editor } from '@tiptap/core'
 import { EditorView } from '@tiptap/pm/view'
 import { setTransport, type Transport } from '../../../bridge'
 import { SAVE_DELAY_MS, useDocumentsStore, type DocJSON } from '../../../stores/documents'
+import { useLayoutStore } from '../../../stores/layout'
 import { useWorkspaceStore } from '../../../stores/workspace'
 import { requestAnchor } from '../../../editor/revealAnchor'
 import type { WorkspaceTab } from '../../../layout/types'
@@ -328,6 +329,59 @@ describe('a pane that is mounted again (LW-330)', () => {
     setActivePinia(createPinia())
     t.text = 'Hi'
     expect(at(await open('shorter'))).toEqual([3, 3])
+  })
+})
+
+describe('sync groups (LW-097)', () => {
+  it('another pane of the group scrolls to the place of the cursor, and does not answer', async () => {
+    const paragraph = (text: string) => ({ type: 'paragraph', content: [{ type: 'text', text }] }) // no anchors, as the app writes it
+    t.doc = { type: 'doc', content: ['one', 'two', 'three'].map(paragraph) }
+    const group = (id: string) => ({ type: 'tabGroup', id, tabs: [], activeTabId: null, syncGroupId: 'A' })
+    useLayoutStore().setRoot({ type: 'split', id: 's', direction: 'horizontal', sizes: [50, 50], first: group('g1'), second: { type: 'split', id: 's2', direction: 'horizontal', sizes: [50, 50], first: group('g2'), second: { ...group('g3'), syncGroupId: null } } })
+    const scrolled: string[] = []
+    Object.assign(Element.prototype, {
+      scrollIntoView(this: Element) { scrolled.push(`${this.closest('[data-pane]')?.getAttribute('data-pane')}:${this.textContent}`) },
+    })
+    const frame = () => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)))
+    try {
+      const panes = ['g1', 'g2'].map((g) => mountTab(`sync-${g}`, g))
+      await flushPromises()
+      const [a, b] = panes.map((w, i) => {
+        w.element.setAttribute('data-pane', `g${i + 1}`)
+        return (w.get('[data-testid="luz-node-editor-content"]').element as HTMLElement & { editor: Editor }).editor
+      })
+      a!.view.focus()
+      a!.commands.setTextSelection(a!.state.doc.content.size - 2)
+      await frame()
+      expect(scrolled).toEqual(['g2:three'])
+
+      // Typing in the same paragraph sends nothing, nor does the second pane, which changes too.
+      const before = b!.state.selection.from
+      a!.commands.insertContent('x')
+      await frame()
+      expect(b!.getText()).toMatch(/thre?xe/)
+      expect(b!.state.selection.from).toBe(before)
+      b!.commands.setTextSelection(7) // not by the author: this pane has no focus
+      await frame()
+      expect(scrolled).toEqual(['g2:three'])
+
+      b!.view.focus() // its cursor is in another paragraph
+      await frame()
+      expect(scrolled).toEqual(['g2:three', 'g1:two'])
+
+      // Another chapter does not follow by position.
+      useLayoutStore().setSyncGroup('g2', null)
+      useLayoutStore().setSyncGroup('g3', 'A')
+      const other = mount(NodeEditorTab, { props: { tab: { ...tab('sync-g3'), targetId: 'n2' }, groupId: 'g3' }, attachTo: document.body })
+      mounted.push(other)
+      await flushPromises()
+      a!.view.focus()
+      a!.commands.setTextSelection(1)
+      await frame()
+      expect(scrolled).toHaveLength(2)
+    } finally {
+      Reflect.deleteProperty(Element.prototype, 'scrollIntoView')
+    }
   })
 })
 

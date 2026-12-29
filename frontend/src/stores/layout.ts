@@ -14,6 +14,7 @@ import {
   nextGroupId,
   openTab,
   resize as resizeSplit,
+  setSyncGroup as setSyncGroupOf,
   setTabPinned,
   splitGroup,
   type DropEdge,
@@ -107,6 +108,11 @@ export const useLayoutStore = defineStore('layout', () => {
     commit(setTabPinned(root.value, groupId, tabId, !tab.pinned))
   }
 
+  /** Puts a group into a sync group, or out of it with null. */
+  function setSyncGroup(groupId: string, syncGroupId: string | null): void {
+    commit(setSyncGroupOf(root.value, groupId, syncGroupId))
+  }
+
   function focus(groupId: string): void {
     if (findGroup(root.value, groupId)) focusedGroupId.value = groupId
   }
@@ -137,6 +143,7 @@ export const useLayoutStore = defineStore('layout', () => {
     resize,
     activate,
     togglePin,
+    setSyncGroup,
     focus,
     focusNext,
     toggleMaximize,

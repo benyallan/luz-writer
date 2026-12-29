@@ -12,7 +12,8 @@ import { computed, nextTick, onBeforeUnmount, shallowRef, watch } from 'vue'
 import { Editor, EditorContent } from '@tiptap/vue-3'
 import { TextSelection } from '@tiptap/pm/state'
 import { createSchemaExtensions, fromEditorContent, toEditorContent } from '../../editor/schema'
-import { revealAnchor, takeAnchor } from '../../editor/revealAnchor'
+import { placeOfCursor, revealAnchor, scrollToAnchor, scrollToPos, takeAnchor } from '../../editor/revealAnchor'
+import { useSyncGroup } from '../../composables/useSyncGroup'
 import { docOf, useDocumentsStore, type DocJSON } from '../../stores/documents'
 import { useWorkspaceStore } from '../../stores/workspace'
 import type { TabComponentProps } from '../layout/tabRegistry'
@@ -33,6 +34,18 @@ const selectionKey = `${nodeId}:${props.tab.id}`
 const editor = shallowRef<Editor | null>(null)
 let applying = false
 
+const sync = useSyncGroup(props.groupId, (place) => {
+  if (!editor.value) return
+  if (place.nodeId === nodeId) scrollToPos(editor.value, place.pos)
+  else if (place.anchorId) scrollToAnchor(editor.value, place.anchorId)
+})
+
+/** Only for the author's own cursor: a change made in another pane moves this one too. */
+function followCursor({ editor: ed }: { editor: Pick<Editor, 'state' | 'view'> }): void {
+  const place = ed.view.hasFocus() ? placeOfCursor(ed.state) : null
+  if (place) sync.enter({ nodeId, ...place })
+}
+
 /** What had the focus when the tab opened; a chapter may take a while to load. */
 const focusedAtOpen = document.activeElement
 
@@ -47,6 +60,8 @@ function createEditor(content: DocJSON): Editor {
     extensions: createSchemaExtensions({ documentId: nodeId }),
     content: toEditorContent(content),
     editorProps: { attributes: { class: 'luz-node-editor__content', 'data-testid': 'luz-node-editor-content' } },
+    onSelectionUpdate: followCursor,
+    onFocus: followCursor,
     onUpdate: ({ editor: ed }) => {
       if (applying) return
       const stored = entry.document ? docOf(entry.document) : undefined

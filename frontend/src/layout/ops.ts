@@ -209,6 +209,13 @@ export function setTabPinned(root: LayoutNode, groupId: string, tabId: string, p
   return updateNode(root, groupId, () => ({ ...group, tabs }))
 }
 
+/** Puts a group into a sync group (LW-097), or out of it with null. Returns `root` when nothing changes. */
+export function setSyncGroup(root: LayoutNode, groupId: string, syncGroupId: string | null): LayoutNode {
+  const group = findGroup(root, groupId)
+  if (!group || group.syncGroupId === syncGroupId) return root
+  return updateNode(root, groupId, () => ({ ...group, syncGroupId }))
+}
+
 /** Edge of a tab group a tab can be dropped on. */
 export type DropEdge = 'left' | 'right' | 'top' | 'bottom'
 

@@ -11,6 +11,7 @@ import {
   nextGroupId,
   openTab,
   resize,
+  setSyncGroup,
   setTabPinned,
   splitGroup,
   type LayoutIdGenerator,
@@ -536,6 +537,21 @@ describe('activateTab', () => {
     expect(activateTab(root, 'g1', 'a')).toBe(root)
     expect(activateTab(root, 'g1', 'zz')).toBe(root)
     expect(activateTab(root, 'nope', 'a')).toBe(root)
+  })
+})
+
+describe('setSyncGroup (LW-097)', () => {
+  it('sets and clears the sync group of one group only', () => {
+    const root = threeGroups()
+    const next = setSyncGroup(root, 'g3', 'A')
+    expect(allGroups(next).map((g) => g.syncGroupId)).toEqual(allGroups(root).map((g) => (g.id === 'g3' ? 'A' : g.syncGroupId)))
+    expect(asGroup(findGroup(setSyncGroup(next, 'g3', null), 'g3')).syncGroupId).toBeNull()
+  })
+
+  it('returns root when unchanged or the id is unknown', () => {
+    const root = setSyncGroup(threeGroups(), 'g3', 'A')
+    expect(setSyncGroup(root, 'g3', 'A')).toBe(root)
+    expect(setSyncGroup(root, 'nope', 'A')).toBe(root)
   })
 })
 
