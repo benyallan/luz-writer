@@ -28,6 +28,22 @@ with SCAD. Newest batch first. Update it at the end of every batch, in a few lin
 
 ## Batches
 
+### Batch 73: 2026-12-29 (16:52 to 17:05), footnotes
+- **PRs:** #384 (1 code; +809 / -13)
+- **Cards closed:** LW-093; new: LW-339, LW-340 (from the review)
+- **Decisions:** the agent chose the card (a writer could not make a footnote); its other choices are listed in the PR
+- **Challenges and reviews:** #384 was approved at the first review.
+  - The text of a note is edited in a second editor whose document is the footnote itself, so the schema and the history of the
+    chapter also hold for it.
+  - The reviewer found four minor flaws in the real app: the focus lost after an Undo, a cursor left inside a hidden note, a lost
+    click, and a popover that does not follow the Inspector.
+  - 25 mutations by the author are caught; three survived at first and led to better tests. The reviewer tried 9 and one survived
+    (LW-340).
+- **Effort:** about 13 min of wall-clock time; 1 human prompt; 28 API calls since batch 72; output 63 k / cache write 0.55 M /
+  cache read 7.1 M
+- **Not verified:** the dark theme by eye; a printed PDF with notes; input methods; a physical mouse in the app itself; Windows and
+  macOS by hand; macOS on main for #384 when this was written (it passed for #382)
+
 ### Batch 72: 2026-12-29 (15:11 to 15:42), links and cross-references
 - **PRs:** #382 (1 code; +1421 / -79)
 - **Cards closed:** LW-095; new: LW-337, LW-338 (from the review)
