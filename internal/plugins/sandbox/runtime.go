@@ -308,6 +308,7 @@ func (r *Runtime) do(ctx context.Context, f frame) (json.RawMessage, error) {
 	defer timeout.Stop()
 	var (
 		replies  = make(chan reply, 1)
+		asking   bool // a method runs
 		errs     []error // of the methods, by number
 		cause    error   // why the job was cancelled
 		giveUp   <-chan time.Time
@@ -325,6 +326,11 @@ func (r *Runtime) do(ctx context.Context, f frame) (json.RawMessage, error) {
 		case m := <-r.frames:
 			switch m.Kind {
 			case kindHost:
+				if asking { // the script waits for the reply, so this is not our worker any more
+					r.Close()
+					continue
+				}
+				asking = true
 				go func() { replies <- r.runMethod(hostCtx, m) }()
 			case kindDone:
 				if m.Error != nil && codes[m.Error.Code] == ErrMemory {
@@ -333,6 +339,7 @@ func (r *Runtime) do(ctx context.Context, f frame) (json.RawMessage, error) {
 				return m.Value, r.jobError(m.Error, cause, errs)
 			}
 		case v := <-replies:
+			asking = false
 			out := frame{Kind: kindReply}
 			err := v.err
 			if err == nil && v.value != nil {

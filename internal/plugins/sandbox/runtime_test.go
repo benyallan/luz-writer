@@ -563,10 +563,28 @@ func TestRuntime_ProcessEnds(t *testing.T) {
 	ended(r)
 }
 
+// TestRuntime_TwoRequestsAtOnce: a process that does not follow the protocol is ended.
+func TestRuntime_TwoRequestsAtOnce(t *testing.T) {
+	started := make(chan struct{})
+	r := start(t, `function f() { luz.a.do() }`, Limits{},
+		namespace("a", plugins.PermWorkspaceRead, func(ctx context.Context, _ []json.RawMessage) (any, error) {
+			close(started)
+			<-ctx.Done()
+			return nil, nil
+		}))
+	go func() {
+		<-started
+		r.frames <- frame{Kind: kindHost, Name: "a", Method: "do"}
+	}()
+	if _, err := r.Call(context.Background(), "f"); !errors.Is(err, ErrClosed) {
+		t.Errorf("err = %v, want %v", err, ErrClosed)
+	}
+}
+
 func TestRuntime_TooLarge(t *testing.T) {
 	t.Parallel()
 	r := start(t, `function f(x) { return x === undefined ? "x".repeat(2e7) : 1 } function g() { luz.a.do("x".repeat(2e7)) }`,
-		Limits{}, namespace("a", plugins.PermWorkspaceRead, nothing))
+		Limits{CallTimeout: time.Minute}, namespace("a", plugins.PermWorkspaceRead, nothing))
 	if _, err := r.Call(context.Background(), "f", strings.Repeat("x", maxFrameBytes)); !errors.Is(err, errFrameTooLarge) {
 		t.Errorf("arguments: %v", err)
 	}
