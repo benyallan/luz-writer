@@ -97,6 +97,34 @@ func objectKeys(t *testing.T, raw []byte) []string {
 	return keys
 }
 
+// The frontend writes this session: a main window and a detached one that gave the same ids to their
+// groups and tabs (CompanionApp.spec.ts compares it). The prefix of the detached one keeps them apart.
+func TestSessionState_CompanionFixtureIsValid(t *testing.T) {
+	data, err := os.ReadFile(filepath.Join("testdata", "session_companion.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	decode := func(data []byte) (s WorkspaceSessionState) {
+		dec := json.NewDecoder(bytes.NewReader(data))
+		dec.DisallowUnknownFields()
+		if err := dec.Decode(&s); err != nil {
+			t.Fatal(err)
+		}
+		return s
+	}
+	s := decode(data)
+	if len(s.CompanionWindows) != 1 || s.Layout.Type != LayoutSplit || s.CompanionWindows[0].Layout.Type != LayoutSplit {
+		t.Fatalf("want a split in both windows: %s", data)
+	}
+	if err := s.Validate(); err != nil {
+		t.Error(err)
+	}
+	prefix := []byte(s.CompanionWindows[0].WindowID + ":")
+	if err := decode(bytes.ReplaceAll(data, prefix, nil)).Validate(); !errors.Is(err, ErrInvalidSession) {
+		t.Errorf("without the prefix: %v, want the ids refused", err)
+	}
+}
+
 func TestLayoutNode_MarshalEmitsOnlyVariantFields(t *testing.T) {
 	t.Run("split drops tab-group fields", func(t *testing.T) {
 		n := split("S", DirectionVertical, sizes(40, 60),
