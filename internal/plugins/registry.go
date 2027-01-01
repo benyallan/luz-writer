@@ -193,6 +193,10 @@ func (r *Registry) Install(ctx context.Context, src PluginSourceProvider, ref st
 	if err != nil {
 		return InstalledPluginInfo{}, err
 	}
+	remote, isRemote := src.(remoteSource)
+	if isRemote {
+		defer remote.Release(p)
+	}
 	if err := ctx.Err(); err != nil {
 		return InstalledPluginInfo{}, err
 	}
@@ -201,6 +205,11 @@ func (r *Registry) Install(ctx context.Context, src PluginSourceProvider, ref st
 		return InstalledPluginInfo{}, err
 	}
 	m := pkg.Manifest
+	if isRemote {
+		if err := remote.CheckPackage(ref, m); err != nil {
+			return InstalledPluginInfo{}, err
+		}
+	}
 	if err := ctx.Err(); err != nil {
 		return InstalledPluginInfo{}, err
 	}

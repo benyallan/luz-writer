@@ -11,3 +11,11 @@ type PluginSourceProvider interface {
 	ID() string
 	Fetch(ctx context.Context, ref string) (path string, err error)
 }
+
+// remoteSource is a source whose files are not from the user's own disk. Registry.Install calls
+// CheckPackage with the verified manifest before it installs anything, and Release when it no longer
+// needs the file.
+type remoteSource interface {
+	CheckPackage(ref string, m PluginManifest) error
+	Release(path string)
+}
