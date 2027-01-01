@@ -27,6 +27,8 @@ let decide: (id: string, accept: boolean) => void
 let listeners: Map<string, ((p: unknown) => void)[]>
 /** Every save fails. */
 let full = false
+/** Loads wait for it. */
+let slow: Promise<void> | null = null
 /** Runs once, during the next save. */
 let onSave: (() => void) | null = null
 let seq = 0
@@ -45,6 +47,7 @@ beforeEach(() => {
   calls = []
   full = false
   onSave = null
+  slow = null
   listeners = new Map()
   decide = (id) => {
     file.annotations = file.annotations.filter((a) => a.id !== id)
@@ -53,7 +56,10 @@ beforeEach(() => {
   setTransport({
     call: async <T>(method: string, args: unknown[]) => {
       calls.push({ method, args })
-      if (method.endsWith('LoadNodeDocument')) return stored() as T
+      if (method.endsWith('LoadNodeDocument')) {
+        await slow
+        return stored() as T
+      }
       if (method.endsWith('SaveNodeDocument')) {
         const during = onSave
         onSave = null
@@ -108,7 +114,7 @@ const emit = async (topic: string, payload: unknown, originWindowId = '') => {
 const page = () => [p(text('one '), at('at-b'), text('two three')), p(at('at-a'), text('four'))]
 
 describe('AnnotationsPanel', () => {
-  it('lists comments and pending suggestions in the order of the text, and those without a place last', async () => {
+  it('lists comments and pending suggestions in the order of the text, without those that have no place there', async () => {
     await open(page(), [
       annotation('lost'),
       annotation('a', { resolved: true }),
@@ -116,21 +122,23 @@ describe('AnnotationsPanel', () => {
       proposal('old', 'x', 'y', { status: 'accepted' }),
       proposal('no', 'x', 'y', { status: 'rejected' }),
     ])
-    expect(listed()).toEqual(['b', 'a', 'lost'])
+    expect(listed()).toEqual(['b', 'a'])
     expect(w.get('[data-testid="luz-toggle-annotations"]').text()).toBe('Annotations (1)')
     expect(w.get(item('b')).text()).toContain('why b')
     expect(w.get(item('b')).text()).toContain('org.ai')
     expect(w.get(item('a')).text()).toContain('body a')
     expect(w.get(item('a')).text()).toContain('resolved')
-    expect(w.findAll('[data-testid="luz-annotation-lost"]')).toHaveLength(1)
-    expect(w.find(`${item('lost')}[data-testid="luz-annotation-reveal"]`).exists()).toBe(false)
     expect(w.findAll('[data-testid="luz-proposal"]')).toHaveLength(1)
 
     // The anchor goes away with its paragraph.
     editor.commands.setTextSelection(1)
     editor.commands.deleteNode('paragraph')
     await flushPromises()
-    expect(listed()).toEqual(['a', 'lost', 'b'])
+    expect(listed()).toEqual(['a'])
+    expect(w.get('[data-testid="luz-toggle-annotations"]').text()).toBe('Annotations')
+    editor.commands.undo()
+    await flushPromises()
+    expect(listed()).toEqual(['b', 'a'])
   })
 
   it('shows what changes, and filters by layer', async () => {
@@ -199,7 +207,7 @@ describe('AnnotationsPanel', () => {
     expect(w.get('[data-testid="luz-proposal-problem"]').text()).toContain('Keep mine')
   })
 
-  it('Undo takes back an accepted change, and not what was typed before it', async () => {
+  it('Undo takes back an accepted change, and not what was typed before or after it', async () => {
     await open(page(), [proposal('b', 'two', '2')])
     decide = () => {
       file.annotations = []
@@ -207,6 +215,9 @@ describe('AnnotationsPanel', () => {
     }
     editor.commands.insertContentAt(1, 'typed ')
     await click('luz-proposal-accept')
+    expect(editor.getText()).toContain('typed one 2 three')
+    editor.commands.insertContentAt(editor.state.doc.firstChild!.nodeSize - 1, '!')
+    editor.commands.undo()
     expect(editor.getText()).toContain('typed one 2 three')
     editor.commands.undo()
     expect(editor.getText()).toContain('typed one two three')
@@ -231,6 +242,30 @@ describe('AnnotationsPanel', () => {
     expect(store.get('n1')!.dirty).toBe(true)
     expect(names()).not.toContain('ResolveAnnotationProposal')
     expect(w.get('[data-testid="luz-proposal-problem"]').text()).toContain('not saved yet')
+  })
+
+  it('waits for a change from another window before it asks', async () => {
+    await open(page(), [proposal('b', 'two', '2')])
+    file = { ...file, content: [p(text('new '), at('at-b'), text('two three'))], revision: 2 }
+    let loaded = () => {}
+    slow = new Promise((resolve) => (loaded = resolve))
+    await emit('document:updated', { nodeId: 'n1', revision: 2 }, 'w2')
+    let shown = ''
+    decide = () => { shown = editor.getText() }
+    await click('luz-proposal-accept')
+    expect(names()).not.toContain('ResolveAnnotationProposal')
+    loaded()
+    await flushPromises()
+    expect(shown).toContain('new two')
+  })
+
+  it('a suggestion without a status waits for a decision, and its text ends at what is not text', async () => {
+    const waiting = proposal('b', 'two three', '2')
+    Reflect.deleteProperty(waiting, 'status')
+    await open([p(at('at-b'), text('two'), { type: 'hardBreak' }, text(' three'))], [waiting])
+    expect(w.findAll('[data-testid="luz-proposal"]')).toHaveLength(1)
+    await w.get(item('b')).trigger('mouseenter')
+    expect(w.get('.luz-annotated').element.tagName).toBe('P')
   })
 
   it('takes one decision at a time', async () => {

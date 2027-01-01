@@ -1,18 +1,26 @@
 <script setup lang="ts">
-// The annotations of the chapter in this tab (LW-096): comments, and the suggestions of plugins that
-// wait for Accept or Reject. Go makes the decision; the text comes back through the documents store,
-// never from here.
+// The annotations of the chapter in this tab: the comments of the author, who writes them here
+// (LW-344), and the suggestions of plugins that wait for Accept or Reject (LW-096). Go makes that
+// decision; the text comes back through the documents store, never from here. An annotation whose
+// anchor is not in the text is not listed: Undo brings both back.
 import { computed, nextTick, onBeforeUnmount, ref, shallowRef, useTemplateRef, watch } from 'vue'
 import type { Transaction } from '@tiptap/pm/state'
 import type { Editor } from '@tiptap/vue-3'
 import { useLuzEvent, type ast } from '../../bridge'
-import { anchorPositions, highlight, placeOf } from '../../editor/annotations'
+import { anchorPositions, deleteAnchor, highlight, insertAnchor, placeOf } from '../../editor/annotations'
+import { newUlid } from '../../utils/ulid'
 import { scrollToPos } from '../../editor/revealAnchor'
 import { useDocumentsStore } from '../../stores/documents'
+import CommentForm from './CommentForm.vue'
 import ProposalItem from './ProposalItem.vue'
-import { isListed, isPending } from './list'
+import { isListed, isOwnComment, isPending, newComment } from './list'
 
-const props = defineProps<{ editor: Editor; nodeId: string }>()
+const props = defineProps<{
+  editor: Editor
+  nodeId: string
+  /** Names the edits of this tab in the store. */
+  sourceId: string
+}>()
 
 const documents = useDocumentsStore()
 const entry = computed(() => documents.get(props.nodeId))
@@ -28,8 +36,15 @@ watch(() => entry.value?.rev, () => {
 })
 
 const doc = shallowRef(props.editor.state.doc)
+/** Where the comment being written goes; null when there is none, -1 for the place of the cursor. */
+const draftAt = ref<number | null>(null)
 function onTransaction({ transaction }: { transaction: Transaction }): void {
-  if (transaction.docChanged) doc.value = props.editor.state.doc
+  if (!transaction.docChanged) return
+  doc.value = props.editor.state.doc
+  if (draftAt.value === null) return
+  const moved = transaction.mapping.mapResult(draftAt.value)
+  // Its text is gone, or the whole text came from elsewhere: then where the cursor is.
+  draftAt.value = moved.deletedAcross ? -1 : moved.pos
 }
 props.editor.on('transaction', onTransaction)
 
@@ -38,12 +53,9 @@ const anchors = computed(() => anchorPositions(doc.value))
 const all = computed<ast.Annotation[]>(() => {
   const stored = entry.value?.document?.annotations ?? []
   const ids = new Set(stored.map((a) => a.id))
-  const place = (a: ast.Annotation) => anchors.value.get(a.anchorId) ?? Infinity
   return [...stored, ...early.value.filter((a) => !ids.has(a.id))]
-    .filter(isListed)
-    .map((a) => ({ a, at: place(a) }))
-    .sort((x, y) => (x.at === y.at ? 0 : x.at - y.at))
-    .map(({ a }) => a)
+    .filter((a) => isListed(a) && anchors.value.has(a.anchorId))
+    .sort((x, y) => anchors.value.get(x.anchorId)! - anchors.value.get(y.anchorId)!)
 })
 
 const layers = computed(() => [...new Set(all.value.map((a) => a.layer))].sort())
@@ -100,6 +112,99 @@ function explain(error: { code: string; message: string }, accept: boolean): str
     : 'This cannot be rejected: it is no longer waiting for a decision.'
 }
 
+const forms = useTemplateRef<InstanceType<typeof CommentForm>[]>('forms')
+const draft = useTemplateRef<InstanceType<typeof CommentForm>>('draft')
+/** The comment whose text is being changed. */
+const editing = ref<string | null>(null)
+const noText = ref(false)
+
+/** Stores the comments that are still being written. */
+function flush(): void {
+  draft.value?.flush()
+  forms.value?.forEach((f) => f.flush())
+}
+onBeforeUnmount(documents.onBeforeFlush(flush))
+
+function backToText(): void {
+  props.editor.view.focus()
+}
+
+/** Starts a comment for the place `pos` of the text. */
+async function write(pos: number): Promise<void> {
+  layer.value = ''
+  // A form that is open and empty starts again, with the focus.
+  draftAt.value = null
+  await nextTick()
+  noText.value = false
+  draftAt.value = pos
+}
+
+function add(body: string, done: boolean): void {
+  const { state, view } = props.editor
+  const anchorId = newUlid()
+  const at = draftAt.value
+  const tr = insertAnchor(state, at === null || at < 0 ? state.selection.from : at, anchorId)
+  if (!tr) {
+    noText.value = true
+    return
+  }
+  draftAt.value = null
+  documents.annotate(props.nodeId, (now) => [...now, newComment(anchorId, body)], props.sourceId)
+  view.dispatch(tr)
+  if (done) backToText()
+}
+
+function cancel(): void {
+  draftAt.value = null
+  backToText()
+}
+
+function cancelEdit(): void {
+  editing.value = null
+  backToText()
+}
+
+function change(a: ast.Annotation, part: Partial<Pick<ast.Annotation, 'body' | 'resolved'>>): void {
+  documents.annotate(props.nodeId, (now) => now.map((x) => (x.id === a.id ? ({ ...x, ...part } as ast.Annotation) : x)), props.sourceId)
+}
+
+function rewrite(a: ast.Annotation, body: string, done: boolean): void {
+  editing.value = null
+  change(a, { body })
+  if (done) backToText()
+}
+
+/** Another comment being changed is stored first. */
+function startEdit(a: ast.Annotation): void {
+  forms.value?.forEach((f) => f.flush())
+  editing.value = a.id
+}
+
+/** Without its anchor a comment is not saved, and Undo brings it back. */
+function remove(a: ast.Annotation, e: MouseEvent): void {
+  // Not the second click of a double click: the next comment has come under the mouse by then.
+  if (e.detail > 1) return
+  const { state, view } = props.editor
+  const shared = documents.get(props.nodeId)?.document?.annotations?.some((x) => x.id !== a.id && x.anchorId === a.anchorId)
+  const tr = shared ? null : deleteAnchor(state, a.anchorId)
+  if (tr) view.dispatch(tr)
+  else documents.annotate(props.nodeId, (now) => now.filter((x) => x.id !== a.id), props.sourceId)
+  show(null)
+  backToText()
+}
+
+/** Shows the comment at an anchor of the text. */
+async function goTo(anchorId: string): Promise<void> {
+  layer.value = ''
+  await nextTick()
+  const a = all.value.find((x) => x.anchorId === anchorId && x.kind === 'comment' && !x.resolved)
+  const item = [...(panel.value?.querySelectorAll<HTMLElement>('[data-annotation-id]') ?? [])].find((el) => el.dataset.annotationId === a?.id)
+  item?.focus()
+  item?.scrollIntoView?.({ block: 'nearest' })
+}
+
+defineExpose({ flush, write, goTo })
+
 onBeforeUnmount(() => {
   props.editor.off('transaction', onTransaction)
   show(null)
@@ -137,17 +242,38 @@ onBeforeUnmount(() => {
       </select>
     </label>
 
+    <div
+      v-if="draftAt !== null"
+      class="luz-annotations__draft"
+    >
+      <strong>New comment</strong>
+      <CommentForm
+        ref="draft"
+        text=""
+        @save="add"
+        @cancel="cancel"
+      />
+      <p
+        v-if="noText"
+        class="luz-annotations__problem"
+        role="alert"
+      >
+        This chapter has no text where the comment could go.
+      </p>
+    </div>
+
     <p
-      v-if="shown.length === 0"
+      v-if="shown.length === 0 && draftAt === null"
       class="luz-annotations__hint"
       data-testid="luz-annotations-empty"
     >
-      No comments or suggestions in this chapter.
+      No comments or suggestions in this chapter. To write a comment, use Comment in the toolbar.
     </p>
-    <ul v-else>
+    <ul v-if="shown.length > 0">
       <li
         v-for="a in shown"
         :key="a.id"
+        tabindex="-1"
         data-testid="luz-annotation"
         :data-annotation-id="a.id"
         :class="{ 'luz-annotations__resolved': a.resolved }"
@@ -160,7 +286,6 @@ onBeforeUnmount(() => {
           <strong>{{ isPending(a) ? 'Suggestion' : 'Comment' }}</strong>
           <span class="luz-annotations__hint">{{ nameOf(a.layer) }}{{ a.resolved ? ' · resolved' : '' }}</span>
           <button
-            v-if="anchors.has(a.anchorId)"
             type="button"
             data-testid="luz-annotation-reveal"
             @click="reveal(a)"
@@ -168,15 +293,15 @@ onBeforeUnmount(() => {
             Show in text
           </button>
         </header>
+        <CommentForm
+          v-if="editing === a.id"
+          ref="forms"
+          :text="a.body"
+          @save="(body, done) => rewrite(a, body, done)"
+          @cancel="cancelEdit"
+        />
         <p
-          v-if="!anchors.has(a.anchorId)"
-          class="luz-annotations__hint"
-          data-testid="luz-annotation-lost"
-        >
-          Its place in the text was deleted.
-        </p>
-        <p
-          v-if="a.body"
+          v-else-if="a.body"
           class="luz-annotations__body"
         >
           {{ a.body }}
@@ -188,6 +313,32 @@ onBeforeUnmount(() => {
           :problem="problems.get(a.id)"
           @resolve="resolve(a, $event)"
         />
+        <div
+          v-if="isOwnComment(a) && editing !== a.id"
+          class="luz-annotations__actions"
+        >
+          <button
+            type="button"
+            data-testid="luz-comment-edit"
+            @click="startEdit(a)"
+          >
+            Edit
+          </button>
+          <button
+            type="button"
+            data-testid="luz-comment-resolve"
+            @click="change(a, { resolved: !a.resolved })"
+          >
+            {{ a.resolved ? 'Reopen' : 'Resolve' }}
+          </button>
+          <button
+            type="button"
+            data-testid="luz-comment-delete"
+            @click="remove(a, $event)"
+          >
+            Delete
+          </button>
+        </div>
       </li>
     </ul>
   </aside>
@@ -205,7 +356,8 @@ onBeforeUnmount(() => {
   font-size: 13px;
 }
 
-.luz-annotations:focus {
+.luz-annotations:focus,
+.luz-annotations li:focus {
   outline: none;
 }
 
@@ -237,7 +389,8 @@ onBeforeUnmount(() => {
   list-style: none;
 }
 
-.luz-annotations li {
+.luz-annotations li,
+.luz-annotations__draft {
   margin-bottom: 8px;
   padding: 8px;
   border: 1px solid var(--luz-border);
@@ -276,6 +429,26 @@ onBeforeUnmount(() => {
   margin: 4px 0;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
+}
+
+.luz-annotations__problem {
+  margin: 4px 0 0;
+  color: var(--luz-danger);
+}
+
+.luz-annotations__actions {
+  display: flex;
+  gap: 6px;
+  margin-top: 6px;
+}
+
+.luz-annotations__actions button {
+  padding: 2px 8px;
+  border: 1px solid var(--luz-border);
+  border-radius: 4px;
+  background: var(--luz-bg);
+  color: var(--luz-fg);
+  cursor: pointer;
 }
 
 .luz-annotations__resolved .luz-annotations__body {

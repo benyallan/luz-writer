@@ -116,6 +116,22 @@ export function docOf(document: ast.NodeDocument): DocJSON {
   return toRaw(document).doc as unknown as DocJSON
 }
 
+/**
+ * The annotations whose anchor is in the text. The others stay in the entry, where Undo may bring
+ * their anchor back, but are not saved: Go refuses a document that has one (LW-344).
+ */
+export function placedAnnotations(document: ast.NodeDocument): ast.Annotation[] {
+  const { annotations } = toRaw(document)
+  if (!annotations?.length) return annotations ?? []
+  const anchors = new Set<unknown>()
+  const walk = (node: DocJSON): void => {
+    if (node.type === 'annotationAnchor') anchors.add(node.attrs?.id)
+    node.content?.forEach(walk)
+  }
+  walk(docOf(document))
+  return annotations.filter((a) => anchors.has(a.anchorId))
+}
+
 export const useDocumentsStore = defineStore('documents', () => {
   const entries = reactive(new Map<string, DocumentEntry>())
   const internals = new Map<string, Internal>()
@@ -285,10 +301,20 @@ export const useDocumentsStore = defineStore('documents', () => {
 
   /** Records an edit made by editor `sourceId` and schedules the save. */
   function update(nodeId: string, doc: DocJSON, sourceId: string): void {
+    edit(nodeId, { doc: doc as unknown as ast.Node }, sourceId)
+  }
+
+  /** Changes the annotations of a node, as an edit made by editor `sourceId` (LW-344). */
+  function annotate(nodeId: string, change: (now: ast.Annotation[]) => ast.Annotation[], sourceId: string): void {
+    const document = entries.get(nodeId)?.document
+    if (document) edit(nodeId, { annotations: change(toRaw(document).annotations ?? []) }, sourceId)
+  }
+
+  function edit(nodeId: string, part: Partial<Pick<ast.NodeDocument, 'doc' | 'annotations'>>, sourceId: string): void {
     const entry = entries.get(nodeId)
     if (!entry?.document || entry.status !== 'ready') return
     const i = internal(nodeId)
-    entry.document = { ...entry.document, doc: doc as unknown as ast.Node } as ast.NodeDocument
+    entry.document = { ...toRaw(entry.document), ...part } as ast.NodeDocument
     entry.dirty = true
     entry.rev += 1
     entry.source = sourceId
@@ -323,7 +349,7 @@ export const useDocumentsStore = defineStore('documents', () => {
       if (entries.get(nodeId) !== entry || !entry.dirty || !entry.document || entry.conflict) return
       const edits = i.edits
       // Not the reactive proxy, which would lose an attr named "hasOwnProperty" (see docOf).
-      const document = toRaw(entry.document)
+      const document = { ...toRaw(entry.document), annotations: placedAnnotations(entry.document) } as ast.NodeDocument
       let failed = false
       entry.saving = true
       const run = (async () => {
@@ -591,7 +617,7 @@ export const useDocumentsStore = defineStore('documents', () => {
     return find(workspace.manifest?.tree ?? [])?.title ?? nodeId
   }
 
-  return { entries, acquire, release, update, flush, flushAll, onBeforeFlush, unsaved, keepMine, loadTheirs, resolveProposal, get }
+  return { entries, acquire, release, update, annotate, flush, flushAll, onBeforeFlush, unsaved, keepMine, loadTheirs, resolveProposal, get }
 })
 
 if (import.meta.hot) import.meta.hot.accept(acceptHMRUpdate(useDocumentsStore, import.meta.hot))
