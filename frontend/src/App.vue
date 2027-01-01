@@ -86,7 +86,8 @@ watch(closing, (now) => (modalsCovered.value = now), { flush: 'sync' })
 // The inert shell loses the focus: give it back when the author stays.
 let focused: Element | null = null
 watch(closing, (now) => {
-  if (now) focused = document.activeElement
+  // The settings close, and what had the focus there is gone with them.
+  if (now) focused = settingsButton.value ?? document.activeElement
   else if (focused instanceof HTMLElement) void nextTick(() => (focused as HTMLElement).focus())
 }, { flush: 'sync' })
 

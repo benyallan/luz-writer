@@ -191,6 +191,16 @@ describe('NodeEditorTab', () => {
     }
   })
 
+  it('a tab that is closed before it has its text no longer waits for the focus (LW-336)', async () => {
+    const layout = useLayoutStore()
+    const [first, second] = [openChapter({ id: 'n1', title: 'One' }, true), openChapter({ id: 'n2', title: 'Two' }, true)]
+    await nextTick()
+    layout.close(layout.focusedGroupId, first)
+    await nextTick()
+    expect([first, second].map(wantsFocus)).toEqual([false, true])
+    layout.close(layout.focusedGroupId, second)
+  })
+
   it('loses nothing typed in the Inspector when the author does not leave the field first (LW-094)', async () => {
     const w = mountTab('t-draft')
     await flushPromises()
