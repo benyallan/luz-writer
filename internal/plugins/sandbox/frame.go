@@ -12,10 +12,19 @@ import (
 // maxFrameBytes bounds one frame, and so the arguments and the result of a call.
 const maxFrameBytes = 32 << 20
 
+const (
+	// maxValues bounds the values in the result of a call. A Go value takes much more memory than its
+	// JSON: {} takes 2 bytes there, and over 100 as a map.
+	maxValues = 200_000
+	// maxArgs bounds the arguments of a method, for the same reason.
+	maxArgs = 64
+)
+
 var (
 	errFrameTooLarge = fmt.Errorf("sandbox: more than %d MiB in one message", maxFrameBytes>>20)
 	// errTooDeep: encoding/json refuses more than 10000 levels.
 	errTooDeep = errors.New("sandbox: a value is nested too deep")
+	errTooMany = fmt.Errorf("sandbox: more than %d values in a result, or %d arguments of a method", maxValues, maxArgs)
 )
 
 // The kinds of frames. The app runs one job at a time: it sends start or call, answers each host frame
@@ -60,7 +69,7 @@ type errorFrame struct {
 
 var codes = map[string]error{
 	"cancelled": errCancelled, "memory": ErrMemory, "stack": ErrStackDepth, "no-function": ErrNoFunction, "pending": ErrPending,
-	"too-large": errFrameTooLarge, "too-deep": errTooDeep,
+	"too-large": errFrameTooLarge, "too-deep": errTooDeep, "too-many": errTooMany,
 }
 
 // errCancelled is the error of a job after a cancel frame. The app knows why it sent it.
@@ -84,14 +93,19 @@ func toErrorFrame(err error) *errorFrame {
 	return &errorFrame{Message: cut(err.Error())}
 }
 
-// encodeFrame returns the bytes of f, with its length.
+// encodeFrame returns the bytes of f, with its length. All JSON in f is valid, so the only errors are
+// errTooDeep and errFrameTooLarge.
 func encodeFrame(f frame) ([]byte, error) {
 	b, err := marshal(f)
 	if err != nil {
-		return nil, err
+		return nil, errTooDeep
 	}
 	if len(b) > maxFrameBytes {
 		return nil, errFrameTooLarge
+	}
+	// marshal counts the levels of each value alone, and readFrame those of the whole frame.
+	if !json.Valid(b) {
+		return nil, errTooDeep
 	}
 	return append(binary.BigEndian.AppendUint32(nil, uint32(len(b))), b...), nil
 }
@@ -105,6 +119,24 @@ func marshal(v any) (json.RawMessage, error) {
 		return nil, err
 	}
 	return bytes.TrimSuffix(b.Bytes(), []byte("\n")), nil
+}
+
+// tooManyValues tells whether the valid JSON b has more than maxValues values.
+func tooManyValues(b []byte) bool {
+	n := 1
+	for i := 0; i < len(b); i++ {
+		switch b[i] {
+		case '[', '{', ',':
+			n++
+		case '"':
+			for i++; i < len(b) && b[i] != '"'; i++ {
+				if b[i] == '\\' {
+					i++
+				}
+			}
+		}
+	}
+	return n > maxValues
 }
 
 func readFrame(r io.Reader) (f frame, err error) {

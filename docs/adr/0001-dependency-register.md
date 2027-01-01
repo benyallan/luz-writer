@@ -196,7 +196,10 @@ adopted and stays a fallback that needs an ADR amendment.
   - Endless loops and recursion and slow regular expressions only end the call. A script that keeps too
     much memory or does not stop, or a crash, ends the process.
   - The process limits its own memory: `RLIMIT_DATA` on Linux, a Job Object on Windows. macOS has no such
-    limit (ADR-0002 §5). There only the time limit of a call ends a script that asks for a lot at once.
+    limit (ADR-0002 §5). The process also measures its memory every 10 ms during a call, on every system,
+    and ends when it has too much (LW-354).
+  - The app refuses a result with more than 200,000 values: a small JSON text can take much more memory
+    once decoded.
   - The process has the rights of the user. What keeps the script from files and the network is goja,
     not the system.
 
