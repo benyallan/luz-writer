@@ -329,6 +329,7 @@ describe('App', () => {
       expect(modalsCovered.value).toBe(true)
       expect(find('luz-quit-dialog').text()).toContain('Typesetting defaults: there are changes to save or revert in the Settings')
       await escape()
+      expect(document.activeElement).toBe(find('luz-open-settings').element)
 
       await find('luz-open-settings').trigger('click')
       useWorkspaceStore().manifest = null

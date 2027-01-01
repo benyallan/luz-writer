@@ -1,10 +1,10 @@
 // Opens a chapter in the focused pane, with the cursor in its text when asked (LW-334). The text may
 // come later, so the request waits here, by tab id, until the tab can take the focus.
-import { shallowReactive } from 'vue'
+import { shallowReactive, watch } from 'vue'
 import type { NodeItem } from '../types/manifest'
 import { requestAnchor } from '../editor/revealAnchor'
 import { useLayoutStore } from '../stores/layout'
-import { findGroup } from './ops'
+import { allGroups, findGroup } from './ops'
 
 /** By tab id: what had the focus when the text was asked for. */
 const wanted = shallowReactive(new Map<string, Element | null>())
@@ -19,7 +19,12 @@ export function openChapter(node: Pick<NodeItem, 'id' | 'title'>, focus = false)
   layout.open({ id, kind: 'node-editor', targetId: node.id, title: node.title, pinned: false })
   // The pane may have shown the chapter already, in a tab with another id.
   const active = findGroup(layout.root, layout.focusedGroupId)?.activeTabId ?? id
-  if (focus) wanted.set(active, document.activeElement)
+  if (focus) {
+    wanted.set(active, document.activeElement)
+    const waits = () => wanted.has(active) && allGroups(layout.root).some((g) => g.tabs.some((t) => t.id === active))
+    // A tab that is closed before its text comes takes the request with it.
+    watch(waits, () => wanted.delete(active), { once: true })
+  }
   return active
 }
 
