@@ -371,6 +371,9 @@ func TestServer_AddressWorksOnce(t *testing.T) {
 	if code, _, body := get(t, b, plain+id, nil); code != http.StatusOK || body != "<title>Luz</title>" {
 		t.Errorf("reload: %d %q", code, body)
 	}
+	if code, _, _ := get(t, browser(t), plain+id, nil); code != http.StatusUnauthorized {
+		t.Errorf("no token and no cookie: %d, want 401", code)
+	}
 	if code, _, _ := get(t, b, plain+other, nil); code != http.StatusUnauthorized {
 		t.Errorf("the cookie of one window for the page of another: %d, want 401", code)
 	}
