@@ -28,6 +28,21 @@ with SCAD. Newest batch first. Update it at the end of every batch, in a few lin
 
 ## Batches
 
+### Batch 90: 2027-01-01 (19:47 to 20:02), what plugins add to the app, and the marketplace client
+- **PRs:** #425 (code; +615) and #426 (code; +371), both merged by the reviewer; #424 (telemetry) was merged by the user's decision
+- **Cards closed:** LW-064, LW-070; no new card: five small findings went to LW-081, which will connect both parts
+- **Challenges and reviews:** both approved at the first review.
+  - LW-064: the signature of a package says who made it, not that it is the one that was asked for. The registry now compares both
+    before it installs anything.
+  - LW-070: the card and the manifest give two forms of a role name. The manifest was already checked and tested, so it won.
+  - The author wrote in both PRs that all tests pass before the full local run had finished: it had hit a time limit and printed
+    nothing. The author told the reviewer not to rely on it, and repeated the run, which passed.
+  - The merge of #424 was left to a waiting task that did nothing. The author saw this when checking the result, and merged it then.
+  - Deliberate faults by the author: 17, 16 caught. The other only makes a refusal come later.
+- **Effort:** about 15 min of wall-clock time; 1 human prompt; 31 API calls since batch 89; output 55 k / cache write 0.44 M /
+  cache read 9.5 M
+- **Not verified:** nothing in the app uses either part yet, and the address of the real marketplace is not decided
+
 ### Batch 89: 2027-01-01 (19:27 to 19:46), limits on the memory that a plugin costs
 - **PRs:** #423 (code and ADR-0001; +192 / -41), merged by the user's decision; #422 (telemetry) was merged by the user's decision
   before it
