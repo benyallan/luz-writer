@@ -140,6 +140,20 @@ describe('usePluginsStore (LW-102)', () => {
     expect(s.notice).toBe('Psalms was removed.')
   })
 
+  it('keeps the question while its answer is on the way', async () => {
+    list = [plugin({ permissions: ['workspace:read'] })]
+    const s = await loaded()
+    let end!: () => void
+    handlers.SetPluginEnabled = () => new Promise<void>((r) => (end = r))
+    await s.enable('org.a')
+    const answer = s.approve()
+    s.cancel()
+    expect(s.question).not.toBeNull()
+    end()
+    await answer
+    expect(s.question).toBeNull()
+  })
+
   it('searches page by page, and a late answer does not replace a newer one', async () => {
     const entry = (id: string) => ({ id, name: id, latestVersion: '1.0.0' })
     const s = usePluginsStore()
