@@ -28,6 +28,26 @@ with SCAD. Newest batch first. Update it at the end of every batch, in a few lin
 
 ## Batches
 
+### Batches 81 and 82: 2027-01-01 (13:55 to 14:43), the address of a detached window, and small old cards
+- **PRs:** #401 to #405 (4 code, 1 tests only; +615 / -88); #401 was still open when this was written
+- **Cards closed:** LW-347 (batch 81); LW-287, LW-235, LW-232 (batch 82); LW-332 waits for #401; new: LW-348 (from the review)
+- **Decisions:** asked of the user in #401: a detached window whose page never connects closes after 2 minutes, a new case of
+  `companion:closed` (D-51)
+- **Challenges and reviews:** 4 of 5 approved at the first review.
+  - #401 was escalated. The author had read the contract as unchanged, because the form of the calls is the same. The reviewer
+    showed that one line says when an event is sent, and that this had changed.
+  - LW-287 asked what happens to a quit while the folder dialog is open. A run of the real app answered it in a minute: the quit
+    waits for the dialog. The fix removed more code than it added to the app.
+  - LW-232 was already solved by a later card. Only the check between the two languages was missing.
+  - For LW-347 the reviewer compared the old and the new code on 60,000 random documents: 3,700 wrong answers are now right or
+    dropped, 143 right ones are now dropped, and 9 right ones are now wrong.
+  - Rules that exist in Go and in TypeScript are now tested with one shared file in two more places (image paths, session).
+  - Deliberate faults by the author: 38. Two in #401 were not caught at first, one of them found by the reviewer.
+- **Effort:** about 48 min of wall-clock time; 2 human prompts; 79 API calls since batch 80; output 109 k / cache write 1.02 M /
+  cache read 18.7 M
+- **Not verified:** the menu item "Move to new window" in the real app for #401 (the test called its function; Firefox was real);
+  #402 and #404 in the real app; #403 on Windows and macOS by hand; macOS on main for #402 to #405 when this was written
+
 ### Batches 78 to 80: 2027-01-01 (13:08 to 13:52), comments, text from another window, and quitting
 - **PRs:** #393 to #399 (6 code, 1 tests only; +1006 / -72)
 - **Cards closed:** LW-345, LW-346 (batch 78); LW-335, LW-336, LW-342 (batch 79); LW-328, LW-338 (batch 80); new: LW-347 (from the
