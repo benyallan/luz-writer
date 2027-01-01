@@ -5,8 +5,9 @@ import { shallowReactive } from 'vue'
  *  when it is maximized, moved, or shows this tab again (LW-330). */
 const selections = new Map<string, { from: number; to: number }>()
 
-/** The tabs whose Inspector is open, for the same reason. */
-const inspected = shallowReactive(new Set<string>())
+/** The panel that is open next to the text of each tab, for the same reason. */
+type Side = 'inspector' | 'annotations'
+const sides = shallowReactive(new Map<string, Side>())
 </script>
 
 <script setup lang="ts">
@@ -16,6 +17,7 @@ const inspected = shallowReactive(new Set<string>())
 import { computed, nextTick, onBeforeUnmount, shallowRef, useTemplateRef, watch } from 'vue'
 import { ToolbarButton } from 'reka-ui'
 import { Editor, EditorContent } from '@tiptap/vue-3'
+import { closeHistory } from '@tiptap/pm/history'
 import { TextSelection, type EditorState, type Transaction } from '@tiptap/pm/state'
 import type { Node as PMNode, ResolvedPos } from '@tiptap/pm/model'
 import type { EditorView } from '@tiptap/pm/view'
@@ -29,6 +31,9 @@ import { useAnchorsStore } from '../../stores/anchors'
 import { findChapter, openAt, takeFocus, wantsFocus } from '../../layout/openChapter'
 import { insertFootnote, openFootnotePlugin, selectedFootnote } from '../../editor/commands/footnote'
 import type { TabComponentProps } from '../layout/tabRegistry'
+import { highlightPlugin } from '../../editor/annotations'
+import AnnotationsPanel from '../annotations/AnnotationsPanel.vue'
+import { isPending } from '../annotations/list'
 import InspectorPanel from '../inspector/InspectorPanel.vue'
 import CrossRefDialog from './CrossRefDialog.vue'
 import EditorToolbar from './EditorToolbar.vue'
@@ -126,6 +131,8 @@ function applyContent(ed: Editor, content: DocJSON): void {
   const { doc: old, selection: { from, to } } = ed.state
   applying = true
   try {
+    // One Undo takes back this change only, not what the author has just typed too.
+    ed.view.dispatch(closeHistory(ed.state.tr))
     ed.commands.setContent(toEditorContent(content), false)
     const move = moveOf(old, ed.state.doc)
     select(ed, move(from), move(to))
@@ -149,6 +156,7 @@ watch(
     if (!editor.value) {
       editor.value = createEditor(content)
       editor.value.registerPlugin(brokenRefsPlugin(anchors.isBroken))
+      editor.value.registerPlugin(highlightPlugin())
       // First, or Enter splits the paragraph.
       editor.value.registerPlugin(openFootnotePlugin(showFootnote), (own, others) => [own, ...others])
       const last = selections.get(selectionKey)
@@ -235,7 +243,8 @@ function closeDialog(change?: (state: EditorState) => Transaction): void {
   void nextTick(() => !view.isDestroyed && view.focus()) // no longer inert
 }
 
-const inspecting = computed<boolean>(() => inspected.has(selectionKey))
+const side = computed(() => sides.get(selectionKey))
+const pending = computed(() => entry.document?.annotations?.filter(isPending).length ?? 0)
 
 const inspector = useTemplateRef<InstanceType<typeof InspectorPanel>>('inspector')
 
@@ -245,9 +254,10 @@ function onMouseDown(e: MouseEvent): void {
   if (!(e.target as Element).closest('[data-testid="luz-inspector"]')) inspector.value?.flush()
 }
 
-function toggleInspector(): void {
+function toggle(panel: Side): void {
   inspector.value?.flush()
-  if (!inspected.delete(selectionKey)) inspected.add(selectionKey)
+  if (side.value === panel) sides.delete(selectionKey)
+  else sides.set(selectionKey, panel)
 }
 
 const state = computed<string>(() => {
@@ -289,11 +299,21 @@ onBeforeUnmount(() => {
       <template #end>
         <ToolbarButton
           class="luz-node-editor__inspect"
+          data-testid="luz-toggle-annotations"
+          title="Comments, and suggestions of plugins"
+          :aria-pressed="side === 'annotations'"
+          @mousedown.prevent
+          @click="toggle('annotations')"
+        >
+          Annotations{{ pending ? ` (${pending})` : '' }}
+        </ToolbarButton>
+        <ToolbarButton
+          class="luz-node-editor__inspect"
           data-testid="luz-toggle-inspector"
           title="Properties of the paragraph and of the selected text"
-          :aria-pressed="inspecting"
+          :aria-pressed="side === 'inspector'"
           @mousedown.prevent
-          @click="toggleInspector"
+          @click="toggle('inspector')"
         >
           Properties
         </ToolbarButton>
@@ -357,11 +377,16 @@ onBeforeUnmount(() => {
         @close="noteId = null"
       />
       <InspectorPanel
-        v-if="inspecting"
+        v-if="side === 'inspector'"
         ref="inspector"
         :editor="editor"
         @edit="openDialog($event)"
         @navigate="navigate"
+      />
+      <AnnotationsPanel
+        v-if="side === 'annotations'"
+        :editor="editor"
+        :node-id="nodeId"
       />
     </div>
 
@@ -499,6 +524,10 @@ onBeforeUnmount(() => {
 .luz-node-editor__scroll :deep(.luz-node-editor__content .luz-broken-ref) {
   background: color-mix(in srgb, var(--luz-danger) 15%, transparent);
   text-decoration: underline wavy var(--luz-danger);
+}
+
+.luz-node-editor__scroll :deep(.luz-annotated) {
+  background: color-mix(in srgb, var(--luz-accent) 25%, transparent);
 }
 
 .luz-node-editor__scroll :deep(.luz-footnote) {

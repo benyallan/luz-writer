@@ -124,6 +124,11 @@ export const useDocumentsStore = defineStore('documents', () => {
     if (!isDocumentUpdated(payload)) return
     // A same-window echo reaching here (e.g. relayed) is ignored too.
     if (payload.originWindowId !== undefined && payload.originWindowId === windowId) return
+    changedElsewhere(payload)
+  })
+
+  /** The file of a node was changed, not by a save of this store. */
+  function changedElsewhere(payload: { nodeId: string; revision: number }): void {
     const entry = entries.get(payload.nodeId)
     if (!entry) return
     const i = internal(payload.nodeId)
@@ -138,7 +143,7 @@ export const useDocumentsStore = defineStore('documents', () => {
       return
     }
     void load(payload.nodeId)
-  })
+  }
 
   function internal(nodeId: string): Internal {
     let i = internals.get(nodeId)
@@ -395,6 +400,33 @@ export const useDocumentsStore = defineStore('documents', () => {
   }
 
   /**
+   * Accepts or rejects a plugin's suggestion (LW-096); resolves to the error when it was refused. Go
+   * changes the file, so the text on screen is saved first, and the new one comes like a change made
+   * in another window: the event about it is this window's own echo, which nobody gets.
+   */
+  async function resolveProposal(nodeId: string, proposalId: string, accept: boolean): Promise<BridgeError | null> {
+    await flush(nodeId)
+    // The last keys may reach the store while that save runs: it leaves them to the debounce.
+    if (entries.get(nodeId)?.dirty) await flush(nodeId)
+    await internals.get(nodeId)?.loading
+    const entry = entries.get(nodeId)
+    if (!entry || entry.dirty || entry.conflict) {
+      const message = entry?.conflict
+        ? 'This text was changed in another window: choose Keep mine or Load theirs first.'
+        : 'This text is not saved yet. Try again when it is.'
+      return { code: 'ERR_REVISION_CONFLICT', message }
+    }
+    try {
+      const { revision } = await DocumentBridge.ResolveAnnotationProposal(nodeId, proposalId, accept, windowId)
+      changedElsewhere({ nodeId, revision })
+      await internals.get(nodeId)?.loading
+      return null
+    } catch (e) {
+      return toBridgeError(e)
+    }
+  }
+
+  /**
    * Waits, at most RELOAD_WAIT_MS, until no remote reload of the node runs; false when one is
    * still running then. Saving held-back edits before a reload decides (replace, or conflict)
    * would write them over the remote version (LW-217, LW-227).
@@ -559,7 +591,7 @@ export const useDocumentsStore = defineStore('documents', () => {
     return find(workspace.manifest?.tree ?? [])?.title ?? nodeId
   }
 
-  return { entries, acquire, release, update, flush, flushAll, onBeforeFlush, unsaved, keepMine, loadTheirs, get }
+  return { entries, acquire, release, update, flush, flushAll, onBeforeFlush, unsaved, keepMine, loadTheirs, resolveProposal, get }
 })
 
 if (import.meta.hot) import.meta.hot.accept(acceptHMRUpdate(useDocumentsStore, import.meta.hot))
