@@ -259,6 +259,19 @@ describe('NodeEditorTab', () => {
     expect(p.content!.at(-1)).toEqual({ type: 'hardBreak', attrs: { page: true } })
   })
 
+  it('what is typed in one pane is few Undo steps in the other, like there', async () => {
+    const [a, b] = [mountTab('t1'), mountTab('t2', 'g2')]
+    await flushPromises()
+    const ed = (w: VueWrapper) => (w.get('.ProseMirror').element as HTMLElement & { editor: Editor }).editor
+    for (const c of 'typed') {
+      ed(a).commands.insertContentAt(ed(a).state.doc.content.size - 1, c)
+      await nextTick()
+    }
+    expect(text(b)).toBe('Hello worldtyped')
+    ed(b).commands.undo()
+    expect(text(b)).toBe('Hello world')
+  })
+
   it('two panes on one node share the entry and mirror each other\'s edits', async () => {
     const a = mountTab('t1', 'g1')
     const b = mountTab('t2', 'g2')

@@ -25,13 +25,13 @@ import { createSchemaExtensions, fromEditorContent, toEditorContent, type CrossR
 import { brokenRefsPlugin, checkRefs, linkAt, removeLink, setLink, type LinkName, type LinkTarget } from '../../editor/links'
 import { hasAnchorRequest, placeOfCursor, revealAnchor, scrollToAnchor, scrollToPos, takeAnchor } from '../../editor/revealAnchor'
 import { useSyncGroup } from '../../composables/useSyncGroup'
-import { docOf, useDocumentsStore, type DocJSON } from '../../stores/documents'
+import { docOf, placedAnnotations, useDocumentsStore, type DocJSON } from '../../stores/documents'
 import { useWorkspaceStore } from '../../stores/workspace'
 import { useAnchorsStore } from '../../stores/anchors'
 import { findChapter, openAt, takeFocus, wantsFocus } from '../../layout/openChapter'
 import { insertFootnote, openFootnotePlugin, selectedFootnote } from '../../editor/commands/footnote'
 import type { TabComponentProps } from '../layout/tabRegistry'
-import { highlightPlugin } from '../../editor/annotations'
+import { checkComments, commentMarksPlugin, commentPlace, highlightPlugin } from '../../editor/annotations'
 import AnnotationsPanel from '../annotations/AnnotationsPanel.vue'
 import { isPending } from '../annotations/list'
 import InspectorPanel from '../inspector/InspectorPanel.vue'
@@ -131,9 +131,12 @@ function applyContent(ed: Editor, content: DocJSON): void {
   const { doc: old, selection: { from, to } } = ed.state
   applying = true
   try {
-    // One Undo takes back this change only, not what the author has just typed too.
-    ed.view.dispatch(closeHistory(ed.state.tr))
+    // One Undo takes back a text that Go sent, and nothing that is typed just before or after it. The
+    // keys of another pane come one by one, and join like those typed here.
+    const fromGo = entry.source === ''
+    if (fromGo) ed.view.dispatch(closeHistory(ed.state.tr))
     ed.commands.setContent(toEditorContent(content), false)
+    if (fromGo) ed.view.dispatch(closeHistory(ed.state.tr))
     const move = moveOf(old, ed.state.doc)
     select(ed, move(from), move(to))
   } finally {
@@ -157,6 +160,7 @@ watch(
       editor.value = createEditor(content)
       editor.value.registerPlugin(brokenRefsPlugin(anchors.isBroken))
       editor.value.registerPlugin(highlightPlugin())
+      editor.value.registerPlugin(commentMarksPlugin(hasOpenComment, showComment))
       // First, or Enter splits the paragraph.
       editor.value.registerPlugin(openFootnotePlugin(showFootnote), (own, others) => [own, ...others])
       const last = selections.get(selectionKey)
@@ -244,7 +248,34 @@ function closeDialog(change?: (state: EditorState) => Transaction): void {
 }
 
 const side = computed(() => sides.get(selectionKey))
-const pending = computed(() => entry.document?.annotations?.filter(isPending).length ?? 0)
+const pending = computed(() => (entry.document ? placedAnnotations(entry.document).filter(isPending).length : 0))
+
+const annotations = useTemplateRef<InstanceType<typeof AnnotationsPanel>>('annotations')
+
+/** Opens the annotations, with a new comment for the place of the cursor. */
+async function addComment(): Promise<void> {
+  inspector.value?.flush()
+  annotations.value?.flush()
+  const place = editor.value && commentPlace(editor.value.state)
+  if (place === null) return
+  sides.set(selectionKey, 'annotations')
+  await nextTick()
+  annotations.value?.write(place)
+}
+
+function hasOpenComment(anchorId: string): boolean {
+  return entry.document?.annotations?.some((a) => a.anchorId === anchorId && a.kind === 'comment' && !a.resolved) ?? false
+}
+
+async function showComment(anchorId: string): Promise<void> {
+  inspector.value?.flush()
+  sides.set(selectionKey, 'annotations')
+  await nextTick()
+  annotations.value?.goTo(anchorId)
+}
+
+// As text: a reload of the same comments changes nothing.
+watch(() => entry.document?.annotations?.filter((a) => hasOpenComment(a.anchorId)).map((a) => a.anchorId).join('\n'), () => editor.value?.view.dispatch(checkComments(editor.value.state)))
 
 const inspector = useTemplateRef<InstanceType<typeof InspectorPanel>>('inspector')
 
@@ -256,6 +287,7 @@ function onMouseDown(e: MouseEvent): void {
 
 function toggle(panel: Side): void {
   inspector.value?.flush()
+  annotations.value?.flush()
   if (side.value === panel) sides.delete(selectionKey)
   else sides.set(selectionKey, panel)
 }
@@ -270,6 +302,7 @@ const state = computed<string>(() => {
 onBeforeUnmount(() => {
   footnote.value?.leave(false)
   inspector.value?.flush()
+  annotations.value?.flush()
   if (editor.value) {
     const { from, to } = editor.value.state.selection
     selections.set(selectionKey, { from, to })
@@ -295,6 +328,7 @@ onBeforeUnmount(() => {
       :state="state"
       @link="openDialog($event)"
       @footnote="openFootnote"
+      @comment="addComment"
     >
       <template #end>
         <ToolbarButton
@@ -385,8 +419,10 @@ onBeforeUnmount(() => {
       />
       <AnnotationsPanel
         v-if="side === 'annotations'"
+        ref="annotations"
         :editor="editor"
         :node-id="nodeId"
+        :source-id="sourceId"
       />
     </div>
 
@@ -528,6 +564,23 @@ onBeforeUnmount(() => {
 
 .luz-node-editor__scroll :deep(.luz-annotated) {
   background: color-mix(in srgb, var(--luz-accent) 25%, transparent);
+}
+
+.luz-node-editor__scroll :deep(.luz-comment-mark) {
+  display: inline-block;
+  box-sizing: border-box;
+  width: 9px;
+  height: 8px;
+  margin: 0 1px;
+  border: 1px solid var(--luz-accent);
+  border-radius: 3px 3px 3px 0;
+  background: color-mix(in srgb, var(--luz-accent) 40%, transparent);
+  vertical-align: super;
+  cursor: pointer;
+}
+
+.luz-node-editor__scroll :deep(.luz-comment-mark:hover) {
+  background: var(--luz-accent);
 }
 
 .luz-node-editor__scroll :deep(.luz-footnote) {
