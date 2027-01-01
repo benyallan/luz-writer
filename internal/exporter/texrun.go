@@ -668,6 +668,13 @@ func (p *texPass) runPass(ctx context.Context, pass int) (string, error) {
 	var ee *exec.ExitError
 	if errors.As(runErr, &ee) {
 		diag := firstLogError(log)
+		var status *engines.StatusError
+		if diag == "" && errors.As(runErr, &status) {
+			diag = fmt.Sprintf("the engine %s (0x%X)", status.Reason, status.Code)
+			if status.NotLoaded {
+				diag += ". Repair or install the TeX distribution again"
+			}
+		}
 		if diag == "" {
 			diag = fmt.Sprintf("the engine stopped with exit code %d", ee.ExitCode())
 		}

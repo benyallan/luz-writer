@@ -9,6 +9,7 @@ import (
 	"io"
 	"math/rand/v2"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -766,6 +767,38 @@ func TestRunTex_MissingMemoryLimitIsReported(t *testing.T) {
 	}
 	if res.Limits.AddressSpaceBytes != 0 {
 		t.Errorf("reported memory limit %d, want 0", res.Limits.AddressSpaceBytes)
+	}
+}
+
+// What Windows says of an engine that it ended (LW-352).
+func TestRunTex_StatusError(t *testing.T) {
+	dll := engines.StatusError{Code: 0xC0000135, Reason: "could not start: a DLL is missing", NotLoaded: true}
+	for _, tc := range []struct {
+		name   string
+		status engines.StatusError
+		log    string
+		diag   string
+	}{
+		{"not loaded", dll, "", "the engine could not start: a DLL is missing (0xC0000135). Repair or install the TeX distribution again"},
+		{"stopped", engines.StatusError{Code: 0xC000013A, Reason: "was stopped with Ctrl+C"}, "", "the engine was stopped with Ctrl+C (0xC000013A)"},
+		{"error in the log", dll, "! Undefined control sequence.\n", "Undefined control sequence."},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			withMemoryLimit(t, true)
+			f := &fakeTexRunner{pass: func(_ context.Context, _ int, dir string) error {
+				if tc.log != "" {
+					if err := os.WriteFile(filepath.Join(dir, "main.log"), []byte(tc.log), 0o644); err != nil {
+						return err
+					}
+				}
+				return fmt.Errorf("%w: %w", &tc.status, &exec.ExitError{ProcessState: &os.ProcessState{}})
+			}}
+			_, err := RunTex(context.Background(), f, fakeBinary, texWS(t), "main.tex", TexRunOptions{})
+			var te *TexError
+			if !errors.As(err, &te) || te.Diagnostic != tc.diag || errors.Is(err, ErrTexOutOfMemory) {
+				t.Fatalf("err = %v, want the message %q", err, tc.diag)
+			}
+		})
 	}
 }
 

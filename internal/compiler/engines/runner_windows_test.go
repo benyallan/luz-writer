@@ -122,6 +122,10 @@ func TestRunWith_NotEveryStatusIsACrash(t *testing.T) {
 			if !errors.As(err, &ee) || errors.Is(err, ErrCrashed) != crash {
 				t.Fatalf("err = %v, want an exit error that is a crash: %v", err, crash)
 			}
+			var status *StatusError
+			if want := !crash && code != "1"; errors.As(err, &status) != want || want && status.NotLoaded != (code != "0xC000013A") {
+				t.Errorf("err = %v, status %+v", err, status)
+			}
 			if code != "1" && !strings.Contains(err.Error(), code) {
 				t.Errorf("err = %v does not name the code %s", err, code)
 			}

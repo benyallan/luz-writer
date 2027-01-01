@@ -150,6 +150,20 @@ var ErrFileSizeLimit = errors.New("engines: program exceeded the file size limit
 // that it did not handle. Under a memory limit this usually means it ran out of memory.
 var ErrCrashed = errors.New("engines: program crashed")
 
+// StatusError is in RunWith's error when Windows ended the program with an
+// error that is no crash (see classifyExit).
+type StatusError struct {
+	Code uint32 // the NTSTATUS
+	// Reason completes "the program ...".
+	Reason string
+	// NotLoaded is set when the program never ran: its installation is broken.
+	NotLoaded bool
+}
+
+func (e *StatusError) Error() string {
+	return fmt.Sprintf("engines: the program %s (0x%X)", e.Reason, e.Code)
+}
+
 // ErrTrampoline is wrapped by RunWith's error when the sandbox trampoline
 // could not set up the run (a limit, no_new_privs, the sandbox hook or the
 // exec itself failed). The program never started in that case.
