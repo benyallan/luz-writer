@@ -77,6 +77,7 @@ type worker struct {
 	goValue   goja.Callable // the value of a GoError, or undefined; the same holds
 
 	maxMemory uint64
+	maxTotal  uint64 // of the process
 
 	mu  sync.Mutex
 	job uint64 // that runs, or 0
@@ -105,11 +106,8 @@ func (w *worker) read(in io.Reader) {
 // send returns an error when f cannot be sent because of a value of the script in it.
 func (w *worker) send(f frame) error {
 	b, err := encodeFrame(f)
-	switch {
-	case err == errFrameTooLarge:
+	if err != nil {
 		return err
-	case err != nil: // the values come from JSON.stringify, so nothing else can be wrong with them
-		return errTooDeep
 	}
 	if _, err := w.out.Write(b); err != nil {
 		fmt.Fprintln(os.Stderr, "sandbox: send:", err)
@@ -131,7 +129,8 @@ func (w *worker) run(f frame) {
 	if f.Kind == kindStart {
 		w.maxMemory = f.Start.MaxMemory
 		// The collector lets the heap grow to twice what is alive.
-		if err := limitMemory(memoryFactor * (2*w.maxMemory + baseMemory)); err != nil {
+		w.maxTotal = memoryFactor * (2*w.maxMemory + baseMemory)
+		if err := limitMemory(w.maxTotal); err != nil {
 			fmt.Fprintln(os.Stderr, "sandbox: no memory limit:", err)
 		}
 	}
@@ -164,8 +163,8 @@ func (w *worker) run(f frame) {
 	}
 }
 
-// watchMemory interrupts the job once the heap is too large, which gives the script an error. When the
-// heap grows too fast for that, the limit of the process ends it.
+// watchMemory interrupts the job once what the script keeps is too large. When the process takes too much
+// before the collector has measured that, it ends here or by its own limit, which macOS does not have.
 func (w *worker) watchMemory(id uint64, end <-chan struct{}) {
 	poll := time.NewTicker(memoryPoll)
 	defer poll.Stop()
@@ -174,19 +173,26 @@ func (w *worker) watchMemory(id uint64, end <-chan struct{}) {
 		case <-end:
 			return
 		case <-poll.C:
-			if liveHeap() > w.maxMemory {
+			live, total := memoryUse()
+			if total > w.maxTotal {
+				fmt.Fprintln(os.Stderr, "sandbox: out of memory")
+				os.Exit(2)
+			}
+			if live > w.maxMemory {
 				w.interrupt(id, ErrMemory)
-				return
 			}
 		}
 	}
 }
 
-// liveHeap is the size of the heap that the last garbage collection kept.
-func liveHeap() uint64 {
-	s := []metrics.Sample{{Name: "/gc/heap/live:bytes"}}
+// memoryUse returns the size of the heap that the last garbage collection kept, and all the memory that
+// Go has from the system.
+func memoryUse() (live, total uint64) {
+	s := []metrics.Sample{
+		{Name: "/gc/heap/live:bytes"}, {Name: "/memory/classes/total:bytes"}, {Name: "/memory/classes/heap/released:bytes"},
+	}
 	metrics.Read(s)
-	return s[0].Value.Uint64()
+	return s[0].Value.Uint64(), s[1].Value.Uint64() - s[2].Value.Uint64()
 }
 
 func (w *worker) newVM() {
@@ -248,7 +254,7 @@ func (w *worker) hostFunction(namespace, method string) func(goja.FunctionCall) 
 		case *hostError:
 			panic(w.vm.NewGoError(err))
 		default:
-			if err == errFrameTooLarge || err == errTooDeep {
+			if err == errFrameTooLarge || err == errTooDeep || err == errTooMany {
 				panic(w.vm.NewGoError(err))
 			}
 			panic(err) // an interrupt
@@ -257,6 +263,9 @@ func (w *worker) hostFunction(namespace, method string) func(goja.FunctionCall) 
 }
 
 func (w *worker) askHost(namespace, method string, args []goja.Value) (goja.Value, error) {
+	if len(args) > maxArgs {
+		return nil, errTooMany
+	}
 	f := frame{Kind: kindHost, Name: namespace, Method: method, Args: make([]json.RawMessage, len(args))}
 	size := 0
 	for i, a := range args {

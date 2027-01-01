@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -523,18 +524,14 @@ func TestRuntime_Methods(t *testing.T) {
 // TestRuntime_CrashEndsOnlyThePlugin: Go cannot recover from any of these.
 func TestRuntime_CrashEndsOnlyThePlugin(t *testing.T) {
 	for name, tc := range map[string]struct {
-		body     string
-		want     error
-		anywhere bool // also without a memory limit, as on macOS
+		body string
+		want error
 	}{
-		"repeat":      {`return "a".repeat(2**33).length`, ErrMemory, false},
-		"ArrayBuffer": {`return new ArrayBuffer(2**36).byteLength`, ErrMemory, false},
-		"fill":        {`return new Array(2**32 - 1).fill(0).length`, ErrMemory, false},
-		"deep JSON":   {`return JSON.parse("[".repeat(3e6))`, ErrCrashed, true},
+		"repeat":      {`return "a".repeat(2**33).length`, ErrMemory},
+		"ArrayBuffer": {`return new ArrayBuffer(2**36).byteLength`, ErrMemory},
+		"fill":        {`return new Array(2**32 - 1).fill(0).length`, ErrMemory},
+		"deep JSON":   {`return JSON.parse("[".repeat(3e6))`, ErrCrashed},
 	} {
-		if runtime.GOOS == "darwin" && !tc.anywhere {
-			continue
-		}
 		t.Run(name, func(t *testing.T) {
 			limits := Limits{CallTimeout: time.Minute}
 			if tc.want == ErrMemory {
@@ -591,17 +588,63 @@ func TestRuntime_TwoRequestsAtOnce(t *testing.T) {
 }
 
 func TestRuntime_TooDeep(t *testing.T) {
-	r := start(t, `
-		function deep() { let a = []; for (let i = 0; i < 10500; i++) a = [a]; return a }
-		function g() { luz.a.do(deep()) }
-		function fine() { return 1 }`, Limits{CallTimeout: time.Minute}, namespace("a", plugins.PermWorkspaceRead, nothing))
-	if _, err := r.Call(context.Background(), "deep"); !errors.Is(err, errTooDeep) {
-		t.Errorf("result: %v", err)
+	ns := namespace("a", plugins.PermWorkspaceRead, nothing)
+	ns.Methods["back"] = func(_ context.Context, _ string, args []json.RawMessage) (any, error) {
+		n, err := strconv.Atoi(string(args[0]))
+		return json.RawMessage(nested(n)), err
 	}
-	if _, err := r.Call(context.Background(), "g"); err == nil || !strings.Contains(err.Error(), errTooDeep.Error()) {
-		t.Errorf("argument of a method: %v", err)
+	r := start(t, `
+		function deep(n) { let a = []; for (let i = 1; i < n; i++) a = [a]; return a }
+		function g(n) { luz.a.do(deep(n)) }
+		function back(n) { luz.a.back(n) }
+		function take() {}
+		function fine() { return 1 }`, Limits{CallTimeout: time.Minute}, ns)
+	// The frame of a result has one more level, and that of arguments two.
+	for _, n := range []int{9997, 9998, 9999, 10000, 10001} {
+		for fn, most := range map[string]int{"deep": 9999, "g": 9998, "back": 9999} {
+			_, err := r.Call(context.Background(), fn, n)
+			if n <= most && err != nil || n > most && (err == nil || !isTooDeep(err)) {
+				t.Errorf("%s, %d levels: %.200v", fn, n, err)
+			}
+		}
+		if _, err := r.Call(context.Background(), "take", json.RawMessage(nested(n))); (n <= 9998) != (err == nil) || err != nil && !isTooDeep(err) {
+			t.Errorf("argument of %d levels: %.200v", n, err)
+		}
 	}
 	call(t, r, "fine")
+}
+
+// isTooDeep also knows the error for a Go value, in which encoding/json finds the depth first.
+func isTooDeep(err error) bool {
+	return strings.Contains(err.Error(), errTooDeep.Error()) || strings.Contains(err.Error(), "exceeded max depth")
+}
+
+func nested(levels int) string { return strings.Repeat("[", levels) + strings.Repeat("]", levels) }
+
+func TestRuntime_TooMany(t *testing.T) {
+	r := start(t, `
+		function f(n) { return Array(n).fill({}) }
+		function text() { return ["[,{\\\"[,".repeat(1e5)] }
+		function g(n) { luz.a.do.apply(null, Array(n).fill(0)) }`, Limits{CallTimeout: time.Minute},
+		namespace("a", plugins.PermWorkspaceRead, nothing))
+	call(t, r, "text")
+	call(t, r, "g", maxArgs)
+	if _, err := r.Call(context.Background(), "g", maxArgs+1); err == nil || !strings.Contains(err.Error(), errTooMany.Error()) {
+		t.Errorf("arguments of a method: %v", err)
+	}
+	if got := call(t, r, "f", maxValues/2-1).([]any); len(got) != maxValues/2-1 {
+		t.Errorf("%d values", len(got))
+	}
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	_, err := r.Call(context.Background(), "f", 5_000_000)
+	runtime.ReadMemStats(&after)
+	if !errors.Is(err, errTooMany) {
+		t.Errorf("result: %v", err)
+	}
+	if got := (after.TotalAlloc - before.TotalAlloc) >> 20; got > 100 {
+		t.Errorf("the result of 15 MB cost the app %d MiB", got)
+	}
 }
 
 func TestRuntime_TooLarge(t *testing.T) {

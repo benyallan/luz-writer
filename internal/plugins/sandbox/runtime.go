@@ -72,8 +72,7 @@ type Limits struct {
 	// CallTimeout is 5 s when it is zero. The time in the queue does not count, that in a Method does.
 	CallTimeout time.Duration
 	// MaxMemoryHint is how many bytes the script may keep; 256 MiB when it is zero. Beyond it the call
-	// gets ErrMemory. The process may use somewhat more than twice as much before the system stops it,
-	// except on macOS, which has no such limit.
+	// gets ErrMemory. The process may use somewhat more than twice as much before it is ended.
 	MaxMemoryHint int
 }
 
@@ -239,7 +238,7 @@ func (r *Runtime) send(f frame) error {
 }
 
 // Call runs the global function fn of the script. args and the result pass through JSON; undefined is
-// nil. A promise is waited for, which takes no time: without timers it settles at once or never.
+// nil. A result has at most maxValues values. A promise is waited for, which takes no time: without timers it settles at once or never.
 //
 // The error is that of ctx when ctx ends first. After an error the script goes on with the state that
 // it has, except when its process ended (ErrMemory, ErrCrashed, or a limit that it did not stop at): then every
@@ -257,6 +256,9 @@ func (r *Runtime) Call(ctx context.Context, fn string, args ...any) (any, error)
 	value, err := r.do(ctx, f)
 	if err != nil || value == nil {
 		return nil, err
+	}
+	if tooManyValues(value) {
+		return nil, errTooMany
 	}
 	var out any
 	if err := json.Unmarshal(value, &out); err != nil {
@@ -360,7 +362,11 @@ func (r *Runtime) do(ctx context.Context, f frame) (json.RawMessage, error) {
 				errs[r.errors] = err
 				out.Value, out.Error = nil, &errorFrame{Message: cut(err.Error()), Host: r.errors}
 			}
-			_ = r.send(out) // it is small enough
+			if err := r.send(out); err != nil { // the value is nested too deep
+				r.errors++
+				errs[r.errors] = err
+				_ = r.send(frame{Kind: kindReply, Error: &errorFrame{Message: err.Error(), Host: r.errors}})
+			}
 		case <-timeout.C:
 			stop(ErrTimeout)
 		case <-ctxEnded:
