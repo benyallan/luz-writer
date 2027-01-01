@@ -28,6 +28,21 @@ with SCAD. Newest batch first. Update it at the end of every batch, in a few lin
 
 ## Batches
 
+### Batch 92: 2027-01-01 (20:23 to 20:36), the plugins dialog
+- **PRs:** #429 (code; +1174), merged by the reviewer; #430 (telemetry) was merged by the user's decision
+- **Cards closed:** LW-102; no new card
+- **Challenges and reviews:** one round of changes.
+  - Major, found by the reviewer: when a plugin asked for more between the question and the answer, the second question forgot the
+    first answer, and the two took turns without end. The author's test missed it, as its plugin asked for nothing at first. The
+    reviewer used a stand-in that refuses in the way Go does.
+  - Also from the review: the second question appeared without the focus, and nothing gave it back after an install.
+  - Deliberate faults by the author: 23, 21 caught at first and 2 after better tests. By the reviewer: 9, of which 7 were caught,
+    and 6 more in the corrections, all caught.
+- **Effort:** about 13 min of wall-clock time, without the writing of the dialog, which is in batch 91; 1 human prompt; 37 API calls
+  since batch 91, the reviewer included; output 30 k / cache write 0.35 M / cache read 7.3 M
+- **Not verified:** the dialog was seen in a browser with a stand-in for Go. No real plugin can be installed until the app trusts a
+  publisher
+
 ### Batch 91: 2027-01-01 (20:03 to 20:23), installing and approving plugins
 - **PRs:** #428 (code and contracts; +1296) and #427 (telemetry), both merged by the user's decision
 - **Cards closed:** LW-081. New: LW-356 (preamble options of plugins in the solver and the exports) and LW-357 (cancel a
