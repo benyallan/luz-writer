@@ -8,6 +8,8 @@ import (
 	"errors"
 	"log/slog"
 	"os"
+	"os/exec"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -83,6 +85,45 @@ func TestRunWith_NoJobIsReported(t *testing.T) {
 			unlimited, logged, err := runCommitHelper(t, commitSize)
 			if err != nil || !unlimited || !strings.Contains(logged, "no job object") {
 				t.Errorf("err %v, reported %v, log %q", err, unlimited, logged)
+			}
+		})
+	}
+}
+
+const exitEnv = "LUZ_TEST_EXIT"
+
+// TestExitHelper is the program of the test below. It ends with the code in exitEnv.
+func TestExitHelper(t *testing.T) {
+	code, err := strconv.ParseUint(os.Getenv(exitEnv), 0, 32)
+	if err != nil {
+		t.Skip("a helper process")
+	}
+	os.Exit(int(code))
+}
+
+// A broken installation and Ctrl+C are no crash, which the exporter would take for a lack of memory (LW-350).
+func TestRunWith_NotEveryStatusIsACrash(t *testing.T) {
+	for code, crash := range map[string]bool{
+		"0xC0000135": false, // missing DLL
+		"0xC0000139": false, // missing entry point
+		"0xC0000142": false, // DLL not initialized
+		"0xC000013A": false, // Ctrl+C
+		"0xC0000017": true,  // no memory
+		"0xC0000005": true,  // access violation
+		"0xC00000FD": true,  // stack overflow
+		"1":          false,
+	} {
+		t.Run(code, func(t *testing.T) {
+			_, _, err := ExecRunner{}.RunWith(context.Background(), RunOptions{
+				Env:    []string{exitEnv + "=" + code, "SystemRoot=" + os.Getenv("SystemRoot")},
+				Limits: &Limits{AddressSpace: 4 * commitSize},
+			}, os.Args[0], "-test.run=^TestExitHelper$")
+			var ee *exec.ExitError
+			if !errors.As(err, &ee) || errors.Is(err, ErrCrashed) != crash {
+				t.Fatalf("err = %v, want an exit error that is a crash: %v", err, crash)
+			}
+			if code != "1" && !strings.Contains(err.Error(), code) {
+				t.Errorf("err = %v does not name the code %s", err, code)
 			}
 		})
 	}
