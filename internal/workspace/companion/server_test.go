@@ -374,6 +374,11 @@ func TestServer_AddressWorksOnce(t *testing.T) {
 	if code, _, _ := get(t, browser(t), plain+id, nil); code != http.StatusUnauthorized {
 		t.Errorf("no token and no cookie: %d, want 401", code)
 	}
+	if code, _, _ := get(t, browser(t), plain+id, func(r *http.Request) {
+		r.Header.Set("Cookie", assetCookie+id+"="+strings.Repeat("A", 43))
+	}); code != http.StatusUnauthorized {
+		t.Errorf("a cookie with a wrong value: %d, want 401", code)
+	}
 	if code, _, _ := get(t, b, plain+other, nil); code != http.StatusUnauthorized {
 		t.Errorf("the cookie of one window for the page of another: %d, want 401", code)
 	}
