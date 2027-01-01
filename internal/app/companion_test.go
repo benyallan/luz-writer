@@ -95,7 +95,7 @@ type answer struct {
 	}
 }
 
-// call runs a bridge method and returns its answer, skipping events.
+// call runs a bridge method and returns its answer, skipping events and the token.
 func (p *page) call(method, args string) answer {
 	p.t.Helper()
 	p.send(method, args)
@@ -110,7 +110,7 @@ func (p *page) call(method, args string) answer {
 		if err := json.Unmarshal(b, &m); err != nil {
 			p.t.Fatal(err)
 		}
-		if m.Type != "event" {
+		if m.Type != "event" && m.Type != "token" {
 			return m
 		}
 	}

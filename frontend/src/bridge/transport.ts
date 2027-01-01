@@ -61,9 +61,11 @@ export class WailsTransport implements Transport {
 //                     {"type":"error","id":<n>,"error":<BridgeError>}
 //                     {"type":"event","envelope":{topic,originWindowId?,seq,payload}}
 //                     {"type":"close-request"}: save what is pending, then answer
+//                     {"type":"token","token":<string>}: to connect with from now on
 //   client -> server  {"type":"close-ready"} or {"type":"close-held","reason":<string>}
 //
-// The socket URL is ws(s)://<page host>/ws?windowId=<id>&token=<token>.
+// The socket URL is ws(s)://<page host>/ws?windowId=<id>&token=<token>. The token in the address of the
+// page opens one connection; the server answers it with the token that the page uses afterwards.
 // ---------------------------------------------------------------------------
 
 export interface WebSocketLike {
@@ -111,8 +113,9 @@ export class CompanionWsTransport implements Transport {
   private closeRequestCb: () => Promise<string | null> = () => Promise.resolve(null)
 
   constructor(
-    private readonly url: string,
+    private url: string,
     private readonly factory: WebSocketFactory = (u) => new WebSocket(u),
+    private readonly onToken: (token: string) => void = () => {},
   ) {
     this.connect()
   }
@@ -198,7 +201,7 @@ export class CompanionWsTransport implements Transport {
       return
     }
     if (typeof msg !== 'object' || msg === null) return
-    const m = msg as { type?: unknown; id?: unknown; result?: unknown; error?: unknown; envelope?: unknown }
+    const m = msg as { type?: unknown; token?: unknown; id?: unknown; result?: unknown; error?: unknown; envelope?: unknown }
     if ((m.type === 'result' || m.type === 'error') && typeof m.id === 'number') {
       const p = this.pending.get(m.id)
       if (!p) return
@@ -209,6 +212,13 @@ export class CompanionWsTransport implements Transport {
       }
       if (m.type === 'result') p.resolve(m.result)
       else p.reject(toBridgeError(m.error))
+      return
+    }
+    if (m.type === 'token' && typeof m.token === 'string') {
+      const url = new URL(this.url)
+      url.searchParams.set('token', m.token)
+      this.url = url.toString()
+      this.onToken(m.token)
       return
     }
     if (m.type === 'close-request') {
@@ -249,12 +259,35 @@ export function readWindowContext(search: string): WindowContext {
   return { companion: true, windowId: id, token: q.get('token') ?? '' }
 }
 
+/** The token of a window, kept for a reload of its page. Only this browser tab can read it, unlike a
+ *  cookie, which other local servers get too. */
+const tokenKey = (id: string) => `luz-window-token:${id}`
+
+function storedToken(id: string): string | null {
+  try {
+    return sessionStorage.getItem(tokenKey(id))
+  } catch {
+    return null // the browser allows no storage
+  }
+}
+
+/** Keeps the token, and takes the used one out of the address. */
+function keepToken(id: string, token: string): void {
+  try {
+    sessionStorage.setItem(tokenKey(id), token)
+  } catch {
+    // A reload then cannot connect, and the tabs go back to the main window.
+  }
+  const q = new URLSearchParams({ companion: 'true', windowId: id })
+  history.replaceState(history.state, '', `?${q.toString()}`)
+}
+
 /** Builds the transport for this window: WebSocket in companion mode, Wails otherwise. */
 export function createTransport(ctx: WindowContext, loc: Pick<Location, 'protocol' | 'host'>, factory?: WebSocketFactory): Transport {
   if (!ctx.companion) return new WailsTransport()
   const scheme = loc.protocol === 'https:' ? 'wss:' : 'ws:'
-  const q = new URLSearchParams({ windowId: ctx.windowId, token: ctx.token })
-  return new CompanionWsTransport(`${scheme}//${loc.host}/ws?${q.toString()}`, factory)
+  const q = new URLSearchParams({ windowId: ctx.windowId, token: storedToken(ctx.windowId) ?? ctx.token })
+  return new CompanionWsTransport(`${scheme}//${loc.host}/ws?${q.toString()}`, factory, (token) => keepToken(ctx.windowId, token))
 }
 
 // ---------------------------------------------------------------------------

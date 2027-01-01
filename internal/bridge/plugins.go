@@ -29,7 +29,7 @@ type CompanionClosedPayload struct {
 	WindowID string `json:"windowId"`
 }
 
-// CompanionWindowInfo is an opened companion window. URL holds the token of the window: do not
+// CompanionWindowInfo is an opened companion window. URL holds a token that opens the window once: do not
 // log it or store it.
 type CompanionWindowInfo struct {
 	WindowID string `json:"windowId"`

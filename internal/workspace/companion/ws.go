@@ -25,6 +25,7 @@ import (
 //	                  {"type":"error","id":<n>,"error":{"code","message","details"?}}
 //	                  {"type":"event","envelope":{"topic","originWindowId"?,"seq","payload"}}
 //	                  {"type":"close-request"}
+//	                  {"type":"token","token":"..."}   replaces the one of the page's address
 //	client -> server  {"type":"close-ready"}                   nothing is left to save
 //	                  {"type":"close-held","reason":"..."}     keep the window open
 
@@ -66,6 +67,11 @@ type errorMessage struct {
 	Error json.RawMessage `json:"error"`
 }
 
+type tokenMessage struct {
+	Type  string `json:"type"` // "token"
+	Token string `json:"token"`
+}
+
 type eventMessage struct {
 	Type     string          `json:"type"` // "event"
 	Envelope events.Envelope `json:"envelope"`
@@ -86,8 +92,9 @@ type conn struct {
 }
 
 // serveWS connects the page of an authenticated window and reads its calls until it goes away. A
-// second connection, as after a reload of the page, replaces the first.
-func (s *Server) serveWS(run *running, w http.ResponseWriter, r *http.Request, windowID string) {
+// second connection, as after a reload of the page, replaces the first. The page gets newToken first,
+// unless it is empty.
+func (s *Server) serveWS(run *running, w http.ResponseWriter, r *http.Request, windowID, newToken string) {
 	ws, err := websocket.Accept(w, r, &websocket.AcceptOptions{CompressionMode: websocket.CompressionDisabled})
 	if err != nil {
 		return // Accept has answered
@@ -96,6 +103,10 @@ func (s *Server) serveWS(run *running, w http.ResponseWriter, r *http.Request, w
 	c := &conn{windowID: windowID, ws: ws, hub: s.hub, writeTimeout: s.writeTimeout, maxQueuedEvents: s.maxQueuedEvents,
 		answers: make(chan callMessage, 1), gone: make(chan struct{})}
 	defer close(c.gone)
+	if newToken != "" {
+		b, _ := json.Marshal(tokenMessage{Type: "token", Token: newToken})
+		c.send(b)
+	}
 	if !s.attach(run, c) {
 		c.close(statusWindowClosed, "window closed")
 		return

@@ -47,6 +47,21 @@ describe('createTransport', () => {
     expect(t).toBeInstanceOf(CompanionWsTransport)
     expect(urls).toEqual(['ws://127.0.0.1:4100/ws?windowId=w1&token=abc'])
   })
+
+  it('works without storage, and still takes the token out of the address', () => {
+    const denied = () => {
+      throw new DOMException('denied', 'SecurityError')
+    }
+    vi.spyOn(Storage.prototype, 'getItem').mockImplementation(denied)
+    vi.spyOn(Storage.prototype, 'setItem').mockImplementation(denied)
+    history.replaceState(null, '', '/?companion=true&windowId=w1&token=abc')
+    const socket = new FakeSocket()
+    createTransport(readWindowContext(location.search), location, () => socket)
+    socket.receive({ type: 'token', token: 'own' })
+    expect(location.search).toBe('?companion=true&windowId=w1')
+    vi.restoreAllMocks()
+    history.replaceState(null, '', '/')
+  })
 })
 
 describe('WailsTransport', () => {

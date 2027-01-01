@@ -101,8 +101,25 @@ func wsURL(page string) string {
 	return u.String()
 }
 
+// tokens has the token that a page got when it connected first, by the URL of the page.
+var tokens sync.Map
+
+// withToken is the URL of a page that has its own token by now.
+func withToken(page, token string) string {
+	u, _ := url.Parse(page)
+	q := u.Query()
+	q.Set("token", token)
+	u.RawQuery = q.Encode()
+	return u.String()
+}
+
+// dial connects as the page does: first with its URL, and then with the token that it got.
 func dial(t *testing.T, page string) *websocket.Conn {
 	t.Helper()
+	token, again := tokens.Load(page)
+	if again {
+		page = withToken(page, token.(string))
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), waitTime)
 	defer cancel()
 	c, _, err := websocket.Dial(ctx, wsURL(page), nil)
@@ -111,6 +128,13 @@ func dial(t *testing.T, page string) *websocket.Conn {
 	}
 	c.SetReadLimit(maxMessageBytes)
 	t.Cleanup(func() { _ = c.CloseNow() })
+	if !again {
+		var m tokenMessage
+		if first := receive(t, c); json.Unmarshal([]byte(first), &m) != nil || m.Type != "token" || len(m.Token) != 43 {
+			t.Fatalf("first message %s, want a token", first)
+		}
+		tokens.Store(page, m.Token)
+	}
 	return c
 }
 
@@ -263,7 +287,7 @@ func TestServer_Refuses(t *testing.T) {
 		"asset cookie as token": query(idA, assetToken),
 	} {
 		for _, p := range []string{"/", "/index.html"} {
-			if code, _, body := get(t, b, base+p+"?"+q, nil); code != http.StatusUnauthorized || strings.Contains(body, "Luz") {
+			if code, _, body := get(t, browser(t), base+p+"?"+q, nil); code != http.StatusUnauthorized || strings.Contains(body, "Luz") {
 				t.Errorf("%s %s: %d %q, want 401", p, name, code, body)
 			}
 		}
@@ -309,6 +333,68 @@ func TestServer_Refuses(t *testing.T) {
 	}
 	if code, h, _ := get(t, b, pageA, func(r *http.Request) { r.Method = http.MethodPost }); code != http.StatusMethodNotAllowed || h.Get("Allow") == "" {
 		t.Errorf("POST: %d", code)
+	}
+}
+
+// TestServer_AddressWorksOnce: what others may have read from the address of a page is of no use once
+// the page has connected, and the page itself goes on.
+func TestServer_AddressWorksOnce(t *testing.T) {
+	t.Parallel()
+	s, hub, base := startServer(t, nil)
+	id, page := s.NewWindow(nil)
+	other, _ := s.NewWindow(nil)
+	b := browser(t)
+	for range 2 { // a browser may load the page twice
+		if code, _, _ := get(t, b, page, nil); code != http.StatusOK {
+			t.Fatalf("page: %d", code)
+		}
+	}
+	c := dial(t, page)
+	eventually(t, "connected", connected(hub, id))
+
+	if code := dialStatus(t, wsURL(page), nil); code != http.StatusUnauthorized {
+		t.Errorf("the address opened a second connection: %d", code)
+	}
+	if code, _, _ := get(t, browser(t), page, nil); code != http.StatusUnauthorized {
+		t.Errorf("the address in another browser: %d, want 401", code)
+	}
+	if code := dialStatus(t, strings.Replace(base, "http", "ws", 1)+"/ws?token=&windowId="+id, nil); code != http.StatusUnauthorized {
+		t.Errorf("an empty token after the open token was used: %d, want 401", code)
+	}
+	send(t, c, `{"type":"close-ready"}`) // still connected
+	if !connected(hub, id)() {
+		t.Error("the page was disconnected")
+	}
+
+	// A reload: the cookie brings the page, without a token in the address, and its own token connects.
+	plain := base + "/?companion=true&windowId="
+	if code, _, body := get(t, b, plain+id, nil); code != http.StatusOK || body != "<title>Luz</title>" {
+		t.Errorf("reload: %d %q", code, body)
+	}
+	if code, _, _ := get(t, b, plain+other, nil); code != http.StatusUnauthorized {
+		t.Errorf("the cookie of one window for the page of another: %d, want 401", code)
+	}
+	dial(t, page)
+	s.CloseWindow(id)
+	if code, _, _ := get(t, b, plain+id, nil); code != http.StatusUnauthorized {
+		t.Errorf("reload of a closed window: %d, want 401", code)
+	}
+}
+
+// TestServer_WindowEndsWhenItsPageNeverConnects: and one whose page did connect stays.
+func TestServer_WindowEndsWhenItsPageNeverConnects(t *testing.T) {
+	ch := make(chan string, 8)
+	s, _, _ := startServer(t, nil, closeEvents(ch), func(s *Server) { s.openWait = 300 * time.Millisecond })
+	_, page := s.NewWindow(nil)
+	dial(t, page)
+	never, _ := s.NewWindow(nil)
+	if got := nextClosed(t, ch); got != never {
+		t.Errorf("closed %q, want %q", got, never)
+	}
+	select {
+	case id := <-ch:
+		t.Errorf("closed %q too", id)
+	case <-time.After(100 * time.Millisecond):
 	}
 }
 
