@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"slices"
 	"sync"
+	"time"
 
 	"github.com/benyallan/luz-writer/internal/compiler/ast"
 	"github.com/benyallan/luz-writer/internal/domain/workspace"
@@ -84,7 +85,7 @@ type Service struct {
 	roles  ast.RoleCatalog
 	logger *slog.Logger
 
-	sessionMu sync.Mutex // held by the saves of the session
+	sessionMu sync.Mutex // held by the saves of the session, and by Close; taken before mu
 	// companions is what each companion window saved last (SaveCompanionSession), by window id.
 	companions map[string]workspace.CompanionWindowState
 }
@@ -425,11 +426,31 @@ func isDir(root *os.Root, dir string) bool {
 }
 
 // Close closes the active project: it releases the project's *os.Root and drops its manifest,
-// DocStore and NodeLockRegistry. Close with no project open is a no-op and returns nil.
+// DocStore and NodeLockRegistry. Close with no project open is a no-op and returns nil. A save of the
+// session in progress ends first, for at most sessionSaveWait: the process may end after Close.
 func (s *Service) Close() error {
+	if lockWithin(&s.sessionMu, sessionSaveWait) {
+		defer s.sessionMu.Unlock()
+	} else {
+		s.logger.Warn("workspace: a save of the session is still running at close", "waited", sessionSaveWait)
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.closeLocked()
+}
+
+// sessionSaveWait is longer than a save of the session takes when Windows holds its file for all the
+// retries of both renames: of the file that cannot be used, and of the new one.
+const sessionSaveWait = 2*fsutil.RenameRetryTime + 2*time.Second
+
+// lockWithin locks mu, or gives up after d and returns false.
+func lockWithin(mu *sync.Mutex, d time.Duration) bool {
+	for end := time.Now().Add(d); !mu.TryLock(); time.Sleep(5 * time.Millisecond) {
+		if time.Now().After(end) {
+			return false
+		}
+	}
+	return true
 }
 
 // closeLocked closes the active project, if any. The caller holds s.mu for writing.

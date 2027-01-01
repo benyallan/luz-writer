@@ -120,12 +120,12 @@ func keepUnusableSession(projectRoot string) error {
 // A companion window in st that saved its own state keeps that one: the main window read the session
 // before, and would undo what the other window saved meanwhile.
 func (s *Service) SaveSession(projectID string, st workspace.WorkspaceSessionState) error {
+	s.sessionMu.Lock()
+	defer s.sessionMu.Unlock()
 	root, err := s.rootOf(projectID)
 	if err != nil {
 		return err
 	}
-	s.sessionMu.Lock()
-	defer s.sessionMu.Unlock()
 	st.CompanionWindows = slices.Clone(st.CompanionWindows)
 	kept := map[string]workspace.CompanionWindowState{}
 	for i, w := range st.CompanionWindows {
@@ -151,14 +151,14 @@ func (s *Service) SaveSession(projectID string, st workspace.WorkspaceSessionSta
 // entry in companionWindows. The rest of st is ignored. It does nothing for a window that the
 // session no longer has, which is being closed.
 func (s *Service) SaveCompanionSession(windowID, projectID string, st workspace.WorkspaceSessionState) error {
+	s.sessionMu.Lock()
+	defer s.sessionMu.Unlock()
 	root, err := s.rootOf(projectID)
 	if err != nil {
 		return err
 	}
 	is := func(w workspace.CompanionWindowState) bool { return w.WindowID == windowID }
 	from := slices.IndexFunc(st.CompanionWindows, is)
-	s.sessionMu.Lock()
-	defer s.sessionMu.Unlock()
 	stored, err := LoadSession(root)
 	if err != nil {
 		return nil // reset: it has no windows
