@@ -294,6 +294,77 @@ describe('comments of the author', () => {
     expect(file.annotations.map((a) => a.body).sort()).toEqual(['changed', 'half'])
   })
 
+  it.each([
+    ['its text is deleted', async () => {
+      editor.commands.deleteRange({ from: 0, to: 5 })
+      await flushPromises()
+      expect(bodies()).toEqual(['body b'])
+      editor.commands.undo()
+    }],
+    ['another layer is shown', () => get('luz-annotations-layer').setValue('other')],
+  ])('keeps a changed comment when %s', async (_, leave) => {
+    await open([p(at('at-a'), text('one')), p(at('at-b'), text('two'))], [note('a'), note('b', { layer: 'other' })])
+    await click('luz-toggle-annotations')
+    await click('luz-comment-edit', item('a'))
+    await field().setValue('changed')
+    await leave()
+    await save()
+    expect(file.annotations.map((a) => a.body)).toEqual(['changed', 'body b'])
+  })
+
+  it('a save of everything stores what is being written, and leaves the form open', async () => {
+    await open([p(at('at-a'), text('one'))], [note('a')])
+    const all = async () => {
+      await useDocumentsStore().flushAll()
+      await flushPromises()
+      return file.annotations.map((a) => a.body)
+    }
+    await click('luz-toolbar-comment')
+    await field().setValue('half')
+    const form = field().element
+    expect(await all()).toEqual(['body a', 'half'])
+    expect(document.activeElement).toBe(form)
+    expect(bodies()).toEqual(['body a'])
+    await field().setValue('half more')
+    expect(await all()).toEqual(['body a', 'half more'])
+    const saved = saves
+    await all()
+    expect(saves).toBe(saved)
+    await get('luz-comment-form').trigger('submit')
+    await flushPromises()
+    expect(bodies().sort()).toEqual(['body a', 'half more'])
+
+    await click('luz-comment-edit', item('a'))
+    await field().setValue('changed')
+    expect(await all()).toContain('changed')
+    expect((field().element as HTMLTextAreaElement).value).toBe('changed')
+    await click('luz-comment-cancel')
+    expect(await all()).toContain('body a')
+  })
+
+  it('Cancel takes back a new comment that was stored meanwhile', async () => {
+    await open([p(text('one'))])
+    await click('luz-toolbar-comment')
+    await field().setValue('half')
+    await useDocumentsStore().flushAll()
+    await click('luz-comment-cancel')
+    await save()
+    expect(file.annotations).toEqual([])
+    expect(JSON.stringify(file.content)).not.toContain('annotationAnchor')
+  })
+
+  it('a new comment whose place is deleted after it was stored is stored again at the cursor', async () => {
+    await open([p(text('one')), p(text('two'))])
+    await click('luz-toolbar-comment')
+    await field().setValue('half')
+    await useDocumentsStore().flushAll()
+    editor.commands.deleteRange({ from: 0, to: 6 })
+    await field().setValue('whole')
+    await get('luz-comment-form').trigger('submit')
+    await save()
+    expect(file.annotations.map((a) => a.body)).toEqual(['whole'])
+  })
+
   it('a comment begun while another is written stores that one', async () => {
     await open([p(text('one'))])
     await click('luz-toolbar-comment')
@@ -305,6 +376,74 @@ describe('comments of the author', () => {
     expect((field().element as HTMLTextAreaElement).value).toBe('')
     expect(document.activeElement).toBe(field().element)
     expect(bodies()).toEqual(['first'])
+  })
+
+  it('a comment begun while another is written does not store that one twice', async () => {
+    await open([p(text('one')), p(text('two'))])
+    editor.commands.setTextSelection(2)
+    await click('luz-toolbar-comment')
+    await field().setValue('first')
+    editor.commands.setTextSelection(7)
+    await click('luz-toolbar-comment')
+    await click('luz-toggle-annotations')
+    await save()
+    expect(file.annotations.map((a) => a.body)).toEqual(['first'])
+    expect(JSON.stringify(file.content).match(/annotationAnchor/g)).toHaveLength(1)
+  })
+
+  it('a new comment that found no text is stored once there is some', async () => {
+    await open([p(text('one')), { type: 'sceneBreak' }])
+    await click('luz-toolbar-comment')
+    editor.commands.deleteRange({ from: 0, to: 5 })
+    await field().setValue('kept')
+    await useDocumentsStore().flushAll()
+    expect(file.annotations).toEqual([])
+    editor.commands.undo()
+    await useDocumentsStore().flushAll()
+    expect(file.annotations.map((a) => a.body)).toEqual(['kept'])
+  })
+
+  describe('a comment changed in another pane while its form is open here', () => {
+    const elsewhere = async (body: string) => {
+      useDocumentsStore().annotate('n1', (now) => now.map((a) => ({ ...a, body }) as ast.Annotation), 'other')
+      await flushPromises()
+    }
+    const value = () => (field().element as HTMLTextAreaElement).value
+    const all = async () => {
+      await useDocumentsStore().flushAll()
+      await flushPromises()
+      return file.annotations.map((a) => a.body)
+    }
+    beforeEach(async () => {
+      await open([p(at('at-a'), text('one'))], [note('a')])
+      await click('luz-toggle-annotations')
+      await click('luz-comment-edit')
+    })
+
+    it('stays, when nothing was typed here', async () => {
+      await elsewhere('theirs')
+      expect(value()).toBe('theirs')
+      expect(await all()).toEqual(['theirs'])
+      await click('luz-comment-cancel')
+      expect(await all()).toEqual(['theirs'])
+    })
+
+    it('stays, when what was typed here had been stored before', async () => {
+      await field().setValue('mine')
+      expect(await all()).toEqual(['mine'])
+      await elsewhere('theirs')
+      expect(await all()).toEqual(['theirs'])
+      await click('luz-comment-cancel')
+      expect(await all()).toEqual(['theirs'])
+    })
+
+    it('gives way to what is being typed here, and Cancel goes back to it', async () => {
+      await field().setValue('mine')
+      await elsewhere('theirs')
+      expect(value()).toBe('mine')
+      await click('luz-comment-cancel')
+      expect(await all()).toEqual(['theirs'])
+    })
   })
 
   it('a click on a mark shows its comment', async () => {
