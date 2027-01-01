@@ -82,8 +82,9 @@ const maxEnvNameLen = 64
 //     tabs are skipped; after `\verb` tabs and then spaces are skipped, and
 //     a tab after a space is the delimiter. An unterminated one runs to the
 //     end of its line. Other inline verbatim commands (`\lstinline`,
-//     `\Verb`, `\mintinline`) are ordinary commands: their arguments are
-//     lexed as TeX source, which can only add Commands, never hide one;
+//     `\Verb`, `\mintinline`, `\url`, `\path`, `\nolinkurl`) are ordinary
+//     commands: their arguments are lexed as TeX source, but `%` is Text
+//     there, so this can only add Commands, never hide one (see inlineEnd);
 //   - after `\begin{verbatim}`, `verbatim*`, `comment`, `Verbatim`,
 //     `lstlisting` or `minted`, everything up to the matching `\end{<env>}`
 //     is one Text token; an unterminated body runs to the end of src.
@@ -169,15 +170,21 @@ func (l *lexer) run(end int) {
 			l.lexBackslash(next)
 		case '{':
 			l.flushText()
+			if l.argDepth == 0 && l.isArgument() {
+				l.argDepth = l.depth + 1
+			}
 			l.emit(BeginGroup, next-l.pos)
 			l.depth++
 		case '}':
 			l.flushText()
 			l.emit(EndGroup, next-l.pos)
+			if l.argDepth == l.depth {
+				l.argDepth = 0
+			}
 			l.depth = max(l.depth-1, 0)
 		case '%':
 			l.flushText()
-			if l.raw || l.noComments {
+			if l.raw || l.noComments || l.pos < l.inlineTo {
 				// The `%` may be verbatim text (in \verb|%|, \url{50%}, a
 				// verbatim body) that TeX does not read as a comment, so
 				// LexRaw lexes the rest of the line as source.
@@ -213,6 +220,12 @@ type lexer struct {
 	depth int
 	// noComments makes `%` a one-character Text token, as in LexRaw.
 	noComments bool
+	// inlineTo is the end of the inline verbatim form that the lexer is in or
+	// has passed: `%` is Text before it.
+	inlineTo int
+	// argDepth is the depth of the outermost open group that is the argument
+	// of one of the argCommands, or 0.
+	argDepth int
 	// opt tracks the optional argument at depth 0 (see trackOptional).
 	opt optional
 	// mayClose is the first `]` or `^^` (which may be one) that lexOptional found.
@@ -487,6 +500,13 @@ func (l *lexer) lexBackslash(i int) {
 				return
 			}
 		}
+		l.markInline(i, false)
+	case "lstinline", "Verb", "url", "path", "nolinkurl", "mintinline":
+		// In an optional argument TeX may have dropped the text after the `%`,
+		// and the `]` in it.
+		if l.markInline(i, string(l.name[1:]) == "mintinline") && l.verbatimHere() && l.lexOptional((*lexer).lexBackslashAt) {
+			return
+		}
 	case "begin":
 		if l.depth == 0 {
 			l.opt.ready, l.opt.begin = false, true
@@ -515,6 +535,83 @@ func (l *lexer) emitCommand(n int, enc bool, name []byte) {
 		return
 	}
 	l.emit(Command, n)
+}
+
+// argCommands are common commands that read their argument before it is set.
+// For any other command the lexer takes a group as set at once, which shows
+// too much at worst.
+var argCommands = map[string]bool{
+	`\textbf`: true, `\textit`: true, `\textsl`: true, `\textsc`: true, `\textsf`: true, `\textrm`: true, `\texttt`: true,
+	`\emph`: true, `\underline`: true, `\mbox`: true, `\footnote`: true, `\footnotetext`: true, `\caption`: true,
+	`\part`: true, `\chapter`: true, `\section`: true, `\subsection`: true, `\subsubsection`: true, `\paragraph`: true,
+	`\title`: true, `\author`: true,
+}
+
+// isArgument reports whether a `{` at l.pos starts the argument of one of the
+// argCommands, also after its star.
+func (l *lexer) isArgument() bool {
+	for i := len(l.toks) - 1; i >= 0; i-- {
+		switch t := l.toks[i]; t.Kind {
+		case Command:
+			return argCommands[t.Value]
+		case Text:
+			if v := strings.Trim(t.Value, " \t\r\n"); v != "" && v != "*" {
+				return false
+			}
+		case BeginGroup, EndGroup:
+			return false
+		}
+	}
+	return false
+}
+
+// markInline sets inlineTo for an inline verbatim command whose name ends at
+// i. In the argument of one of the argCommands TeX has already dropped what
+// follows a `%`, so it is a comment there, and PF-SYN-003 finds the argument
+// that it leaves open, as in `\footnote{\url{a%20b}}`. markInline reports
+// whether it set inlineTo and there is a `%` before it.
+func (l *lexer) markInline(i int, lang bool) bool {
+	if l.raw || l.argDepth > 0 || l.pos < l.inlineTo {
+		return false
+	}
+	l.inlineTo = l.inlineEnd(i, lang)
+	return strings.Contains(l.src[i:l.inlineTo], "%")
+}
+
+// inlineEnd returns the end of the arguments of an inline verbatim command
+// whose name ends at i: a star, `[...]`, with lang a `{language}`, and then
+// `{...}` or `<d>...<d>`. Each ends on its line at the latest, and the lexer
+// scans no form inside another, so lexing stays linear.
+func (l *lexer) inlineEnd(i int, lang bool) int {
+	s := l.src
+	p := l.skipBlank(i)
+	if p < len(s) && s[p] == '*' {
+		p = l.skipBlank(p + 1)
+	}
+	if p < len(s) && s[p] == '[' {
+		p = l.skipBlank(min(l.scanTo(p, ']')+1, len(s)))
+	}
+	if lang && p < len(s) && s[p] == '{' {
+		p = l.skipBlank(min(l.scanTo(p, '}')+1, len(s)))
+	}
+	if p >= len(s) || isLineBreak(s[p]) {
+		return p
+	}
+	if s[p] != '{' {
+		delim, size := utf8.DecodeRuneInString(s[p:])
+		return l.scanTo(p+size, delim)
+	}
+	for depth := 0; p < len(s) && !isLineBreak(s[p]); p++ {
+		switch s[p] {
+		case '{':
+			depth++
+		case '}':
+			if depth--; depth == 0 {
+				return p
+			}
+		}
+	}
+	return p
 }
 
 // lexBackslashAt lexes the control sequence at l.pos.
@@ -558,11 +655,11 @@ func (l *lexer) lexOptional(form func(*lexer)) bool {
 	plain.toks, plain.name, plain.noOptional = nil, nil, true
 	form(&plain)
 	plain.run(closing)
-	atLetter, depth := l.atLetter, l.depth
+	atLetter, depth, argDepth := l.atLetter, l.depth, l.argDepth
 	l.noComments = true
 	l.lexOrdinary(max(closing, plain.pos))
 	l.noComments = false
-	l.atLetter, l.depth = atLetter, depth
+	l.atLetter, l.depth, l.argDepth = atLetter, depth, argDepth
 	l.opt = optional{ready: plain.pos <= closing}
 	return true
 }
@@ -836,11 +933,13 @@ func (l *lexer) lexOrdinary(end int) {
 		return
 	}
 	sub := &lexer{src: l.src[:end], pos: l.pos, line: l.line, col: l.col, prevCR: l.prevCR, toks: l.toks,
-		atLetter: l.atLetter, verbConfig: l.verbConfig, depth: l.depth, inArgs: true, noComments: l.noComments}
+		atLetter: l.atLetter, verbConfig: l.verbConfig, depth: l.depth, inArgs: true, noComments: l.noComments,
+		inlineTo: l.inlineTo, argDepth: l.argDepth}
 	sub.run(end)
 	l.toks = sub.toks
 	l.pos, l.line, l.col, l.prevCR, l.atLetter = sub.pos, sub.line, sub.col, sub.prevCR, sub.atLetter
 	l.verbConfig, l.depth = sub.verbConfig, sub.depth
+	l.inlineTo, l.argDepth = sub.inlineTo, sub.argDepth
 }
 
 // lexRestOfLine lexes the rest of the line after an lstlisting's

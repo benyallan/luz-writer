@@ -734,6 +734,7 @@ var optionalRuns = []struct{ name, src string }{
 	{"item", `\begin{itemize}\item[\verb|\pa|]x\end{itemize}`},
 	{"space and star", "\\begin{itemize}\\item %c\n [\\verb*|\\pa|]x\\end{itemize}"},
 	{"parbox", `\parbox[\verb|\pa|]{5cm}{x}`},
+	{"percent sign in an inline form", "\\twocolumn[\\Verb|%| ] x\n \\verb|]\\pa |"},
 	{"twocolumn", `\twocolumn[\verb|\pa|]`},
 	{"twocolumn with a blank line", "\\twocolumn[x\n\n\\verb|x|\n\n\\verb|\\pa|]"},
 	{"begin", `\begin{thm}[\verb|\pa|]x\end{thm}`},
@@ -770,6 +771,50 @@ func TestLex_OptionalArguments(t *testing.T) {
 		`\LaTeX[\verb|\pa|`, "\\LaTeX[x\n\n\\verb|\\pa|]", "\\LaTeX\n\n[\\verb|\\pa|]", "\\LaTeX[\\verb|x|\n\n\\verb|\\pa|]",
 		`\item[a]\verb|\pa|`, `\item[a] x [\verb|\pa|]`, `\item[\verb|x|]\verb|\pa|`, `\item[\verb|x|{}]{}\verb|\pa|`,
 		`\item[a}\verb|\pa|]`, `\LaTeX[\verb|]{| x]\verb|\pa|`,
+	} {
+		toks := preflight.Lex(src)
+		checkInvariants(t, src, toks)
+		if commandSet(toks)[`\pa`] {
+			t.Errorf("Lex shows \\pa in %q: %v", src, toks)
+		}
+	}
+}
+
+// percentRuns are inline verbatim forms with a percent sign before a \pa that
+// pdflatex and lualatex run (TestLex_TeXProof).
+var percentRuns = []struct{ name, src string }{
+	{"lstinline", `\lstinline|%| \pa`},
+	{"lstinline options", `\lstinline[] |%| \pa`},
+	{"lstinline braces", `\lstinline{a%} \pa`},
+	{"Verb star", `\Verb*|%| \pa`},
+	{"mintinline", `\mintinline{tex}|%| \pa`},
+	{"url", `\url{50%} \pa`},
+	{"url with braces", `\url{{%}%} \pa`},
+	{"path", `\path|%| \pa`},
+	{"verb in a group", `{\small \verb|50%|} \pa`},
+	{"verb in a second group", `{a} {{b} \verb|50%|} \pa`},
+	{"group after a command", `\noindent {\small \verb|50%|} \pa`},
+	{"group after an argument", `\textbf{a}{\url{50%}} \pa`},
+	{"after a form across a bracket", `\LaTeX[\verb|]\emph{| x] \url{50%} \pa`},
+	{"form after a form", `\url{a}\lstinline|%| \pa`},
+	{"form on the next line", "\\url\n{50%} \\pa"},
+}
+
+// TestLex_PercentInInlineForms covers LW-349.
+func TestLex_PercentInInlineForms(t *testing.T) {
+	t.Parallel()
+	for _, tt := range percentRuns {
+		toks := preflight.Lex(tt.src)
+		checkInvariants(t, tt.src, toks)
+		if !commandSet(toks)[`\pa`] {
+			t.Errorf("%s: Lex hides \\pa in %q: %v", tt.name, tt.src, toks)
+		}
+	}
+	// A real comment: after the form, or in an argument, where TeX drops it before the form starts.
+	for _, src := range []string{
+		`\lstinline|%| % \pa`, `\url{a%b} % \pa`, `\verb|%| % \pa`, `\mintinline{tex}|%| % \pa`, `\lstinline[a]|%|% \pa`,
+		`\textbf{\verb|%| \pa`, `\footnote{\url{50%} \pa`, `\section*{\url{50%} \pa`,
+		`\emph {\url{50%} \pa`, "\\footnote%c\n{\\url{50%} \\pa", `\textbf{{\verb|%| \pa`, "\\url{50%\n} % \\pa", `\LaTeX % \pa`, `\item[\url{a}] % \pa`, "\\item[\\url{a} % \\pa\n]", `\Verb*|a| % \pa`, `\section{a*}\emph{\url{50%} \pa`,
 	} {
 		toks := preflight.Lex(src)
 		checkInvariants(t, src, toks)
