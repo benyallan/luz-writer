@@ -62,7 +62,7 @@ export:completed=>BuildCompletedEvent
 export:failed=>{buildId,profileId,error:BridgeError}
 export:batch-finished=>{buildId,cancelled} // D-45:exactly once per started batch,after the last event of every profile,when a new batch may start
 plugin:proposal-added=>{nodeId,proposal:AnnotationProposal}
-companion:closed=>{windowId} // D-51:the window was closed,or its page has been gone for 10s,or never connected within 2min(LW-332)
+companion:closed=>{windowId} // D-51:the window was closed,or its page has been gone for 10s,or never connected within 2min(LW-332),or its address was used twice within 30s(LW-348)
 
 ## CONCURRENCY (§5)
 NodeLockRegistry:map[nodeID]*sync.RWMutex(guarded);ExportBridge reads+SearchEngine indexing=RLock;SaveNodeDocument=Lock(that node)

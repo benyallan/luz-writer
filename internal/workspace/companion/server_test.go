@@ -340,7 +340,7 @@ func TestServer_Refuses(t *testing.T) {
 // the page has connected, and the page itself goes on.
 func TestServer_AddressWorksOnce(t *testing.T) {
 	t.Parallel()
-	s, hub, base := startServer(t, nil)
+	s, hub, base := startServer(t, nil, func(s *Server) { s.reuseWait = 0 }) // as if opened again later
 	id, page := s.NewWindow(nil)
 	other, _ := s.NewWindow(nil)
 	b := browser(t)
@@ -387,6 +387,78 @@ func TestServer_AddressWorksOnce(t *testing.T) {
 	if code, _, _ := get(t, b, plain+id, nil); code != http.StatusUnauthorized {
 		t.Errorf("reload of a closed window: %d, want 401", code)
 	}
+}
+
+// TestServer_AddressUsedTwiceClosesTheWindow: two programs had it, and either may be the wrong one.
+func TestServer_AddressUsedTwiceClosesTheWindow(t *testing.T) {
+	t.Parallel()
+	load := func(t *testing.T, b *http.Client, page string) int {
+		t.Helper()
+		code, _, _ := get(t, b, page, nil)
+		return code
+	}
+	for _, tc := range []struct {
+		name   string
+		closes bool
+		second func(t *testing.T, b *http.Client, page string) int
+	}{
+		{"connection", true, func(t *testing.T, _ *http.Client, page string) int { return dialStatus(t, wsURL(page), nil) }},
+		{"page", true, func(t *testing.T, _ *http.Client, page string) int { return load(t, browser(t), page) }},
+		{"page again in the same browser", false, load},
+		{"wrong token", false, func(t *testing.T, _ *http.Client, page string) int {
+			return dialStatus(t, wsURL(withToken(page, "x")), nil)
+		}},
+		{"no token", false, func(t *testing.T, _ *http.Client, page string) int { return load(t, browser(t), withToken(page, "")) }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ch := make(chan string, 8)
+			s, hub, _ := startServer(t, nil, closeEvents(ch))
+			id, page := s.NewWindow(nil)
+			other, otherPage := s.NewWindow(nil)
+			dial(t, otherPage)
+			b := browser(t)
+			load(t, b, page)
+			c := dial(t, page)
+			eventually(t, "connected", connected(hub, id))
+
+			want := http.StatusUnauthorized
+			if tc.name == "page again in the same browser" {
+				want = http.StatusOK
+			}
+			if code := tc.second(t, b, page); code != want {
+				t.Errorf("status %d, want %d", code, want)
+			}
+			if _, open := s.Tab(id); open == tc.closes {
+				t.Fatalf("the window is open: %v", open)
+			}
+			if _, open := s.Tab(other); !open {
+				t.Error("the other window was closed")
+			}
+			if !tc.closes {
+				return
+			}
+			if got := nextClosed(t, ch); got != id {
+				t.Errorf("closed %q, want %q", got, id)
+			}
+			if e := closed(t, c); e.Code != statusWindowClosed {
+				t.Errorf("the connected page got %v", e)
+			}
+			if code := dialStatus(t, wsURL(withToken(page, mustToken(t, page))), nil); code != http.StatusUnauthorized {
+				t.Errorf("the token of the window still works: %d", code)
+			}
+		})
+	}
+}
+
+// mustToken is the token that the page got when it connected.
+func mustToken(t *testing.T, page string) string {
+	t.Helper()
+	token, ok := tokens.Load(page)
+	if !ok {
+		t.Fatal("the page never connected")
+	}
+	return token.(string)
 }
 
 // TestServer_WindowEndsWhenItsPageNeverConnects: and one whose page did connect stays.
