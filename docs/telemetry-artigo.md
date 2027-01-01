@@ -28,6 +28,27 @@ with SCAD. Newest batch first. Update it at the end of every batch, in a few lin
 
 ## Batches
 
+### Batches 83 to 85: 2027-01-01 (15:31 to 16:51), the About window, LaTeX that hides commands, and suggestions while typing
+- **PRs:** #407 to #412 (5 code, 1 build; +1237 / -82); #412 was still open when this was written
+- **Cards closed:** LW-324, LW-322 (batch 83); LW-165, LW-349 (batch 84); LW-343 (batch 85); LW-106 waits for #412; new: LW-349,
+  LW-350, LW-351 (the last two from the review)
+- **Decisions:** none for the user, apart from the merge of #412, which changes a governance file
+- **Challenges and reviews:** #408 and #411 needed a second round.
+  - #411: the reviewer found that a window could freeze for good when a chapter is deleted while its file is read. All 1091 tests
+    had passed. After the fix, 20,000 random interleavings of typing, saving and events lost no text.
+  - LW-349: two rules for the percent sign looked right and failed against the real TeX engines. The third one hid no command in
+    635 documents per engine. The reviewer then looked only at documents where the old and the new code differ: 98 of 600 hid a
+    command before, 6 do now (LW-351).
+  - LW-106: a line in `go.mod` replaced the package list that the card proposed, which would have left out one of our packages.
+  - LW-165 was written on Linux. Its tests ran for the first time on the Windows machine of the CI, and passed.
+  - A time limit stopped a script that puts faults into the code, and one fault stayed in the file. A check found it before the
+    commit.
+  - Deliberate faults by the author: 57. Six were not caught at first: they led to new tests, or to code that was not needed and
+    was removed.
+- **Effort:** about 80 min of wall-clock time; 3 human prompts; 127 API calls since batch 82; output 207 k / cache write 1.91 M /
+  cache read 29.3 M
+- **Not verified:** a real TeX engine under the memory limit on Windows; LW-343 in the real app, because no plugin can run yet
+
 ### Batches 81 and 82: 2027-01-01 (13:55 to 14:43), the address of a detached window, and small old cards
 - **PRs:** #401 to #405 (4 code, 1 tests only; +615 / -88); #401 was still open when this was written
 - **Cards closed:** LW-347 (batch 81); LW-287, LW-235, LW-232 (batch 82); LW-332 waits for #401; new: LW-348 (from the review)
