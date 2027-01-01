@@ -28,6 +28,21 @@ with SCAD. Newest batch first. Update it at the end of every batch, in a few lin
 
 ## Batches
 
+### Batch 93: 2027-01-01 (20:36 to 21:05), what a plugin can do with a project
+- **PRs:** #432 and #433 (code; +633 and +773/-29), merged by the reviewer; #431 (telemetry) was merged by the user's decision
+- **Cards closed:** LW-068, LW-071; 2 new cards from findings and limits (LW-359, LW-360), both of low priority
+- **Challenges and reviews:** LW-068 was approved at once, LW-071 after one round of changes.
+  - Major, found by the reviewer in LW-071: with an `exports` folder that is itself a symlink to a place inside the project, a plugin
+    could overwrite the manifest. The author had tested symlinks inside the folder, but not the folder itself. The function that
+    keeps a path inside the project did its work, as the link did not leave it.
+  - Also from that review: an export that ended after a change of project would have been given the directory of the new one.
+  - Deliberate faults by the author: 34. 27 were caught at first and 4 after better tests; 2 showed code that was not needed; 1 is not
+    caught, as it needs a race. By the reviewer in LW-068: 9, of which 7 were caught; the missing tests are in LW-359.
+- **Effort:** about 29 min of wall-clock time; 1 human prompt; 75 API calls since batch 92, the reviewer included; output 109 k / cache
+  write 0.94 M / cache read 17.0 M
+- **Not verified:** the scripts ran in the real sandbox process, but only in tests. The app does not start plugins until LW-358. macOS
+  had not run on the merged LW-071 when this was written
+
 ### Batch 92: 2027-01-01 (20:23 to 20:36), the plugins dialog
 - **PRs:** #429 (code; +1174), merged by the reviewer; #430 (telemetry) was merged by the user's decision
 - **Cards closed:** LW-102; no new card
