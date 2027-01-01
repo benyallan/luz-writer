@@ -151,6 +151,9 @@ func TestCompanionMethods_EveryBoundMethodIsDecided(t *testing.T) {
 	refused := []string{
 		"ProjectBridge.CreateProject", "ProjectBridge.CreateProjectInteractive", "ProjectBridge.OpenProject",
 		"ProjectBridge.OpenProjectInteractive", "ProjectBridge.CloseProject", "PluginAndWindowBridge.OpenCompanionWindow",
+		"PluginAndWindowBridge.InstallLocalPlugin", "PluginAndWindowBridge.InstallLocalPluginInteractive", "PluginAndWindowBridge.InstallFromMarketplace",
+		"PluginAndWindowBridge.SetPluginEnabled", "PluginAndWindowBridge.UninstallPlugin", "PluginAndWindowBridge.SearchMarketplace",
+		"PluginAndWindowBridge.ActivatePluginLicense",
 	}
 	bound := map[string]bool{}
 	for _, s := range newApp(t, nil).Bind() {

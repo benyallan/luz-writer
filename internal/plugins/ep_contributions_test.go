@@ -169,10 +169,13 @@ func TestInspectorSchema(t *testing.T) {
 	}
 }
 
-func TestContributionSet_RoleCatalog(t *testing.T) {
-	cs, _ := plugins.CollectContributions([]plugins.PluginManifest{contributing("org.a")})
-	r := cs.RoleCatalog()
-	for role, want := range map[string][2]bool{"org.a.psalm": {true, true}, "chapter": {true, false}, "none": {true, false}, "org.b.psalm": {false, false}, "": {false, false}} {
+func TestRoleCatalog(t *testing.T) {
+	r := plugins.RoleCatalog{}
+	for role, want := range map[string][2]bool{
+		"org.a.psalm": {true, true}, "com.example.cover-studio.epigraph": {true, true}, // of any plugin, active or not
+		"chapter": {true, false}, "none": {true, false},
+		"": {}, "psalm": {}, "org.psalm": {}, "core.psalm": {}, "org.a.": {}, ".org.a": {}, "org.a.Psalm": {}, "org.a:psalm": {}, "org..psalm": {}, "org.a.b c": {},
+	} {
 		if got := [2]bool{r.IsBlockRole(role), r.IsSpanRole(role)}; got != want {
 			t.Errorf("%q: block and span = %v, want %v", role, got, want)
 		}

@@ -18,6 +18,7 @@ import (
 	"github.com/benyallan/luz-writer/internal/events"
 	"github.com/benyallan/luz-writer/internal/exporter"
 	"github.com/benyallan/luz-writer/internal/platform/fsutil"
+	"github.com/benyallan/luz-writer/internal/plugins"
 	"github.com/benyallan/luz-writer/internal/workspace"
 	"github.com/benyallan/luz-writer/internal/workspace/companion"
 )
@@ -108,13 +109,20 @@ type Options struct {
 	// Assets is the built frontend, with index.html at its root, that companion windows load. Nil
 	// means that none can be opened.
 	Assets fs.FS
+	// DataDir is the folder of the app's own data: plugins and licenses. Empty means no plugins.
+	DataDir string
+	// TrustedPublishers has the keys of the publishers whose plugins may be installed. Nil means none,
+	// so every package is refused.
+	TrustedPublishers plugins.TrustStore
+	// OpenPluginDialog shows the file dialog for a plugin package. Nil means no dialog.
+	OpenPluginDialog FileDialogFunc
 }
 
 // App owns the Core services and the Wails bridges. Bound by main.go through Bind, started by
 // OnStartup and stopped by OnShutdown.
 //
-// PluginAndWindowBridge has only the companion windows and the Inspector schema yet; the plugins
-// arrive with LW-081.
+// Plugins can be installed and enabled, and their properties and roles are in the Inspector. Their
+// scripts do not run yet, and their preamble options do not reach the solver (LW-356).
 type App struct {
 	ws      *workspace.Service
 	hub     *events.Hub
@@ -140,6 +148,8 @@ type App struct {
 	Windows    *bridge.PluginAndWindowBridge
 	// companions are the windows behind Windows.
 	companions *companionWindows
+	// unlockData lets another instance of the app use DataDir.
+	unlockData func()
 
 	mu      sync.Mutex
 	started bool
@@ -185,7 +195,7 @@ func New(opts Options) (*App, error) {
 		}
 	}()
 
-	ws := workspace.NewService(nil, nil)
+	ws := workspace.NewService(nil, plugins.RoleCatalog{})
 	hub := events.NewHub()
 	probe := engines.NewEngineProbe(runner, opts.EngineDirs...)
 	reg := engines.DefaultRegistry()
@@ -263,10 +273,19 @@ func New(opts Options) (*App, error) {
 	a.companions = newCompanionWindows(opts.Assets, hub, func(ctx context.Context, method string, args json.RawMessage, windowID string) (any, error) {
 		return calls(ctx, method, args, windowID)
 	})
-	a.Windows, err = bridge.NewPluginAndWindowBridge(bridge.PluginAndWindowDeps{Workspace: ws, Windows: a.companions})
+	deps := bridge.PluginAndWindowDeps{Workspace: ws, Windows: a.companions, Context: ctx}
+	// Licenses and Marketplace stay nil: neither the key that licenses are signed with nor the address
+	// of the marketplace is decided (G-06).
+	deps.Plugins, a.unlockData = openPlugins(opts.DataDir, opts.TrustedPublishers)
+	if opts.OpenPluginDialog != nil {
+		deps.PickPackage = func(title string) (string, error) { return a.pick(title, opts.OpenPluginDialog) }
+	}
+	a.Windows, err = bridge.NewPluginAndWindowBridge(deps)
 	if err != nil {
+		a.unlockData()
 		return nil, fmt.Errorf("app: %w", err)
 	}
+	a.companions.setPluginFiles(bridge.PluginFiles(a.Windows))
 	calls = companionCalls(a.Bind(), ws.SaveCompanionSession)
 	ok = true
 	return a, nil
@@ -370,7 +389,10 @@ var errNotStarted = errors.New("app: window not started")
 
 // pickDirectory shows the folder dialog of the main window (bridge.DirectoryPicker). While the app
 // quits no dialog opens, as if the author had cancelled it.
-func (a *App) pickDirectory(title string) (string, error) {
+func (a *App) pickDirectory(title string) (string, error) { return a.pick(title, a.dialog) }
+
+// pick is pickDirectory with any dialog.
+func (a *App) pick(title string, dialog func(ctx context.Context, title string) (string, error)) (string, error) {
 	a.mu.Lock()
 	ctx := a.uiCtx
 	if ctx == nil {
@@ -388,7 +410,7 @@ func (a *App) pickDirectory(title string) (string, error) {
 		a.dialogs--
 		a.mu.Unlock()
 	}()
-	return a.dialog(ctx, title)
+	return dialog(ctx, title)
 }
 
 // OnBeforeClose is the wails.Run OnBeforeClose hook (LW-204, LW-278). A close request is held:
@@ -472,6 +494,7 @@ func (a *App) OnShutdown(_ context.Context) {
 	if err := a.ws.Close(); err != nil {
 		slog.Warn("app: close project on shutdown", "error", err)
 	}
+	a.unlockData()
 }
 
 // FormatError is the wails.Run ErrorFormatter: a *BridgeError reaches the frontend as the JSON text

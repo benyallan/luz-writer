@@ -687,3 +687,24 @@ func TestRegistry_FailedUndoApprovesNothingNew(t *testing.T) {
 		t.Error("still approved")
 	}
 }
+
+func TestRegistry_Files(t *testing.T) {
+	r := newRegistry(t, t.TempDir())
+	install(t, r, pkgVersion(t, "org.example.a", "1.0.0"))
+	if _, ok := r.Files("org.example.a"); ok {
+		t.Error("files of a disabled plugin")
+	}
+	if _, ok := r.Files("org.example.b"); ok {
+		t.Error("files of no plugin")
+	}
+	if err := r.Enable("org.example.a", nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	fsys, ok := r.Files("org.example.a")
+	if !ok {
+		t.Fatal("no files")
+	}
+	if b, err := fs.ReadFile(fsys, "assets/version.txt"); err != nil || string(b) != "1.0.0" {
+		t.Errorf("file = %q, %v", b, err)
+	}
+}

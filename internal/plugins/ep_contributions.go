@@ -148,7 +148,8 @@ func BuildCatalog(core []solver.PreambleOption, cs ContributionSet) (*solver.Cat
 
 // InspectorSchema returns the properties of the Inspector: those of core, and then those of cs. With
 // plugin roles, the select of the block role also lists them, and one for the role of a semanticSpan
-// follows the Core properties (D-27, D-30). core itself is not changed.
+// follows the Core properties (D-27, D-30). core itself is not changed. ast.ValidateDescriptor refuses
+// that one, as no plugin may add it: do not use it on the result.
 func InspectorSchema(core []ast.PropertyDescriptor, cs ContributionSet) []ast.PropertyDescriptor {
 	out := make([]ast.PropertyDescriptor, 0, len(core)+1+len(cs.Properties))
 	roles := make([]ast.PropertyOption, len(cs.Roles))
@@ -175,17 +176,18 @@ func InspectorSchema(core []ast.PropertyDescriptor, cs ContributionSet) []ast.Pr
 	return append(out, cs.Properties...)
 }
 
-// RoleCatalog returns the roles that a document may use: those of the Core and of cs.
-func (cs ContributionSet) RoleCatalog() ast.RoleCatalog {
-	set := make(roleSet, len(cs.Roles))
-	for _, r := range cs.Roles {
-		set[r] = true
-	}
-	return set
+// RoleCatalog is the ast.RoleCatalog of documents: the roles of the Core, and every role with the form
+// of a plugin role, "<plugin id>.<name>". The plugin need not be active or installed: a document that
+// uses its role must still be saved when the plugin is off (D-54). The Inspector offers only those of
+// active plugins.
+type RoleCatalog struct{}
+
+func (RoleCatalog) IsBlockRole(r string) bool {
+	return ast.CoreRoles{}.IsBlockRole(r) || isPluginRole(r)
 }
+func (RoleCatalog) IsSpanRole(r string) bool { return ast.CoreRoles{}.IsSpanRole(r) || isPluginRole(r) }
 
-// roleSet has the roles of the plugins, and never changes.
-type roleSet map[string]bool
-
-func (s roleSet) IsBlockRole(r string) bool { return s[r] || ast.CoreRoles{}.IsBlockRole(r) }
-func (s roleSet) IsSpanRole(r string) bool  { return s[r] || ast.CoreRoles{}.IsSpanRole(r) }
+func isPluginRole(r string) bool {
+	dot := strings.LastIndexByte(r, '.')
+	return dot > 0 && namespace.ValidPluginID(r[:dot]) && namespace.ValidSegment(r[dot+1:])
+}
