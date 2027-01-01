@@ -103,7 +103,8 @@ const maxEnvNameLen = 64
 //     ordinary tokens and the lstlisting body starts at the line break;
 //   - `\verb` and verbatim environments are verbatim only outside every
 //     `{...}` group: inside one, which may be a macro argument, TeX has
-//     already tokenized their contents and runs them.
+//     already tokenized their contents and runs them. The same holds for the
+//     optional `[...]` of a command or of `\begin{env}` (see lexOptional).
 //
 // Lex never panics and is deterministic. The tokens cover src in order,
 // with no gaps or overlaps: each token's source span runs from its position
@@ -153,15 +154,15 @@ func LexRaw(src string) []Token {
 
 func lex(src string, raw bool) []Token {
 	l := &lexer{src: src, line: 1, col: 1, raw: raw}
-	l.run()
+	l.run(len(src))
 	return l.toks
 }
 
-// run lexes from l.pos to the end of l.src.
-func (l *lexer) run() {
-	src := l.src
-	for l.pos < len(src) {
+// run lexes from l.pos until it reaches end. The last token may go past it.
+func (l *lexer) run(end int) {
+	for l.pos < end {
 		c, next, _ := l.char(l.pos)
+		l.trackOptional(c)
 		switch c {
 		case '\\':
 			l.flushText()
@@ -176,7 +177,7 @@ func (l *lexer) run() {
 			l.depth = max(l.depth-1, 0)
 		case '%':
 			l.flushText()
-			if l.raw {
+			if l.raw || l.noComments {
 				// The `%` may be verbatim text (in \verb|%|, \url{50%}, a
 				// verbatim body) that TeX does not read as a comment, so
 				// LexRaw lexes the rest of the line as source.
@@ -210,6 +211,14 @@ type lexer struct {
 	// so their contents run (before "\verb illegal in argument" is raised,
 	// even with -halt-on-error); they are only verbatim at depth 0.
 	depth int
+	// noComments makes `%` a one-character Text token, as in LexRaw.
+	noComments bool
+	// opt tracks the optional argument at depth 0 (see trackOptional).
+	opt optional
+	// mayClose is the first `]` or `^^` (which may be one) that lexOptional found.
+	mayClose int
+	// noOptional is set on the lexer that follows the plain reading of a `[`.
+	noOptional bool
 	// verbConfig is set once a command that can configure verbatim
 	// environments globally (\lstset, \fvset, \setminted, ...) was seen.
 	verbConfig bool
@@ -221,6 +230,53 @@ type lexer struct {
 	inText            bool
 	textPos           int
 	textLine, textCol int
+}
+
+// optional is the state of the `[...]` argument that the lexer may be in.
+type optional struct {
+	ready  bool // a `[` here starts an optional argument
+	begin  bool // the next group is the name of a \begin
+	open   bool // after such a `[`, before its `]`
+	long   bool // the argument may hold a blank line
+	breaks int  // line breaks since the last character that is not blank
+}
+
+// trackOptional updates l.opt for the character c at l.pos. An optional
+// argument follows a command, its star, another optional argument or
+// `\begin{env}`, after spaces and comments. As TeX does, it ends at the first
+// `]` outside braces; a blank line ends it too, except in \twocolumn.
+func (l *lexer) trackOptional(c rune) {
+	o := &l.opt
+	switch {
+	case c == '\n' && l.prevCR:
+		return // the second half of a line break
+	case c == '\n' || c == '\r':
+		if o.breaks++; o.breaks > 1 {
+			o.ready, o.begin, o.open = false, false, o.open && o.long
+		}
+		return
+	case c == ' ' || c == '\t':
+		return
+	}
+	o.breaks = 0
+	switch {
+	case c == '\\' || c == '%': // lexBackslash sets the state after a command
+	case c == '{':
+		o.ready = false
+	case c == '}':
+		if l.depth == 0 {
+			o.open = false
+		}
+		o.ready = l.depth == 1 && o.begin
+		o.begin = o.begin && l.depth > 1
+	case l.depth > 0:
+	case c == '[' && o.ready:
+		o.ready, o.open = false, true
+	case c == ']' && o.open:
+		o.ready, o.open = true, false
+	case c != '*':
+		o.ready = false
+	}
 }
 
 func isHex(c byte) bool { return ('0' <= c && c <= '9') || ('a' <= c && c <= 'f') }
@@ -400,6 +456,7 @@ func (l *lexer) lexBackslash(i int) {
 	if !l.isLetter(c) {
 		// Control symbol: \% \{ \\ ...
 		l.name = append(append(l.name[:0], '\\'), string(c)...)
+		l.opt.ready = c == '\\' && l.depth == 0
 		l.emitCommand(j-start, enc || e, l.name)
 		return
 	}
@@ -413,12 +470,27 @@ func (l *lexer) lexBackslash(i int) {
 		enc = enc || e
 		i = j
 	}
+	if l.depth == 0 {
+		l.opt.ready, l.opt.begin = true, false
+		if !l.opt.open {
+			l.opt.long = string(l.name[1:]) == "twocolumn"
+		}
+	}
 	switch string(l.name[1:]) {
 	case "verb":
-		if l.verbatimHere() && l.lexVerb(i) {
-			return
+		if l.verbatimHere() {
+			if l.lexOptional((*lexer).lexBackslashAt) {
+				return
+			}
+			if l.lexVerb(i) {
+				l.opt.ready = false
+				return
+			}
 		}
 	case "begin":
+		if l.depth == 0 {
+			l.opt.ready, l.opt.begin = false, true
+		}
 		l.emitCommand(i-start, enc, l.name)
 		if l.verbatimHere() {
 			l.lexVerbatimEnv()
@@ -443,6 +515,56 @@ func (l *lexer) emitCommand(n int, enc bool, name []byte) {
 		return
 	}
 	l.emit(Command, n)
+}
+
+// lexBackslashAt lexes the control sequence at l.pos.
+func (l *lexer) lexBackslashAt() {
+	_, next, _ := l.char(l.pos)
+	l.lexBackslash(next)
+}
+
+// lexOptional handles a verbatim form at l.pos inside an optional argument,
+// which TeX has already tokenized, so the form hides nothing. It lexes from
+// l.pos through the closing `]` and reports true. It consumes nothing when no
+// open argument closes within maxEnvArgsLen bytes.
+//
+// Lex does not know whether the command takes an argument. In `\LaTeX
+// [\verb|%|] \pa` the `[` is plain text, and the `%` no comment. So nothing
+// is hidden that TeX runs in either reading: `%` is Text, and when the plain
+// reading has a verbatim form across the `]`, the part lexed here ends with
+// that form. form lexes the form at l.pos as the plain reading does.
+func (l *lexer) lexOptional(form func(*lexer)) bool {
+	if !l.opt.open || l.noOptional {
+		return false
+	}
+	l.opt.open = false
+	limit := min(len(l.src), l.pos+maxEnvArgsLen)
+	if l.mayClose < l.pos { // kept, so that many forms without a `]` stay cheap
+		l.mayClose = len(l.src)
+		for _, mark := range []string{"]", "^^"} {
+			if i := strings.Index(l.src[l.pos:l.mayClose], mark); i >= 0 {
+				l.mayClose = l.pos + i
+			}
+		}
+	}
+	if l.mayClose >= limit {
+		return false
+	}
+	closing, ok := l.scanArg(l.pos, limit, ']', l.opt.long)
+	if !ok {
+		return false
+	}
+	plain := *l
+	plain.toks, plain.name, plain.noOptional = nil, nil, true
+	form(&plain)
+	plain.run(closing)
+	atLetter, depth := l.atLetter, l.depth
+	l.noComments = true
+	l.lexOrdinary(max(closing, plain.pos))
+	l.noComments = false
+	l.atLetter, l.depth = atLetter, depth
+	l.opt = optional{ready: plain.pos <= closing}
+	return true
 }
 
 // lexVerb lexes `\verb<d>..<d>` or `\verb*<d>..<d>` starting at l.pos; i
@@ -575,6 +697,10 @@ func (l *lexer) lexEnvName(open, nameStart int) {
 			if !ok {
 				return
 			}
+			if l.lexOptional(func(p *lexer) { p.lexEnvName(open, nameStart) }) {
+				return
+			}
+			l.opt = optional{}
 			name := string(l.name)
 			if open > l.pos {
 				l.emit(Text, open-l.pos)
@@ -623,7 +749,7 @@ func (l *lexer) scanEnvArgs(args envArgs) (int, bool) {
 	if args.opts {
 		if p := l.skipBlank(end); p < limit {
 			if c, q, _ := l.char(p); c == '[' {
-				e, ok := l.scanArg(q, limit, ']')
+				e, ok := l.scanArg(q, limit, ']', false)
 				if !ok {
 					return e, false
 				}
@@ -640,7 +766,7 @@ func (l *lexer) scanEnvArgs(args envArgs) (int, bool) {
 		if c != '{' {
 			return p, false
 		}
-		e, ok := l.scanArg(q, limit, '}')
+		e, ok := l.scanArg(q, limit, '}', false)
 		if !ok {
 			return e, false
 		}
@@ -653,7 +779,8 @@ func (l *lexer) scanEnvArgs(args envArgs) (int, bool) {
 // `%` comments run to the end of the line, a backslash escapes the next
 // character, and `^^` notation is decoded. It returns the index just after
 // the closing character at depth 0 and true, or where it stopped and false.
-func (l *lexer) scanArg(p, limit int, closing rune) (int, bool) {
+// A blank line stops it, unless long is set.
+func (l *lexer) scanArg(p, limit int, closing rune, long bool) (int, bool) {
 	s := l.src
 	depth := 0
 	breaks := 0 // consecutive line breaks: two make a blank line (\par)
@@ -662,7 +789,7 @@ func (l *lexer) scanArg(p, limit int, closing rune) (int, bool) {
 			if s[p] == '\r' && p+1 < len(s) && s[p+1] == '\n' {
 				p++
 			}
-			if breaks++; breaks == 2 {
+			if breaks++; breaks == 2 && !long {
 				return p, false
 			}
 			p++
@@ -674,7 +801,13 @@ func (l *lexer) scanArg(p, limit int, closing rune) (int, bool) {
 		}
 		switch {
 		case c == '%':
-			next = l.lineEnd(p)
+			// Not past limit: callers scan the same line again and again.
+			next = limit
+			for _, br := range []byte("\r\n") { // faster than IndexAny
+				if i := strings.IndexByte(s[p:next], br); i >= 0 {
+					next = p + i
+				}
+			}
 		case c == '\\':
 			if next < limit && !isLineBreak(s[next]) {
 				_, next, _ = l.char(next)
@@ -703,8 +836,8 @@ func (l *lexer) lexOrdinary(end int) {
 		return
 	}
 	sub := &lexer{src: l.src[:end], pos: l.pos, line: l.line, col: l.col, prevCR: l.prevCR, toks: l.toks,
-		atLetter: l.atLetter, verbConfig: l.verbConfig, depth: l.depth, inArgs: true}
-	sub.run()
+		atLetter: l.atLetter, verbConfig: l.verbConfig, depth: l.depth, inArgs: true, noComments: l.noComments}
+	sub.run(end)
 	l.toks = sub.toks
 	l.pos, l.line, l.col, l.prevCR, l.atLetter = sub.pos, sub.line, sub.col, sub.prevCR, sub.atLetter
 	l.verbConfig, l.depth = sub.verbConfig, sub.depth

@@ -13,6 +13,9 @@ import (
 	"github.com/benyallan/luz-writer/internal/preflight"
 )
 
+// proofOptionals is the number of random inputs with optional arguments.
+const proofOptionals = 200
+
 // proofArgs are the starts of the braced groups that the proof puts around
 // verbatim forms.
 var proofArgs = []string{`\textbf{`, `\mbox{`, `\footnote{`, `\emph{`, `\section{`, `\parbox{5cm}{`, `{`, `{\small `, `\textbf{\mbox{a}`}
@@ -69,6 +72,50 @@ func proofInput(r *rand.Rand) string {
 	return b.String()
 }
 
+// proofOptional returns a random document body with verbatim forms in and after
+// `[...]` (LW-322). Its probes are \pa to \pz, each used once.
+func proofOptional(r *rand.Rand) string {
+	var b strings.Builder
+	probe := byte('a')
+	run := func() string {
+		if probe > 'z' {
+			return ""
+		}
+		probe++
+		return `\p` + string(probe-1) + " "
+	}
+	pick := func(s ...string) string { return s[r.IntN(len(s))] }
+	form := func() string {
+		d := pick("|", "+", "!")
+		verb := pick(`\verb`, `\verb*`, `\verb`, `\verb*`, `\lstinline`, `\Verb`, `\mintinline{tex}`)
+		body := pick("", "", "]", "[", "x")
+		if strings.HasPrefix(verb, `\verb`) {
+			body = pick("", "", "]", "[", "%", "]%", "{}")
+		}
+		return verb + d + body + run() + d
+	}
+	for range 2 + r.IntN(4) {
+		inner := pick("", "a ", "{b]} ", "[", run()) + form() + pick("", " ", run(), form(), "% c\n")
+		sep := pick("", "", " ", "\n", "%\n")
+		switch r.IntN(8) {
+		case 0, 1:
+			b.WriteString(`\begin{itemize}\item` + sep + "[" + inner + `] x \end{itemize}`)
+		case 2:
+			b.WriteString(`\parbox` + pick("", "[t]", "[t][1cm]") + sep + "[" + inner + "]{5cm}{x}")
+		case 3:
+			b.WriteString(`\twocolumn` + sep + "[" + pick("", "x\n\n") + inner + "]")
+		case 4:
+			b.WriteString(`\begin{thm}` + sep + "[" + inner + `]x\end{thm}`)
+		case 5, 6: // plain text
+			b.WriteString(pick(`\LaTeX`, `\textbf{a}`, "a", `\%`) + sep + "[" + inner + pick("]", "", "\n\n"))
+		default:
+			b.WriteString(form())
+		}
+		b.WriteString(" " + run())
+	}
+	return b.String()
+}
+
 // TestLex_TeXProof compares Lex with real engines (LW-117): every probe that
 // TeX runs, also before it stops at an error, must be a Command of Lex. It
 // needs pdflatex and lualatex and runs only with LUZ_TEX_PROOF=1.
@@ -81,9 +128,16 @@ func TestLex_TeXProof(t *testing.T) {
 		`\textbf{\verb|\pa|}`, `\mbox{\verb|\pa|}`, `\footnote{\verb|\pa|}`,
 		`\textbf{\verb*|\pa|}`, `\textbf{\mbox{\verb+\pa+}}`,
 	}
+	for _, tt := range optionalRuns {
+		inputs = append(inputs, tt.src)
+	}
 	fixed := len(inputs)
 	for range 200 {
 		inputs = append(inputs, proofInput(r))
+	}
+	r = rand.New(rand.NewPCG(322, 1))
+	for range proofOptionals {
+		inputs = append(inputs, proofOptional(r))
 	}
 	ranRe := regexp.MustCompile(`PROBE-([a-z])`)
 	var defs strings.Builder
@@ -99,7 +153,7 @@ func TestLex_TeXProof(t *testing.T) {
 			t.Run(fmt.Sprintf("%s_%d", engine, i), func(t *testing.T) {
 				t.Parallel()
 				dir := t.TempDir()
-				doc := "\\documentclass{article}\n" + defs.String() + "\\begin{document}\n" + src + "\n\\end{document}\n"
+				doc := "\\documentclass{article}\n\\usepackage{listings,fancyvrb}\n\\usepackage[draft]{minted}\n\\newtheorem{thm}{T}\n" + defs.String() + "\\begin{document}\n" + src + "\n\\end{document}\n"
 				if err := os.WriteFile(filepath.Join(dir, "main.tex"), []byte(doc), 0o600); err != nil {
 					t.Fatal(err)
 				}

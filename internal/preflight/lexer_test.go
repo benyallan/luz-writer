@@ -292,6 +292,7 @@ func FuzzLex(f *testing.F) {
 		`\^^77rite18`, `^^5c^^5e^77rite`, "^^^^007b^^", "\\p^^  \nx", "\\writ^^^^^^000065^^^065^^^^^00065", `\verb * |x|`, `\verb *|*\write18{c}|`, "\\verb\t*|x|", "\\verb \t\t|*\\write18{c}|", "\\begin\r\n {minted}{x}\\end{minted}",
 		`\lstinline[a]{b{c}}`, `\mintinline{tex}|x|`, `\Verb*!x!`, `\makeatletter\@x\makeatother`, "😀\\x𝄞",
 		"\\begin{Verbatim}%\n[commandchars=\\\\\\{\\}]\n\\pa\n\\end{Verbatim}", "\\begin{comment}\n\\write18{x}\n\\end{comment}",
+		`\item[\verb|]%| x]\verb|a|`, "\\begin{thm}[\\begin{verbatim}]%\\end{verbatim}",
 	} {
 		f.Add(seed)
 	}
@@ -725,6 +726,57 @@ func TestLex_VerbatimOnlyOutsideGroups(t *testing.T) {
 			{txt, "\n", 1, 37}, {cmd, `\end`, 2, 1}, {bg, "{", 2, 5}, {txt, "lstlisting", 2, 6}, {eg, "}", 2, 16},
 		}},
 	})
+}
+
+// optionalRuns are optional arguments in which pdflatex and lualatex run \pa
+// (TestLex_TeXProof).
+var optionalRuns = []struct{ name, src string }{
+	{"item", `\begin{itemize}\item[\verb|\pa|]x\end{itemize}`},
+	{"space and star", "\\begin{itemize}\\item %c\n [\\verb*|\\pa|]x\\end{itemize}"},
+	{"parbox", `\parbox[\verb|\pa|]{5cm}{x}`},
+	{"twocolumn", `\twocolumn[\verb|\pa|]`},
+	{"twocolumn with a blank line", "\\twocolumn[x\n\n\\verb|x|\n\n\\verb|\\pa|]"},
+	{"begin", `\begin{thm}[\verb|\pa|]x\end{thm}`},
+	{"second form", `\begin{itemize}\item[\verb|x| \verb|\pa|]x\end{itemize}`},
+	{"encoded bracket", `\begin{itemize}\item[\verb|\pa|^^5dx\end{itemize}`},
+	// The plain reading: the command takes no optional argument.
+	{"plain text with a percent sign", `\LaTeX[\verb|%|] \pa`},
+	{"plain text with a form across the bracket", `\LaTeX[\verb|]%| \pa`},
+	{"plain text with an environment", "\\LaTeX[\\begin{verbatim}]%\\end{verbatim} \\pa"},
+	{"plain text with a bracket on the next line", "\\LaTeX[\\verb|%| \\pa\n]"},
+	{"plain text with makeatletter", `\LaTeX[\verb|\makeatletter|]\pa@`},
+	{"plain text with a brace", `\LaTeX[\verb|{|] \pa`},
+}
+
+// TestLex_OptionalArguments covers LW-322: TeX runs a verbatim form in `[...]`.
+func TestLex_OptionalArguments(t *testing.T) {
+	t.Parallel()
+	for _, tt := range optionalRuns {
+		toks := preflight.Lex(tt.src)
+		checkInvariants(t, tt.src, toks)
+		if !commandSet(toks)[`\pa`] {
+			t.Errorf("%s: Lex hides \\pa in %q: %v", tt.name, tt.src, toks)
+		}
+	}
+	// No form is verbatim in these arguments either; the first is an error in TeX.
+	for _, src := range []string{`\item[\begin{verbatim}\pa\end{verbatim}]`, `\x[a][\verb|\pa|]`, `\x[\verb|x|][\verb|\pa|]`, `\x*[\verb|\pa|]`, `\\[\verb|\pa|]`} {
+		if !commandSet(preflight.Lex(src))[`\pa`] {
+			t.Errorf("Lex hides \\pa in %q", src)
+		}
+	}
+	// Here \verb|\pa| is verbatim, and TeX does not run it.
+	for _, src := range []string{
+		`[\verb|\pa|]`, `a [\verb|\pa|]`, `\textbf{a}[\verb|\pa|]`, `\% [\verb|\pa|]`, `\verb|x|[\verb|\pa|]`,
+		`\LaTeX[\verb|\pa|`, "\\LaTeX[x\n\n\\verb|\\pa|]", "\\LaTeX\n\n[\\verb|\\pa|]", "\\LaTeX[\\verb|x|\n\n\\verb|\\pa|]",
+		`\item[a]\verb|\pa|`, `\item[a] x [\verb|\pa|]`, `\item[\verb|x|]\verb|\pa|`, `\item[\verb|x|{}]{}\verb|\pa|`,
+		`\item[a}\verb|\pa|]`, `\LaTeX[\verb|]{| x]\verb|\pa|`,
+	} {
+		toks := preflight.Lex(src)
+		checkInvariants(t, src, toks)
+		if commandSet(toks)[`\pa`] {
+			t.Errorf("Lex shows \\pa in %q: %v", src, toks)
+		}
+	}
 }
 
 // TestLex_CaretNotation covers LW-114 item 5.
