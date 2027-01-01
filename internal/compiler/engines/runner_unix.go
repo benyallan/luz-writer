@@ -18,8 +18,9 @@ type processTree struct {
 }
 
 // newProcessTree configures cmd to start as a process-group leader and to
-// kill its whole group, instead of only itself, when its context is done.
-func newProcessTree(cmd *exec.Cmd) *processTree {
+// kill its whole group, instead of only itself, when its context is done. The
+// trampoline applies the memory limit.
+func newProcessTree(cmd *exec.Cmd, _ uint64) *processTree {
 	t := &processTree{cmd: cmd}
 	if cmd.SysProcAttr == nil {
 		cmd.SysProcAttr = &syscall.SysProcAttr{}
@@ -30,6 +31,10 @@ func newProcessTree(cmd *exec.Cmd) *processTree {
 }
 
 func (t *processTree) start() error { return t.cmd.Start() }
+
+// limitsMemory is always true: the trampoline refuses a run whose limits it
+// cannot apply.
+func (t *processTree) limitsMemory() bool { return true }
 
 // kill sends SIGKILL to the program's process group. ESRCH means the group
 // is already empty, which exec.Cmd expects as os.ErrProcessDone.

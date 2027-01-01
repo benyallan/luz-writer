@@ -724,7 +724,7 @@ func TestRunTex_OutOfMemory(t *testing.T) {
 	}{
 		{"lua log", true, luaLog, true, "ran out of its memory limit (4294967296 bytes)"},
 		{"crash", true, crash, true, "ran out of its memory limit (4294967296 bytes)"},
-		// macOS (LW-290) and Windows: no limit to name, and a crash is just a crash.
+		// macOS (LW-290): no limit to name, and a crash is just a crash.
 		{"lua log, no limit", false, luaLog, true, "the engine ran out of memory"},
 		{"crash, no limit", false, crash, false, "the engine crashed"},
 	} {
@@ -743,6 +743,29 @@ func TestRunTex_OutOfMemory(t *testing.T) {
 				t.Fatalf("reported memory limit %d, want %d", res.Limits.AddressSpaceBytes, want)
 			}
 		})
+	}
+}
+
+// unlimitedRunner is a fakeTexRunner whose runs got no memory limit, as on Windows without a job.
+type unlimitedRunner struct{ fakeTexRunner }
+
+func (r *unlimitedRunner) RunWith(ctx context.Context, opts engines.RunOptions, name string, args ...string) ([]byte, []byte, error) {
+	o, e, err := r.fakeTexRunner.RunWith(ctx, opts, name, args...)
+	opts.OnNoMemoryLimit()
+	return o, e, err
+}
+
+func TestRunTex_MissingMemoryLimitIsReported(t *testing.T) {
+	withMemoryLimit(t, true)
+	f := &unlimitedRunner{fakeTexRunner{pass: func(context.Context, int, string) error {
+		return fmt.Errorf("%w (0xC0000005)", engines.ErrCrashed)
+	}}}
+	res, err := RunTex(context.Background(), f, fakeBinary, texWS(t), "main.tex", TexRunOptions{})
+	if errors.Is(err, ErrTexOutOfMemory) || err == nil || !strings.Contains(err.Error(), "the engine crashed") {
+		t.Errorf("err = %v, want a plain crash", err)
+	}
+	if res.Limits.AddressSpaceBytes != 0 {
+		t.Errorf("reported memory limit %d, want 0", res.Limits.AddressSpaceBytes)
 	}
 }
 

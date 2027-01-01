@@ -33,7 +33,8 @@ type RunOptions struct {
 	// Limits, when non-nil, runs the program through the sandbox trampoline
 	// (TrampolineSupported), which applies them before it execs the program.
 	// Where the trampoline is not supported the program runs directly and
-	// the limits are not applied; callers report that (ADR-0002 R-9).
+	// the limits are not applied, except AddressSpace on Windows; callers
+	// report that (ADR-0002 R-9).
 	Limits *Limits
 	// SandboxLevel is the lowest OS sandbox level the caller's trust gate
 	// accepted for this run (ruling 1, LW-175): one of the SandboxLevel*
@@ -48,12 +49,17 @@ type RunOptions struct {
 	// program, with the level it reported having reached. It is not called
 	// when the trampoline is not used or the run was refused.
 	OnSandboxLevel func(level string)
+	// OnNoMemoryLimit, when set, is called once the program has ended, when
+	// it ran without Limits.AddressSpace although MemoryLimitSupported is
+	// true: on Windows, when it could not be put in a Job Object.
+	OnNoMemoryLimit func()
 }
 
 // Limits are the per-process resource limits the trampoline applies with
 // setrlimit before exec (ADR-0002 §5). Zero means not limited.
 type Limits struct {
-	// AddressSpace is RLIMIT_AS, in bytes. It is ignored where
+	// AddressSpace is RLIMIT_AS, in bytes. On Windows it is the memory that
+	// each process of the Job Object may commit. It is ignored where
 	// MemoryLimitSupported is false.
 	AddressSpace uint64
 	// FileSize is RLIMIT_FSIZE, in bytes: the largest file the program (and
@@ -65,7 +71,9 @@ type Limits struct {
 // platform. macOS refuses RLIMIT_AS with EINVAL (seen on 26 arm64 and 15 Intel), so
 // programs run there without a memory limit; the other limits still apply
 // (ADR-0002 §5).
-func MemoryLimitSupported() bool { return TrampolineSupported() && runtime.GOOS != "darwin" }
+func MemoryLimitSupported() bool {
+	return runtime.GOOS == "windows" || TrampolineSupported() && runtime.GOOS != "darwin"
+}
 
 // EnvRunner is a CommandRunner that can also run a program with an explicit
 // environment and, optionally, under the sandbox trampoline. It is separate
@@ -138,8 +146,8 @@ func TexEnv(binary, homeDir, appCache, goos string, getenv func(string) string) 
 var ErrFileSizeLimit = errors.New("engines: program exceeded the file size limit (SIGXFSZ)")
 
 // ErrCrashed is wrapped by RunWith's error when the program died from a
-// crash signal (SIGSEGV, SIGBUS, SIGABRT). Under an address-space limit
-// this usually means it ran out of memory.
+// crash signal (SIGSEGV, SIGBUS, SIGABRT), or on Windows from an exception
+// that it did not handle. Under a memory limit this usually means it ran out of memory.
 var ErrCrashed = errors.New("engines: program crashed")
 
 // ErrTrampoline is wrapped by RunWith's error when the sandbox trampoline
@@ -236,7 +244,7 @@ func (r ExecRunner) RunWith(ctx context.Context, opts RunOptions, name string, a
 		return nil, nil, fmt.Errorf("%w: unknown accepted sandbox level %q", ErrTrampoline, opts.SandboxLevel)
 	}
 	return r.run(ctx, runSpec{dir: opts.Dir, env: env, limits: opts.Limits,
-		accepted: opts.SandboxLevel, onLevel: opts.OnSandboxLevel}, name, args)
+		accepted: opts.SandboxLevel, onLevel: opts.OnSandboxLevel, onNoMemoryLimit: opts.OnNoMemoryLimit}, name, args)
 }
 
 // runSpec is what run needs besides the program and its arguments.
@@ -247,6 +255,8 @@ type runSpec struct {
 	limits     *Limits
 	accepted   string             // RunOptions.SandboxLevel
 	onLevel    func(level string) // RunOptions.OnSandboxLevel
+
+	onNoMemoryLimit func() // RunOptions.OnNoMemoryLimit
 }
 
 func (r ExecRunner) run(ctx context.Context, spec runSpec, name string, args []string) ([]byte, []byte, error) {
@@ -293,7 +303,11 @@ func (r ExecRunner) run(ctx context.Context, spec runSpec, name string, args []s
 	// The program and everything it spawns form one process tree. When ctx
 	// is done the whole tree is killed, not only the direct child, and any
 	// descendant still alive once the program has exited is killed too.
-	tree := newProcessTree(cmd)
+	var memory uint64
+	if spec.limits != nil && MemoryLimitSupported() {
+		memory = spec.limits.AddressSpace
+	}
+	tree := newProcessTree(cmd, memory)
 	if err := tree.start(); err != nil {
 		return stdout.Bytes(), stderr.Bytes(), err
 	}
@@ -302,6 +316,9 @@ func (r ExecRunner) run(ctx context.Context, spec runSpec, name string, args []s
 	}
 	err := cmd.Wait()
 	tree.release()
+	if memory > 0 && !tree.limitsMemory() && spec.onNoMemoryLimit != nil {
+		spec.onNoMemoryLimit()
+	}
 	if tramp != nil {
 		if terr := tramp.wait(); terr != nil {
 			if ctx.Err() != nil && err != nil {
