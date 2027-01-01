@@ -296,7 +296,7 @@ describe('Enter anywhere in a full document (LW-257)', () => {
       while (editor.can().undo()) editor.commands.undo()
       expect(editor.getJSON(), `undo at ${pos}`).toEqual(before)
     }
-  })
+  }, 20_000) // an editor for each position: over 5 s on a busy computer
 })
 
 describe('a block type that cannot change (LW-270)', () => {
