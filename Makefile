@@ -1,9 +1,10 @@
 .PHONY: fmt-check vet test fe-check notices notices-check vulncheck check dev build
 
 # fmt-check: fail if any Go file of the repository is not gofmt-formatted. New files count, ignored
-# ones (node_modules) do not.
+# ones (node_modules) do not. The first line fails where there is no git repository.
 fmt-check:
-	test -z "$$(git ls-files -co --exclude-standard '*.go' | xargs gofmt -l)"
+	@git rev-parse --git-dir >/dev/null
+	@out=$$(git ls-files -coz --exclude-standard '*.go' | xargs -0 gofmt -l) && echo "$$out" && test -z "$$out"
 
 # vet: static analysis of every Go package.
 vet:
