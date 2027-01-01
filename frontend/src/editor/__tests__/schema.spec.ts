@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
 import { Editor, getSchema, type JSONContent } from '@tiptap/core'
 import { afterEach, describe, expect, it } from 'vitest'
 import {
@@ -346,4 +348,26 @@ describe('bookImage needs an asset path', () => {
     const images = (editor.getJSON().content ?? []).filter((n) => n.type === 'bookImage')
     expect(images.map((n) => n.attrs?.assetPath)).toEqual(['assets/b.png'])
   })
+
+  // Go tests its validator with the same file.
+  const paths = JSON.parse(
+    readFileSync(resolve(import.meta.dirname, '../../../../internal/compiler/ast/testdata/asset_path_rule.json'), 'utf8'),
+  ) as { path: string, valid: boolean }[]
+
+  const cases = [...paths, { path: 'assets/\ud800.png', valid: false }, { path: '  ', valid: false }]
+  it.each(cases.map((c) => [JSON.stringify(c.path), c.path, c.valid] as const))(
+    'inserts and pastes %s only if Go accepts it',
+    (_, path, valid) => {
+      const images = (editor: ReturnType<typeof makeEditor>) =>
+        (editor.getJSON().content ?? []).filter((n) => n.type === 'bookImage').map((n) => n.attrs?.assetPath)
+      const inserted = makeEditor('<p>x</p>')
+      expect(inserted.commands.insertBookImage({ assetPath: ` ${path} ` })).toBe(valid)
+      expect(images(inserted)).toEqual(valid ? [path] : [])
+      if (path.includes('\0')) return // HTML has no such character
+      const figure = document.createElement('figure')
+      figure.dataset.type = 'book-image'
+      figure.dataset.assetPath = ` ${path} `
+      expect(images(makeEditor(figure.outerHTML))).toEqual(valid ? [path] : [])
+    },
+  )
 })

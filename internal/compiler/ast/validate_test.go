@@ -405,6 +405,32 @@ func TestValidate_BookImageAssetPath_Rejected(t *testing.T) {
 	}
 }
 
+// The editor refuses an image by the same file (LW-235).
+func TestValidate_BookImageAssetPath_RuleFixture(t *testing.T) {
+	t.Parallel()
+	data, err := os.ReadFile(filepath.Join("testdata", "asset_path_rule.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cases []struct {
+		Path  string `json:"path"`
+		Valid bool   `json:"valid"`
+	}
+	if err := json.Unmarshal(data, &cases); err != nil {
+		t.Fatal(err)
+	}
+	if len(cases) < 40 {
+		t.Fatalf("%d cases, want the whole file", len(cases))
+	}
+	for _, c := range cases {
+		d := baseDoc(t)
+		setAssetPath(&d, c.Path)
+		if err := ast.Validate(d, testRoles{}); (err == nil) != c.Valid {
+			t.Errorf("Validate(%q) = %v, want valid %v", c.Path, err, c.Valid)
+		}
+	}
+}
+
 func TestValidate_PluginRoles_FollowCatalog(t *testing.T) {
 	t.Parallel()
 	d := baseDoc(t)
