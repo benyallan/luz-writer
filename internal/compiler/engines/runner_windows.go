@@ -212,17 +212,17 @@ func newKillOnCloseJob(memory uint64) (syscall.Handle, error) {
 
 // notCrashes are the NTSTATUS errors that end a program without a crash: a
 // broken installation, whose program Windows cannot load, and Ctrl+C.
-var notCrashes = map[uint32]string{
-	0xC0000135: "a DLL is missing",
-	0xC0000139: "a DLL does not have an entry point",
-	0xC0000142: "a DLL could not be initialized",
-	0xC000013A: "stopped by Ctrl+C",
+var notCrashes = map[uint32]StatusError{
+	0xC0000135: {Reason: "could not start: a DLL is missing", NotLoaded: true},
+	0xC0000139: {Reason: "could not start: a DLL is of another version", NotLoaded: true}, // no entry point
+	0xC0000142: {Reason: "could not start: a DLL failed to load", NotLoaded: true},
+	0xC000013A: {Reason: "was stopped with Ctrl+C"},
 }
 
 // classifyExit wraps err with ErrCrashed when the exit code is an NTSTATUS
 // error, such as 0xC0000005 (access violation) or 0xC0000017 (no memory):
 // Windows ends a program with it after an exception that nothing handled.
-// An error of notCrashes only gets its meaning added.
+// An error of notCrashes gets a *StatusError with its meaning.
 // There is no RLIMIT_FSIZE on Windows.
 func classifyExit(err error) error {
 	var ee *exec.ExitError
@@ -230,8 +230,9 @@ func classifyExit(err error) error {
 		return err
 	}
 	code := uint32(ee.ExitCode())
-	if why, ok := notCrashes[code]; ok {
-		return fmt.Errorf("engines: %s (0x%X): %w", why, code, err)
+	if status, ok := notCrashes[code]; ok {
+		status.Code = code
+		return fmt.Errorf("%w: %w", &status, err)
 	}
 	if code>>30 == 3 {
 		return fmt.Errorf("%w (0x%X): %w", ErrCrashed, code, err)
