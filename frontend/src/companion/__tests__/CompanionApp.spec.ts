@@ -87,6 +87,7 @@ beforeEach(async () => {
   vi.stubGlobal('WebSocket', Socket)
   vi.stubGlobal('close', vi.fn())
   vi.spyOn(console, 'debug').mockImplementation(() => {})
+  sessionStorage.clear()
   history.replaceState(null, '', `/?companion=true&windowId=${ID}&token=secret`)
   await load()
 })
@@ -126,6 +127,24 @@ describe('CompanionApp (LW-104)', () => {
     for (const id of ['luz-open-project', 'luz-close-project', 'luz-sidebar', 'luz-theme-select']) {
       expect(wrapper.find(`[data-testid="${id}"]`).exists()).toBe(false)
     }
+  })
+
+  it('connects with the token of its address once, and then with its own, also after a reload', async () => {
+    Socket.last.receive({ type: 'token', token: 'own+1' })
+    expect(location.search).toBe(`?companion=true&windowId=${ID}`)
+    vi.useFakeTimers()
+    Socket.last.drop(1006)
+    await vi.advanceTimersByTimeAsync(100)
+    vi.useRealTimers()
+    wrapper.unmount()
+    await load()
+    // The address from the history of the browser.
+    wrapper.unmount()
+    history.replaceState(null, '', `/?companion=true&windowId=${ID}&token=secret`)
+    await load()
+    const own = `ws://${location.host}/ws?windowId=${ID}&token=own%2B1`
+    expect(Socket.made.slice(1)).toEqual([own, own, own])
+    expect(wrapper.findAll('[data-testid="luz-tab"]')).toHaveLength(1)
   })
 
   it('writes where it is on the screen, as the main window does not know', () => {

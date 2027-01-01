@@ -51,6 +51,9 @@ const (
 	// goneWait is how long a window stays open after its page went away: a page that is reloaded, or
 	// that lost its connection, comes back sooner. The page tries for 8 s (transport.ts).
 	goneWait = 10 * time.Second
+	// openWait is how long a window waits for its page to connect at all. A browser that has to start
+	// first takes much less.
+	openWait = 2 * time.Minute
 )
 
 // CallHandler runs a bridge call of a companion window. method is "<Service>.<Method>", as in
@@ -71,10 +74,13 @@ type CallHandler func(ctx context.Context, method string, args json.RawMessage, 
 // Who may do what:
 //   - Only requests to 127.0.0.1:<port> itself are served, which stops DNS rebinding, and none
 //     from a page of another origin. There are no CORS headers.
-//   - The page and the WebSocket need the token of an open window.
-//   - The other files need the cookie that came with the page, because the browser asks for them
-//     without the token. That cookie does not open the WebSocket: browsers send cookies of
-//     127.0.0.1 to the servers on its other ports too.
+//   - The WebSocket needs the token of an open window. The address of the page does not hold it, as
+//     other programs can see that address and the browser keeps it. It holds an open token, which
+//     opens one WebSocket; the page then gets the token of the window as the first message.
+//   - The page needs one of these tokens, or the cookie that came with it before, as for a reload.
+//   - The other files need that cookie, because the browser asks for them without a token. The
+//     cookie does not open the WebSocket: browsers send cookies of 127.0.0.1 to the servers on its
+//     other ports too.
 type Server struct {
 	assets fs.FS
 	hub    *events.Hub
@@ -85,6 +91,7 @@ type Server struct {
 	maxQueuedEvents int
 	closeWait       time.Duration
 	goneWait        time.Duration
+	openWait        time.Duration
 	onClosed        func(windowID string)
 
 	mu      sync.Mutex
@@ -133,6 +140,8 @@ func (r *running) closeUnused() {
 
 type window struct {
 	token string
+	// openToken is in the address of the page. It is empty once it has opened the WebSocket.
+	openToken string
 	// assetToken lets the page load files, and nothing else.
 	assetToken string
 	tab        json.RawMessage
@@ -160,7 +169,7 @@ func (e *HeldError) Error() string { return "companion: the window stays open: "
 func NewServer(assets fs.FS, hub *events.Hub, call CallHandler) *Server {
 	return &Server{
 		assets: assets, hub: hub, call: call, windows: map[string]*window{},
-		writeTimeout: writeTimeout, maxQueuedEvents: maxQueuedEvents, closeWait: closeWait, goneWait: goneWait,
+		writeTimeout: writeTimeout, maxQueuedEvents: maxQueuedEvents, closeWait: closeWait, goneWait: goneWait, openWait: openWait,
 		onClosed: func(string) {},
 	}
 }
@@ -245,7 +254,8 @@ func (s *Server) Stop(ctx context.Context) error {
 }
 
 // NewWindow registers a window that shows tab, and returns its id and the URL to open. The URL
-// holds the token of the window: do not log it. Both are empty when the server is not running.
+// holds a token that works once: do not log it. Both are empty when the server is not running. The
+// window is closed when no page connects within openWait.
 func (s *Server) NewWindow(tab json.RawMessage) (windowID, pageURL string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -253,9 +263,10 @@ func (s *Server) NewWindow(tab json.RawMessage) (windowID, pageURL string) {
 		return "", ""
 	}
 	windowID = ids.New()
-	w := &window{token: newToken(), assetToken: newToken(), tab: bytes.Clone(tab)}
+	w := &window{token: newToken(), openToken: newToken(), assetToken: newToken(), tab: bytes.Clone(tab)}
 	s.windows[windowID] = w
-	q := url.Values{"companion": {"true"}, "windowId": {windowID}, "token": {w.token}}
+	time.AfterFunc(s.openWait, func() { s.closeIfGone(w, windowID, 0) })
+	q := url.Values{"companion": {"true"}, "windowId": {windowID}, "token": {w.openToken}}
 	return windowID, "http://" + s.run.host + "/?" + q.Encode()
 }
 
@@ -344,7 +355,8 @@ func (s *Server) pageOf(windowID string) (c *conn, lost bool) {
 	return w.conn, w.conn == nil && w.conns > 0
 }
 
-// closeIfGone closes a window whose page did not connect again after its conns-th connection.
+// closeIfGone closes a window whose page did not connect again after its conns-th connection; 0 is for
+// one that never connected.
 func (s *Server) closeIfGone(w *window, windowID string, conns int) {
 	s.mu.Lock()
 	closed := s.windows[windowID] == w && w.conn == nil && w.conns == conns && s.closeWindowLocked(windowID)
@@ -380,7 +392,7 @@ func sameToken(a, b string) bool { return subtle.ConstantTimeCompare([]byte(a), 
 func (s *Server) serve(run *running, w http.ResponseWriter, r *http.Request) {
 	h := w.Header()
 	h.Set("X-Content-Type-Options", "nosniff")
-	h.Set("Referrer-Policy", "no-referrer") // the URL of the page holds the token
+	h.Set("Referrer-Policy", "no-referrer") // the URL of the page holds a token
 	h.Set("Cross-Origin-Resource-Policy", "same-origin")
 	h.Set("Content-Security-Policy", "frame-ancestors 'self'")
 	h.Set("Cache-Control", "no-store")
@@ -401,12 +413,12 @@ func (s *Server) serve(run *running, w http.ResponseWriter, r *http.Request) {
 
 	switch r.URL.Path {
 	case "/ws":
-		if id, _, ok := s.authWindow(r); ok {
-			s.serveWS(run, w, r, id)
+		if id, token, ok := s.authConnection(r); ok {
+			s.serveWS(run, w, r, id, token)
 			return
 		}
 	case "/", "/" + indexFile:
-		if id, assetToken, ok := s.authWindow(r); ok {
+		if id, assetToken, ok := s.authPage(r); ok {
 			http.SetCookie(w, &http.Cookie{
 				Name: assetCookie + id, Value: assetToken, Path: "/", HttpOnly: true, SameSite: http.SameSiteStrictMode,
 			})
@@ -422,21 +434,49 @@ func (s *Server) serve(run *running, w http.ResponseWriter, r *http.Request) {
 	http.Error(w, "unauthorized", http.StatusUnauthorized)
 }
 
-// authWindow checks the window id and the token of r.
-func (s *Server) authWindow(r *http.Request) (windowID, assetToken string, ok bool) {
+// credentials returns the window id and the token that r claims to have.
+func credentials(r *http.Request) (windowID, token string) {
 	q := r.URL.Query()
-	windowID = q.Get("windowId")
-	token := r.Header.Get(tokenHeader)
-	if token == "" {
+	if token = r.Header.Get(tokenHeader); token == "" {
 		token = q.Get("token")
 	}
+	return q.Get("windowId"), token
+}
+
+// authConnection checks that r may open the WebSocket of a window. When it has the open token, which
+// then works no more, newToken is the token for the page to use from now on.
+func (s *Server) authConnection(r *http.Request) (windowID, newToken string, ok bool) {
+	windowID, token := credentials(r)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	w := s.windows[windowID]
-	if w == nil || !sameToken(token, w.token) {
+	switch {
+	case w == nil:
+		return "", "", false
+	case sameToken(token, w.token):
+		return windowID, "", true
+	case w.openToken != "" && sameToken(token, w.openToken):
+		w.openToken = ""
+		return windowID, w.token, true
+	}
+	return "", "", false
+}
+
+// authPage checks that r may load the page of a window. It uses up nothing: a browser may load a page
+// more than once before it runs.
+func (s *Server) authPage(r *http.Request) (windowID, assetToken string, ok bool) {
+	windowID, token := credentials(r)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	w := s.windows[windowID]
+	if w == nil {
 		return "", "", false
 	}
-	return windowID, w.assetToken, true
+	if sameToken(token, w.token) || w.openToken != "" && sameToken(token, w.openToken) {
+		return windowID, w.assetToken, true
+	}
+	c, err := r.Cookie(assetCookie + windowID)
+	return windowID, w.assetToken, err == nil && sameToken(c.Value, w.assetToken)
 }
 
 // authAsset checks that r has the cookie of an open window.
