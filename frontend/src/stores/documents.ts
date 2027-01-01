@@ -15,6 +15,9 @@
 //   since then, Go writes nothing and answers ERR_REVISION_CONFLICT: the entry is in conflict,
 //   even if the document:updated event has not arrived yet. Events for a revision this window
 //   already knows are ignored.
+// - A suggestion of a plugin never changes the text, so it raises no conflict (LW-343): when a write
+//   that may be one meets unsaved edits, the file is read, and annotations that are new in it are
+//   taken into the entry. Any other difference from the version the edits started from is a conflict.
 // - Conflict edges (LW-203): a conflict raised while our save runs keeps the entry dirty, so
 //   "Keep mine" saves again over the remote write; edits typed while a reload runs raise a
 //   conflict instead of being replaced; closing the last pane of an entry in conflict keeps
@@ -40,6 +43,8 @@ import { useWorkspaceStore } from './workspace'
 export const SAVE_DELAY_MS = 400
 /** How long saving waits for a running remote reload to decide before giving up (LW-227). */
 export const RELOAD_WAIT_MS = 5000
+/** As the edit counter of a load: no text may be replaced. */
+const MERGE = -1
 
 /** TipTap/ProseMirror JSON of a node's `doc` (02-ast §FILE: Block is TipTap JSON). */
 export interface DocJSON {
@@ -76,6 +81,8 @@ interface Internal {
   edits: number
   /** Revision the local content was edited from, or the one that "Keep mine" replaces. */
   base: number
+  /** The document the local content was edited from: the last one loaded or saved. */
+  baseDocument: ast.NodeDocument | null
   /** Newest revision this window knows of: events up to it bring nothing new. */
   known: number
   /** Newest revision a document:updated named while a load was running (LW-256). */
@@ -116,6 +123,35 @@ export function docOf(document: ast.NodeDocument): DocJSON {
   return toRaw(document).doc as unknown as DocJSON
 }
 
+function isEmpty(v: unknown): boolean {
+  return v === undefined || v === null || v === '' || (typeof v === 'object' && Object.keys(v).length === 0)
+}
+
+/**
+ * Whether two parts of a document are the same. Go leaves out some empty fields of a node or an
+ * annotation, so there an empty one is a missing one (`fields`); inside attrs and pluginData it is not.
+ */
+function sameJson(a: unknown, b: unknown, fields = true): boolean {
+  if (a === b) return true
+  if (typeof a !== 'object' || typeof b !== 'object' || a === null || b === null) return false
+  if (Array.isArray(a) !== Array.isArray(b)) return false
+  const [x, y] = [a as Record<string, unknown>, b as Record<string, unknown>]
+  return [...new Set([...Object.keys(x), ...Object.keys(y)])].every((k) =>
+    (fields && isEmpty(x[k]) && isEmpty(y[k])) || sameJson(x[k], y[k], fields && k !== 'attrs' && k !== 'pluginData'))
+}
+
+/** The annotations that `now` has and `before` has not; null when anything else differs (LW-343). */
+function onlyAdded(before: ast.NodeDocument | null, now: ast.NodeDocument): ast.Annotation[] | null {
+  if (!before) return null
+  const left = new Map((now.annotations ?? []).map((a) => [a.id, a]))
+  for (const a of before.annotations ?? []) {
+    if (!sameJson(a, left.get(a.id))) return null
+    left.delete(a.id)
+  }
+  const rest = (d: ast.NodeDocument) => ({ ...d, annotations: null })
+  return sameJson(rest(before), rest(now)) ? [...left.values()] : null
+}
+
 /**
  * The annotations whose anchor is in the text. The others stay in the entry, where Undo may bring
  * their anchor back, but are not saved: Go refuses a document that has one (LW-344).
@@ -144,7 +180,7 @@ export const useDocumentsStore = defineStore('documents', () => {
   })
 
   /** The file of a node was changed, not by a save of this store. */
-  function changedElsewhere(payload: { nodeId: string; revision: number }): void {
+  function changedElsewhere(payload: DocumentUpdatedPayload): void {
     const entry = entries.get(payload.nodeId)
     if (!entry) return
     const i = internal(payload.nodeId)
@@ -153,6 +189,12 @@ export const useDocumentsStore = defineStore('documents', () => {
     if (entry.status === 'loading') return
     if (payload.revision <= i.known) return
     if (entry.dirty || entry.saving) {
+      // Not written by a window: a plugin's suggestion, unless the file says otherwise (LW-343).
+      if (!payload.originWindowId && !entry.conflict) {
+        cancelTimer(payload.nodeId)
+        void load(payload.nodeId, MERGE)
+        return
+      }
       i.known = payload.revision
       entry.conflict = true
       cancelTimer(payload.nodeId)
@@ -164,7 +206,7 @@ export const useDocumentsStore = defineStore('documents', () => {
   function internal(nodeId: string): Internal {
     let i = internals.get(nodeId)
     if (!i) {
-      i = { refs: 0, timer: null, edits: 0, base: 0, known: 0, announced: 0, inflight: null, loadSeq: 0, reloading: false, loading: null, choice: 0 }
+      i = { refs: 0, timer: null, edits: 0, base: 0, baseDocument: null, known: 0, announced: 0, inflight: null, loadSeq: 0, reloading: false, loading: null, choice: 0 }
       internals.set(nodeId, i)
     }
     return i
@@ -184,7 +226,10 @@ export const useDocumentsStore = defineStore('documents', () => {
     useWorkspaceStore().lastError = err
   }
 
-  /** `edits`: the edit counter whose text the load may replace; text typed later is a conflict. */
+  /**
+   * `edits`: the edit counter whose text the load may replace. Text typed later is kept: with the new
+   * annotations of the file when nothing else changed in it, or else as a conflict.
+   */
   function load(nodeId: string, edits = internal(nodeId).edits): Promise<void> {
     const run = loadNow(nodeId, edits)
     const i = internals.get(nodeId)
@@ -205,18 +250,32 @@ export const useDocumentsStore = defineStore('documents', () => {
     i.announced = 0
     i.reloading = entry.status === 'ready'
     try {
+      // A running save decides which version the edits start from.
+      if (i.inflight) await i.inflight
+      if (i.loadSeq !== seq || entries.get(nodeId) !== entry) return
       const { document, revision } = await DocumentBridge.LoadNodeDocument(nodeId)
       if (i.loadSeq !== seq || entries.get(nodeId) !== entry) return
+      const added = i.edits !== edits ? onlyAdded(i.baseDocument, document) : null
       if (i.edits === edits && i.announced > revision) return await load(nodeId) // already outdated
       i.reloading = false
-      i.known = Math.max(revision, i.announced)
+      i.known = Math.max(revision, i.announced, edits === MERGE ? i.known : 0)
+      if (added) {
+        i.base = revision
+        i.baseDocument = document
+        takeIn(entry, added)
+        if (entry.dirty) schedule(nodeId, i)
+        return
+      }
       if (i.edits !== edits) {
-        // Edits were typed while this reload ran: replacing would lose them.
+        // Edits were typed while this reload ran: replacing would lose them. They may be saved by
+        // now, in a version that the file does not have any more: Keep mine saves them again.
         entry.conflict = true
+        entry.dirty = true
         cancelTimer(nodeId)
         return
       }
       i.base = revision
+      i.baseDocument = document
       entry.document = document
       entry.status = 'ready'
       entry.dirty = false
@@ -233,6 +292,15 @@ export const useDocumentsStore = defineStore('documents', () => {
       // The reload failed: edits typed meanwhile were held back, save them now.
       if (i.edits !== edits && entry.dirty && !entry.conflict) schedule(nodeId, i)
     }
+  }
+
+  /** Adds annotations of the file to an entry with unsaved edits. The text stays as it is. */
+  function takeIn(entry: DocumentEntry, added: ast.Annotation[]): void {
+    if (!entry.document || added.length === 0) return
+    const document = toRaw(entry.document)
+    entry.document = { ...document, annotations: [...(document.annotations ?? []), ...added] } as ast.NodeDocument
+    entry.rev += 1
+    entry.source = ''
   }
 
   /** Starts using nodeId's document (loads it on first use). Returns the shared entry. */
@@ -346,16 +414,25 @@ export const useDocumentsStore = defineStore('documents', () => {
         await i.inflight
         continue
       }
-      if (entries.get(nodeId) !== entry || !entry.dirty || !entry.document || entry.conflict) return
-      const edits = i.edits
+      // Dropped meanwhile, for example because the node was deleted: its load never ends then.
+      if (entries.get(nodeId) !== entry) return
+      // The load decides what the edits are saved over (LW-343).
+      if (i.reloading) {
+        if (!(await reloadSettled(i))) return
+        continue
+      }
+      if (!entry.dirty || !entry.document || entry.conflict) return
+      const { edits, base } = i
       // Not the reactive proxy, which would lose an attr named "hasOwnProperty" (see docOf).
       const document = { ...toRaw(entry.document), annotations: placedAnnotations(entry.document) } as ast.NodeDocument
       let failed = false
+      let refused: BridgeError | null = null
       entry.saving = true
       const run = (async () => {
         try {
-          const revision = await DocumentBridge.SaveNodeDocument(document, i.base, windowId)
+          const revision = await DocumentBridge.SaveNodeDocument(document, base, windowId)
           i.base = revision
+          i.baseDocument = document
           i.known = Math.max(i.known, revision)
           entry.error = null
           // A conflict raised during this save may be a remote write that landed after ours:
@@ -367,11 +444,9 @@ export const useDocumentsStore = defineStore('documents', () => {
           if (entries.get(nodeId) !== entry) return
           const err = toBridgeError(e)
           if (err.code === 'ERR_REVISION_CONFLICT') {
-            // Not an error to show: the conflict notice asks the author. With no pane left to
-            // show it, say it in the workspace.
-            entry.conflict = true
+            refused = err
             i.known = Math.max(i.known, currentRevision(err))
-            if (i.refs > 0) return
+            return
           }
           report(entry, err)
         } finally {
@@ -384,8 +459,28 @@ export const useDocumentsStore = defineStore('documents', () => {
       } finally {
         if (i.inflight === run) i.inflight = null
       }
-      if (failed || i.timer) return
+      if (refused) {
+        if (!(await mergedAfter(nodeId, entry, i, base, refused))) return
+      } else if (failed || i.timer) return
     }
+  }
+
+  /**
+   * After Go refused a save made from revision `base`: whether what is in the file now could be taken
+   * in, so that the save can be tried again. If not, the entry is in conflict.
+   */
+  async function mergedAfter(nodeId: string, entry: DocumentEntry, i: Internal, base: number, refused: BridgeError): Promise<boolean> {
+    if (!entry.conflict) {
+      if (!i.reloading) void load(nodeId, MERGE)
+      if (!(await reloadSettled(i)) || entries.get(nodeId) !== entry) return false
+      if (i.base !== base && !entry.conflict) return true
+    }
+    entry.conflict = true
+    cancelTimer(nodeId)
+    // Not an error to show: the conflict notice asks the author. With no pane left to show it, say
+    // it in the workspace.
+    if (i.refs === 0) report(entry, refused)
+    return false
   }
 
   /**

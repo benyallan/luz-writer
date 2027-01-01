@@ -199,7 +199,7 @@ describe('AnnotationsPanel', () => {
     expect(editor.getText()).toContain('typed one two three')
 
     editor.commands.insertContentAt(1, 'again ')
-    await emit('document:updated', { nodeId: 'n1', revision: 99 }, 'w2')
+    await emit('document:updated', { nodeId: 'n1', originWindowId: 'w2', revision: 99 }, 'w2')
     expect(useDocumentsStore().get('n1')!.conflict).toBe(true)
     calls = []
     await click('luz-proposal-accept', item('c'))
