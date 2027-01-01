@@ -23,6 +23,8 @@ var longLineInputs = []struct {
 	{"begin without closing brace", `\begin{`, 80_000},
 	{"lstlisting options without closing bracket", `\begin{lstlisting}[`, 29_474},
 	{"minted language without closing brace", `\begin{minted}{`, 37_334},
+	{"optional arguments with verb, never closed", `\x[\verb||`, 56_000},
+	{"optional arguments with verb", `\x[\verb|]|]`, 46_700},
 	{"lstlisting options spanning lines", "\\begin{lstlisting}[\n", 28_000},
 }
 
