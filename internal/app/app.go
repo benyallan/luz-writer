@@ -84,8 +84,8 @@ type Options struct {
 	// Quit quits the app, once the window answers a held close or closeGrace ends. Nil means
 	// OnBeforeClose never holds a close.
 	Quit QuitFunc
-	// Exit ends the process after OnShutdown when the system ends the app while a folder dialog is
-	// open (LW-281): Wails would first wait for the author to close the dialog. Nil means Quit is
+	// Exit ends the process after OnShutdown when the app quits while a folder dialog is open
+	// (LW-281, LW-287): Wails would first wait for the author to close the dialog. Nil means Quit is
 	// used then too.
 	Exit ExitFunc
 	// Show brings the main window back when it is minimised or hidden, so that the author sees
@@ -345,31 +345,18 @@ func (a *App) start(ctx context.Context) bool {
 }
 
 // Terminate quits the app because the system asks for it (SIGTERM at logout, Ctrl+C): the window
-// saves what it can, and text that cannot be saved does not keep the app open (LW-280), nor does an
-// open folder dialog (LW-281). While the
+// saves what it can, and text that cannot be saved does not keep the app open (LW-280). While the
 // window is still opening the quit may have no effect: it is repeated once the window is ready.
 func (a *App) Terminate() {
 	a.mu.Lock()
 	a.terminating = true
 	ctx, quit := a.uiCtx, a.quit
-	// The window has answered before, but its quit waits for the dialog.
-	stuck := a.mayClose && a.mustExitLocked()
 	a.mu.Unlock()
-	if stuck {
-		a.shutdownAndExit(ctx)
-		return
-	}
 	// A close already held goes on; otherwise, also while the question is open, this asks the
 	// window to save again.
 	if ctx != nil && quit != nil {
 		quit(ctx)
 	}
-}
-
-// mustExitLocked reports whether quitting through Wails would wait for a folder dialog although the
-// system ends the app. The caller holds a.mu.
-func (a *App) mustExitLocked() bool {
-	return a.terminating && a.dialogs > 0 && a.exit != nil
 }
 
 // shutdownAndExit does what Wails does after its main loop, and ends the process.
@@ -381,8 +368,8 @@ func (a *App) shutdownAndExit(ctx context.Context) {
 // errNotStarted is returned by the folder dialog before OnStartup.
 var errNotStarted = errors.New("app: window not started")
 
-// pickDirectory shows the folder dialog of the main window (bridge.DirectoryPicker). While the
-// system ends the app no dialog opens, as if the author had cancelled it.
+// pickDirectory shows the folder dialog of the main window (bridge.DirectoryPicker). While the app
+// quits no dialog opens, as if the author had cancelled it.
 func (a *App) pickDirectory(title string) (string, error) {
 	a.mu.Lock()
 	ctx := a.uiCtx
@@ -390,7 +377,7 @@ func (a *App) pickDirectory(title string) (string, error) {
 		a.mu.Unlock()
 		return "", errNotStarted
 	}
-	if a.terminating {
+	if a.terminating || a.mayClose {
 		a.mu.Unlock()
 		return "", nil
 	}
@@ -430,7 +417,8 @@ func (a *App) OnBeforeClose(ctx context.Context) (prevent bool) {
 }
 
 // quitIf quits the app, unless ok (called with a.mu held) says no; OnBeforeClose lets that close
-// through.
+// through. Quitting through Wails would wait until an open folder dialog is closed, so then the
+// process ends from here (LW-281, LW-287).
 func (a *App) quitIf(ctx context.Context, ok func() bool) {
 	a.mu.Lock()
 	if !ok() {
@@ -439,7 +427,7 @@ func (a *App) quitIf(ctx context.Context, ok func() bool) {
 	}
 	a.mayClose = true
 	a.stopFallbackLocked()
-	quit, exit := a.quit, a.mustExitLocked()
+	quit, exit := a.quit, a.dialogs > 0 && a.exit != nil
 	a.mu.Unlock()
 	if exit {
 		a.shutdownAndExit(ctx)
