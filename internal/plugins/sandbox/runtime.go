@@ -283,9 +283,6 @@ func (r *Runtime) Call(ctx context.Context, fn string, args ...any) (any, error)
 // All of them run within one Limits.CallTimeout. One that throws does not stop the others; the error is the
 // first. Otherwise errors are as in Call.
 func (r *Runtime) Emit(ctx context.Context, namespace, event string, args ...any) error {
-	if _, ok := r.mounted[namespace]; !ok {
-		return nil
-	}
 	in, err := marshalArgs(namespace+"."+event, args)
 	if err != nil {
 		return err

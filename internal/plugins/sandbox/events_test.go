@@ -71,15 +71,16 @@ func TestRuntime_Bytes(t *testing.T) {
 			array: () => u8(), part: () => u8().subarray(1, 3), buffer: () => u8().buffer, clamped: () => new Uint8ClampedArray(u8()),
 			empty: () => new Uint8Array(0),
 			gone: () => { const a = u8(); a.buffer.transfer(); return a },
+			gonePart: () => { const a = u8().subarray(1, 3); a.buffer.transfer(); return a },
 			goneBuffer: () => { const a = u8(); a.buffer.transfer(); return a.buffer },
-			list: () => [0, 1], words: () => new Uint16Array(1), text: () => "$bytes", none: () => undefined, object: () => ({$bytes: "AAH+/w==", more: 1}),
+			list: () => [0, 1], words: () => new Uint16Array(1), text: () => "$bytes", none: () => undefined, object: () => ({$bytes: "AAH+/w==", more: "AA=="}),
 			notBase64: () => ({$bytes: "?"}), nothing: () => ({$bytes: null}),
 			large: () => new Uint8Array(12 << 20), tooLarge: () => new Uint8Array((12 << 20) + 1),
 		}
 		function send(name) { luz.build.do(values[name]()) }`, Limits{},
 		namespace("build", plugins.PermBuildPostprocess, func(_ context.Context, args []json.RawMessage) (any, error) { got = args[0]; return nil, nil }))
 	all := []byte{0, 1, 254, 255}
-	for name, want := range map[string][]byte{"array": all, "part": all[1:3], "buffer": all, "clamped": all, "empty": {}, "gone": {}, "goneBuffer": {},
+	for name, want := range map[string][]byte{"array": all, "part": all[1:3], "buffer": all, "clamped": all, "empty": {}, "gone": {}, "gonePart": {}, "goneBuffer": {},
 		"list": nil, "words": nil, "text": nil, "none": nil, "object": nil, "notBase64": nil, "nothing": nil} {
 		call(t, r, "send", name)
 		if b, ok := DecodeBytes(got); ok != (want != nil) || !bytes.Equal(b, want) {

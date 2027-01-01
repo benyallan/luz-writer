@@ -240,6 +240,10 @@ func TestExportWriter(t *testing.T) {
 	if _, err := ExportWriterNamespace(rootOf(&dir)).Methods["writeFile"](ctx, testID, args); !errors.Is(err, context.Canceled) {
 		t.Errorf("given up: %v", err)
 	}
+	dir = filepath.Join(dir, "moved")
+	if err := write("a.txt", "x"); err == nil || strings.Contains(err.Error(), "moved") {
+		t.Errorf("the project is gone: %v", err)
+	}
 	dir = ""
 	if err := write("a.txt", "x"); !errors.Is(err, workspace.ErrProjectNotOpen) {
 		t.Errorf("no project: %v", err)

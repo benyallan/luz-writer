@@ -314,7 +314,7 @@ func (w *worker) askHost(namespace, method string, args []goja.Value) (goja.Valu
 	f := frame{Kind: kindHost, Name: namespace, Method: method, Args: make([]json.RawMessage, len(args))}
 	size := 0
 	for i, a := range args {
-		if b, ok := w.exportBytes(a); ok {
+		if b, ok := exportBytes(a); ok {
 			if base64.StdEncoding.EncodedLen(len(b)) > maxFrameBytes/2 {
 				return nil, errFrameTooLarge
 			}
@@ -371,21 +371,18 @@ const bytesKey = "$bytes"
 
 // exportBytes returns the bytes of an ArrayBuffer, a Uint8Array or a Uint8ClampedArray, which JSON does not have.
 // One whose buffer was transferred has none.
-func (w *worker) exportBytes(v goja.Value) (b []byte, ok bool) {
-	o, isObject := v.(*goja.Object)
-	if !isObject {
+func exportBytes(v goja.Value) ([]byte, bool) {
+	o, ok := v.(*goja.Object)
+	if !ok {
 		return nil, false
 	}
-	if t := o.ExportType(); t != reflect.TypeFor[[]byte]() && t != reflect.TypeFor[goja.ArrayBuffer]() {
-		return nil, false
+	switch o.ExportType() {
+	case reflect.TypeFor[[]byte]():
+		return o.Export().([]byte), true
+	case reflect.TypeFor[goja.ArrayBuffer]():
+		return o.Export().(goja.ArrayBuffer).Bytes(), true
 	}
-	defer func() {
-		if recover() != nil { // ExportTo does not check for a transferred buffer
-			b, ok = nil, true
-		}
-	}()
-	// Not Export, which reads memory of others after a transfer.
-	return b, w.vm.ExportTo(v, &b) == nil
+	return nil, false
 }
 
 // invoke calls f, and waits for its promise. The error is for the app.
