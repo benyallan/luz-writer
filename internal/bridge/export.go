@@ -148,6 +148,12 @@ func NewExportBridge(deps ExportDeps) *ExportBridge {
 	return b
 }
 
+// OnBuildCompleted calls fn with every completed export of b, as BatchExporter.OnBuildCompleted does. It
+// is not a method, as Wails would offer that to the page.
+func OnBuildCompleted(b *ExportBridge, fn func(exporter.BuildCompletedEvent)) {
+	b.batch.OnBuildCompleted(fn)
+}
+
 // takePendingID hands the id RunBatchExport reserved to BatchExporter.RunBatch, which asks
 // for it once, at its start. Only one batch runs at a time, so the id cannot be mixed up.
 func (b *ExportBridge) takePendingID() string {
