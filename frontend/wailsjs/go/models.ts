@@ -286,6 +286,138 @@ export namespace engines {
 
 }
 
+export namespace marketplace {
+	
+	export class CatalogEntry {
+	    id: string;
+	    name: string;
+	    description: string;
+	    publisher: string;
+	    latestVersion: string;
+	    pricingModel: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new CatalogEntry(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.id = source["id"];
+	        this.name = source["name"];
+	        this.description = source["description"];
+	        this.publisher = source["publisher"];
+	        this.latestVersion = source["latestVersion"];
+	        this.pricingModel = source["pricingModel"];
+	    }
+	}
+	export class CatalogPage {
+	    items: CatalogEntry[];
+	    page: number;
+	    hasMore: boolean;
+	
+	    static createFrom(source: any = {}) {
+	        return new CatalogPage(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.items = this.convertValues(source["items"], CatalogEntry);
+	        this.page = source["page"];
+	        this.hasMore = source["hasMore"];
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+
+}
+
+export namespace plugins {
+	
+	export class EntitlementStatus {
+	    pluginId: string;
+	    licensed: boolean;
+	    // Go type: time
+	    lastValidatedAt: any;
+	    // Go type: time
+	    graceEndsAt: any;
+	    reason?: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new EntitlementStatus(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.pluginId = source["pluginId"];
+	        this.licensed = source["licensed"];
+	        this.lastValidatedAt = this.convertValues(source["lastValidatedAt"], null);
+	        this.graceEndsAt = this.convertValues(source["graceEndsAt"], null);
+	        this.reason = source["reason"];
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	export class InstalledPluginInfo {
+	    id: string;
+	    name: string;
+	    version: string;
+	    publisher: string;
+	    enabled: boolean;
+	    permissions: string[];
+	    approvedPermissions: string[];
+	    source: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new InstalledPluginInfo(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.id = source["id"];
+	        this.name = source["name"];
+	        this.version = source["version"];
+	        this.publisher = source["publisher"];
+	        this.enabled = source["enabled"];
+	        this.permissions = source["permissions"];
+	        this.approvedPermissions = source["approvedPermissions"];
+	        this.source = source["source"];
+	    }
+	}
+
+}
+
 export namespace preflight {
 	
 	export class PreFlightDiagnostic {

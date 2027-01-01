@@ -292,11 +292,53 @@ func (r *Registry) List() []InstalledPluginInfo {
 	return out
 }
 
-// SetEnabled enables or disables a plugin and persists it. Enabling is the
-// user's approval of every permission the manifest declares (references/05
-// §SANDBOX APPROVAL), so they become ApprovedPermissions; disabling keeps
-// the approvals. An unknown id returns ErrPluginNotFound.
-func (r *Registry) SetEnabled(id string, on bool) error {
+// UnapprovedError says which permissions of a plugin the user has not approved. It wraps
+// ErrPermissionDenied.
+type UnapprovedError struct {
+	PluginID    string
+	Permissions []PluginPermission
+}
+
+func (e *UnapprovedError) Error() string {
+	return fmt.Sprintf("%v: %s needs the approval of %q", ErrPermissionDenied, e.PluginID, e.Permissions)
+}
+
+func (e *UnapprovedError) Unwrap() error { return ErrPermissionDenied }
+
+// Enable enables a plugin and persists it. approved are the permissions that the user was shown and
+// approved now: with the ones approved before, they must be all that the manifest declares, or nothing
+// changes and the error is an *UnapprovedError. So a plugin that was updated in the meantime gets no
+// permission that the user did not see. allowed may refuse the plugin for another reason; its error is
+// returned as it is. An unknown id returns ErrPluginNotFound.
+func (r *Registry) Enable(id string, approved []PluginPermission, allowed func(PluginManifest) error) error {
+	return r.change(id, func(p *installed) ([]PluginPermission, error) {
+		have := append(r.gate.approved(p.manifest), approved...)
+		missing := slices.DeleteFunc(slices.Clone(p.manifest.Permissions), func(q PluginPermission) bool { return slices.Contains(have, q) })
+		if len(missing) > 0 {
+			return nil, &UnapprovedError{PluginID: id, Permissions: missing}
+		}
+		if allowed != nil {
+			if err := allowed(cloneManifest(p.manifest)); err != nil {
+				return nil, err
+			}
+		}
+		p.rec.Enabled = true
+		return p.manifest.Permissions, nil
+	})
+}
+
+// Disable disables a plugin and persists it. Its approvals are kept. An unknown id returns
+// ErrPluginNotFound.
+func (r *Registry) Disable(id string) error {
+	return r.change(id, func(p *installed) ([]PluginPermission, error) {
+		p.rec.Enabled = false
+		return r.gate.approved(p.manifest), nil
+	})
+}
+
+// change lets f change the record of a plugin, and saves it with the approvals that f returns. After
+// an error the plugin is as it was.
+func (r *Registry) change(id string, f func(p *installed) ([]PluginPermission, error)) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	p := r.plugins[id]
@@ -310,16 +352,38 @@ func (r *Registry) SetEnabled(id string, on bool) error {
 	defer root.Close()
 
 	prev := p.rec
-	p.rec.Enabled = on
-	approved := r.gate.approved(p.manifest)
-	if on {
-		approved = p.manifest.Permissions
+	approved, err := f(p)
+	if err == nil {
+		err = r.saveWith(root, p.manifest, approved)
 	}
-	if err := r.saveWith(root, p.manifest, approved); err != nil {
+	if err != nil {
 		p.rec = prev
-		return err
 	}
-	return nil
+	return err
+}
+
+// Files returns the files of an enabled plugin, by their path in the package.
+func (r *Registry) Files(id string) (fs.FS, bool) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	p := r.plugins[id]
+	if p == nil || !p.rec.Enabled {
+		return nil, false
+	}
+	return packageDir(filepath.Join(r.dataDir, pluginsDir, id, p.rec.Version)), true
+}
+
+// packageDir is the directory of an extracted package. Nothing outside it can be opened, not even
+// through a symlink, and no file of it stays open: Windows could not delete the plugin then.
+type packageDir string
+
+func (d packageDir) Open(name string) (fs.File, error) {
+	root, err := os.OpenRoot(string(d))
+	if err != nil {
+		return nil, err
+	}
+	defer root.Close()
+	return root.Open(filepath.FromSlash(name))
 }
 
 // Uninstall removes a plugin and its approvals, and deletes its directory.

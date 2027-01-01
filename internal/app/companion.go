@@ -24,7 +24,7 @@ const noOrigin = -1
 // whatever the window sends.
 //
 // Left out are the methods that open, create or close a project, which belong to the main window
-// and its folder dialog, and OpenCompanionWindow. A test fails for a bound method that is neither
+// and its folder dialog, OpenCompanionWindow, and the methods that install, approve or remove plugins. A test fails for a bound method that is neither
 // here nor in its list of refused ones.
 var companionMethods = map[string]int{
 	"ProjectBridge.GetActiveProject":     noOrigin,
@@ -58,6 +58,7 @@ var companionMethods = map[string]int{
 
 	"PluginAndWindowBridge.CloseCompanionWindow": 0, // only itself
 	"PluginAndWindowBridge.GetInspectorSchema":   noOrigin,
+	"PluginAndWindowBridge.ListInstalledPlugins": noOrigin,
 }
 
 // saveSession is the one method that does less for a companion window: see
@@ -148,6 +149,12 @@ func newCompanionWindows(assets fs.FS, hub *events.Hub, call companion.CallHandl
 		})
 	}
 	return w
+}
+
+func (w *companionWindows) setPluginFiles(files func(pluginID string) (fs.FS, bool)) {
+	if w.server != nil {
+		w.server.SetPluginAssets(files)
+	}
 }
 
 func (w *companionWindows) Open(tab workspace.WorkspaceTab) (windowID, url string, err error) {

@@ -90,10 +90,12 @@ func (c *Client) Search(ctx context.Context, q string, page int) (*CatalogPage, 
 	items := make([]CatalogEntry, 0, len(out.Items)) // never null for the page of the app
 	for _, e := range out.Items {
 		if !namespace.ValidPluginID(e.ID) || !plugins.ValidVersion(e.LatestVersion) {
-			slog.Warn("marketplace: an entry of the catalog is invalid", "id", e.ID, "version", e.LatestVersion)
 			continue
 		}
 		items = append(items, e)
+	}
+	if n := len(out.Items) - len(items); n > 0 {
+		slog.Warn("marketplace: the catalog has invalid entries", "count", n)
 	}
 	out.Items, out.Page = items, max(page, 1)
 	return &out, nil
@@ -286,8 +288,13 @@ func (c *Client) get(ctx context.Context, query url.Values, path ...string) (*ht
 	return nil, fmt.Errorf("%w: %s", kind, resp.Status)
 }
 
-// unavailable is the error of a request that failed with err, or that ctx ended.
+// unavailable is the error of a request that failed with err, or that ctx ended. It does not have the
+// address, which holds what the author searched for.
 func unavailable(ctx context.Context, err error) error {
+	var ue *url.Error
+	if errors.As(err, &ue) {
+		err = ue.Err
+	}
 	if cause := context.Cause(ctx); cause != nil {
 		err = cause
 	}

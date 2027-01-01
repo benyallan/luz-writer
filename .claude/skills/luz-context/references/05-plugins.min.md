@@ -29,7 +29,7 @@ APPROVAL:user approves declared permissions on activation;missing=>ERR_PERMISSIO
 ## EXTENSION POINTS (§4)
 EP-01 metadata:luz.metadata.get(scope,targetId)/set(scope,targetId,payload);scope="project"|"node"|"annotation";stored at pluginData["<plugin.id>"];unknown/disabled plugin data preserved on save/move
 EP-02 exportPresets:presets(trim,margins,bleed,engine,solver values);UI lists presets of ACTIVE plugins;clone to project.luz.json in 1 click(preambleSource="plugin_preset",sourcePresetId)
-EP-03 structuralRoles=>new valid BlockAttrs.role & semanticSpan.role values;propertySchemas=>PropertyDescriptor[] in Inspector writing to block/span pluginData;preambleOptions=>PreambleOption[] into solver catalog,same rules(engines,requires,conflicts,weight)
+EP-03 structuralRoles=>new BlockAttrs.role & semanticSpan.role values,valid in a document also when the plugin is off(D-54);propertySchemas=>PropertyDescriptor[] in Inspector writing to block/span pluginData;preambleOptions=>PreambleOption[] into solver catalog,same rules(engines,requires,conflicts,weight)
 EP-04 luz.build.onCompleted(cb(event BuildCompletedEvent));needs build:postprocess;cover plugins use pageCount,trimWidthMm,trimHeightMm,bleedMm=>write exports/capa-{profileSlug}.pdf via fs:export-write
 EP-05 WorkspaceQueryAPI:Go inverted index over plain text,role,marks,annotations,indexable pluginData keys,all nodes
 ```ts

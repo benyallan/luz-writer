@@ -1,10 +1,11 @@
 package bridge
 
 import (
+	"context"
 	"errors"
 
-	"github.com/benyallan/luz-writer/internal/compiler/ast"
 	"github.com/benyallan/luz-writer/internal/domain/workspace"
+	"github.com/benyallan/luz-writer/internal/plugins"
 	wsvc "github.com/benyallan/luz-writer/internal/workspace"
 )
 
@@ -36,18 +37,37 @@ type CompanionWindowInfo struct {
 	URL      string `json:"url"`
 }
 
-// PluginAndWindowBridge is the Wails service for the companion windows, the Inspector schema and,
-// with LW-081, the plugins (specs/06 §3, references/06-ipc.min.md §PluginAndWindowBridge). Every exported method is
+// PluginAndWindowBridge is the Wails service for the companion windows, the Inspector schema and the
+// plugins (specs/06 §3, references/06-ipc.min.md §PluginAndWindowBridge). Every exported method is
 // bound to the frontend; all errors it returns are *BridgeError.
 type PluginAndWindowBridge struct {
 	ws      *wsvc.Service
 	windows CompanionWindows
+
+	ctx      context.Context
+	plugins  *plugins.Registry
+	licenses Licenses
+	market   Marketplace
+	pick     func(title string) (string, error)
 }
 
-// PluginAndWindowDeps are the dependencies of NewPluginAndWindowBridge. All are required.
+// PluginAndWindowDeps are the dependencies of NewPluginAndWindowBridge. Workspace and Windows are
+// required.
 type PluginAndWindowDeps struct {
 	Workspace *wsvc.Service
 	Windows   CompanionWindows
+
+	// Plugins is nil when plugins are not available.
+	Plugins *plugins.Registry
+	// Licenses is nil when no license can be checked: then only free plugins can be enabled.
+	Licenses Licenses
+	// Marketplace is nil when there is none.
+	Marketplace Marketplace
+	// PickPackage shows the dialog for a plugin package, and returns "" when the author cancels. Nil
+	// means no dialog.
+	PickPackage func(title string) (string, error)
+	// Context ends the downloads when the app quits. Nil means context.Background().
+	Context context.Context
 }
 
 // NewPluginAndWindowBridge returns a PluginAndWindowBridge over deps, or an error when one of them
@@ -57,7 +77,13 @@ func NewPluginAndWindowBridge(deps PluginAndWindowDeps) (*PluginAndWindowBridge,
 		return nil, errors.New("bridge: NewPluginAndWindowBridge: Workspace and Windows are required")
 	}
 	registerSharedErrors()
-	return &PluginAndWindowBridge{ws: deps.Workspace, windows: deps.Windows}, nil
+	if deps.Context == nil {
+		deps.Context = context.Background()
+	}
+	return &PluginAndWindowBridge{
+		ws: deps.Workspace, windows: deps.Windows, ctx: deps.Context,
+		plugins: deps.Plugins, licenses: deps.Licenses, market: deps.Marketplace, pick: deps.PickPackage,
+	}, nil
 }
 
 // OpenCompanionWindow registers a companion window for tab and returns its id and URL. It opens no
@@ -95,10 +121,4 @@ func (b *PluginAndWindowBridge) CloseCompanionWindow(windowID string) error {
 		return &BridgeError{Code: ErrValidationFailed, Message: sanitizeMessage(held.Reason)}
 	}
 	return MapError(err)
-}
-
-// GetInspectorSchema returns the properties the Inspector edits, in display order. They are those of
-// Core; the ones of active plugins join them with LW-081. It needs no open project.
-func (b *PluginAndWindowBridge) GetInspectorSchema() ([]ast.PropertyDescriptor, error) {
-	return ast.CoreProperties(), nil
 }

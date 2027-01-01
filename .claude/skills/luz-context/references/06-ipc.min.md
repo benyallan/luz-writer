@@ -40,8 +40,8 @@ ExportBridge:
  RunBatchExport(profileIDs []string)(batchId string,error)|CancelActiveBatchExport()error // D-45:returns at once,results come as export:* events with buildId=batchId;a batch already running=>ERR_VALIDATION_FAILED details{activeBatchId};a cancelled profile gets export:failed ERR_INTERNAL details{cancelled:true}
  RevealExport(outputPath string)error // D-45:outputPath as in export:completed;SafeJoin(outside=>ERR_PATH_TRAVERSAL),missing=>ERR_VALIDATION_FAILED;shows it in the OS file manager,never opens or runs the file
 PluginAndWindowBridge:
- ListInstalledPlugins()([]plugins.InstalledPluginInfo,error)|InstallLocalPlugin(packagePath)(*InstalledPluginInfo,error)
- SetPluginEnabled(pluginID,enabled)error|UninstallPlugin(pluginID)error
+ ListInstalledPlugins()([]plugins.InstalledPluginInfo,error)|InstallLocalPlugin(packagePath)(*InstalledPluginInfo,error)|InstallLocalPluginInteractive()(*InstalledPluginInfo,error) // D-54:native file dialog in Go,the path never reaches the frontend;cancel=>nil,nil
+ SetPluginEnabled(pluginID,enabled,approved []PluginPermission)error/*D-54:approved=what the author was shown and agreed to now;a declared permission neither in it nor approved before=>ERR_PERMISSION_DENIED details{permissions};paid without valid license=>ERR_LICENSE_REQUIRED*/|UninstallPlugin(pluginID)error
  SearchMarketplace(query,page)(*marketplace.CatalogPage,error)|InstallFromMarketplace(pluginID,version)(*InstalledPluginInfo,error)
  ActivatePluginLicense(pluginID,licenseToken)(*plugins.EntitlementStatus,error)
  GetInspectorSchema()([]ast.PropertyDescriptor,error) // core+active plugins

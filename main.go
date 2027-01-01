@@ -7,6 +7,7 @@ import (
 	"log"
 	"os"
 	"os/signal"
+	"path/filepath"
 	goruntime "runtime"
 	"syscall"
 
@@ -38,7 +39,20 @@ func main() {
 	if err != nil {
 		log.Fatalf("luz-writer: %v", err)
 	}
+	dataDir := ""
+	if d, err := os.UserConfigDir(); err != nil {
+		log.Printf("luz-writer: no plugins: %v", err)
+	} else {
+		dataDir = filepath.Join(d, "luz-writer")
+	}
 	core, err := app.New(app.Options{
+		// TrustedPublishers is not set yet: no plugin can be installed until it is decided who is trusted.
+		DataDir: dataDir,
+		OpenPluginDialog: func(ctx context.Context, title string) (string, error) {
+			return runtime.OpenFileDialog(ctx, runtime.OpenDialogOptions{
+				Title: title, Filters: []runtime.FileFilter{{DisplayName: "Luz Writer plugins (*.luzplugin)", Pattern: "*.luzplugin"}},
+			})
+		},
 		Assets: frontend,
 		Emit:   runtime.EventsEmit,
 		Quit:   runtime.Quit,

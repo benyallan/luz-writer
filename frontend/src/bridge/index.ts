@@ -10,10 +10,10 @@ import type * as DocumentBindings from '../../wailsjs/go/bridge/DocumentBridge'
 import type * as TypographyBindings from '../../wailsjs/go/bridge/TypographyBridge'
 import type * as ExportBindings from '../../wailsjs/go/bridge/ExportBridge'
 import type * as PluginAndWindowBindings from '../../wailsjs/go/bridge/PluginAndWindowBridge'
-import type { solver, workspace } from '../../wailsjs/go/models'
+import type { plugins, solver, workspace } from '../../wailsjs/go/models'
 import { getTransport } from './transport'
 
-export type { ast, engines, preflight, solver, workspace } from '../../wailsjs/go/models'
+export type { ast, engines, marketplace, plugins, preflight, solver, workspace } from '../../wailsjs/go/models'
 export { ERROR_CODES, isBridgeError, toBridgeError } from './errors'
 export type { BridgeError, ErrorCode } from './errors'
 export { getTransport, setTransport, windowId, readWindowContext, WailsTransport, CompanionWsTransport } from './transport'
@@ -39,7 +39,15 @@ export type TypographyBridgeApi = Omit<typeof TypographyBindings, 'SolvePreamble
   SolvePreamble(engineId: string, userValues: Record<string, unknown>): Promise<solver.SolveResult>
 }
 export type ExportBridgeApi = typeof ExportBindings
-export type PluginAndWindowBridgeApi = typeof PluginAndWindowBindings
+export type PluginAndWindowBridgeApi = Omit<
+  typeof PluginAndWindowBindings,
+  'InstallLocalPluginInteractive' | 'SetPluginEnabled'
+> & {
+  /** Shows the native file dialog in Go and installs the chosen package (D-54). null = cancelled. */
+  InstallLocalPluginInteractive(): Promise<plugins.InstalledPluginInfo | null>
+  /** approved: the permissions that the author was shown and agreed to now (D-54). */
+  SetPluginEnabled(pluginId: string, enabled: boolean, approved: string[]): Promise<void>
+}
 
 type MethodName<Api> = Extract<keyof Api, string>
 
@@ -97,5 +105,13 @@ export const PluginAndWindowBridge = service<PluginAndWindowBridgeApi>('PluginAn
   'OpenCompanionWindow',
   'CloseCompanionWindow',
   'GetInspectorSchema',
+  'ListInstalledPlugins',
+  'InstallLocalPlugin',
+  'InstallLocalPluginInteractive',
+  'SetPluginEnabled',
+  'UninstallPlugin',
+  'SearchMarketplace',
+  'InstallFromMarketplace',
+  'ActivatePluginLicense',
 ])
 export { openInBrowser, wailsAppLifecycle, type AppLifecycle } from './appLifecycle'
