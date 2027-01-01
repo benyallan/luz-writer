@@ -37,7 +37,6 @@ const fields = useTemplateRef<InstanceType<typeof InspectorField>[]>('fields')
 function flush(): void {
   fields.value?.forEach((f) => f.flush())
 }
-defineExpose({ flush })
 onBeforeUnmount(useDocumentsStore().onBeforeFlush(flush))
 
 const innermost = (s: EditorState): number => blocksAt(s).at(-1)?.pos ?? -1
@@ -51,9 +50,10 @@ function moved(tr: Transaction, now: EditorState): boolean {
 
 function onTransaction({ transaction }: { transaction: Transaction }): void {
   const now = props.editor.state
-  // The host puts in a text from elsewhere, and then the cursor where it was.
+  // The host puts in a text from elsewhere, and then the cursor where it was: the author did not move.
   if (transaction.getMeta('preventUpdate') === true) {
     state.value = now
+    if (!transaction.docChanged) last = now
     return
   }
   const elsewhere = moved(transaction, now)
@@ -61,9 +61,7 @@ function onTransaction({ transaction }: { transaction: Transaction }): void {
   // Still with the old state: what was typed belongs to that block.
   if (elsewhere && !transaction.docChanged) flush()
   state.value = props.editor.state
-  if (!elsewhere) return
-  chosen.value = null
-  moves.value += 1
+  if (elsewhere) restart()
 }
 watch(() => props.editor, (ed, old) => {
   old?.off('transaction', onTransaction)
@@ -80,6 +78,18 @@ const excerpt = computed(() => {
   const text = block.value?.node.textBetween(0, block.value.node.content.size, ' ') ?? ''
   return text.length > 40 ? `${text.slice(0, 40)}…` : text
 })
+
+/** How deep in the document the shown block is; 0 when there is none. */
+function depth(): number {
+  return block.value ? state.value.doc.resolve(block.value.pos).depth + 1 : 0
+}
+
+/** Shows the block at the cursor; what is being typed goes away. */
+function restart(): void {
+  chosen.value = null
+  moves.value += 1
+}
+defineExpose({ flush, depth, restart })
 
 function choose(index: number): void {
   flush()

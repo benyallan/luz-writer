@@ -19,10 +19,11 @@ import { ToolbarButton } from 'reka-ui'
 import { Editor, EditorContent } from '@tiptap/vue-3'
 import { closeHistory } from '@tiptap/pm/history'
 import { TextSelection, type EditorState, type Transaction } from '@tiptap/pm/state'
-import type { Node as PMNode, ResolvedPos } from '@tiptap/pm/model'
+import type { ResolvedPos } from '@tiptap/pm/model'
 import type { EditorView } from '@tiptap/pm/view'
 import { createSchemaExtensions, fromEditorContent, toEditorContent, type CrossRefNavigation } from '../../editor/schema'
 import { brokenRefsPlugin, checkRefs, linkAt, removeLink, setLink, type LinkName, type LinkTarget } from '../../editor/links'
+import { placeIn } from '../../editor/samePlace'
 import { hasAnchorRequest, placeOfCursor, revealAnchor, scrollToAnchor, scrollToPos, takeAnchor } from '../../editor/revealAnchor'
 import { useSyncGroup } from '../../composables/useSyncGroup'
 import { docOf, placedAnnotations, useDocumentsStore, type DocJSON } from '../../stores/documents'
@@ -110,16 +111,7 @@ function select(ed: Editor, from: number, to: number): void {
     return $pos.parent.type.name === 'footnote' ? doc.resolve($pos.after()) : $pos
   }
   const sel = TextSelection.between(at(from), at(to))
-  ed.view.dispatch(ed.state.tr.setSelection(sel))
-}
-
-/** Where a position of `old` is in `now`: what is after the part that differs moves with the text. */
-function moveOf(old: PMNode, now: PMNode): (pos: number) => number {
-  const start = old.content.findDiffStart(now.content)
-  if (start === null) return (pos) => pos
-  const { a, b } = old.content.findDiffEnd(now.content)!
-  const overlap = Math.max(0, start - Math.min(a, b))
-  return (pos) => (pos >= a + overlap && pos > start ? pos + b - a : Math.min(pos, Math.max(start, b + overlap)))
+  ed.view.dispatch(ed.state.tr.setSelection(sel).setMeta('preventUpdate', true))
 }
 
 /**
@@ -129,6 +121,7 @@ function moveOf(old: PMNode, now: PMNode): (pos: number) => number {
 function applyContent(ed: Editor, content: DocJSON): void {
   if (shows(ed, content)) return
   const { doc: old, selection: { from, to } } = ed.state
+  const depth = inspector.value?.depth() ?? 0
   applying = true
   try {
     // One Undo takes back a text that Go sent, and nothing that is typed just before or after it. The
@@ -136,9 +129,12 @@ function applyContent(ed: Editor, content: DocJSON): void {
     const fromGo = entry.source === ''
     if (fromGo) ed.view.dispatch(closeHistory(ed.state.tr))
     ed.commands.setContent(toEditorContent(content), false)
-    if (fromGo) ed.view.dispatch(closeHistory(ed.state.tr))
-    const move = moveOf(old, ed.state.doc)
-    select(ed, move(from), move(to))
+    if (fromGo) ed.view.dispatch(closeHistory(ed.state.tr).setMeta('preventUpdate', true))
+    const now = ed.state.doc
+    const place = placeIn(old, now, from)
+    select(ed, place.pos, placeIn(old, now, to).pos)
+    // What was being typed for a block that is gone must not go to another one.
+    if (depth > place.kept) inspector.value?.restart()
   } finally {
     applying = false
   }
