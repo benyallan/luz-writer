@@ -234,6 +234,60 @@ describe('NodeEditorTab', () => {
     expect(t.saves().at(-1)![0]).toMatchObject({ doc: { content: [{ attrs: { tocTitle: 'maximized' } }] } })
   })
 
+  describe('a text typed in the Inspector while another window changes the chapter (LW-335)', () => {
+    const para = (text: string) => ({ type: 'paragraph', content: [{ type: 'text', text }] })
+    const quote = (...content: object[]) => ({ type: 'blockquote', content })
+    const input = (w: VueWrapper) => w.get<HTMLInputElement>('[data-property="core:tocTitle"] input')
+
+    let opened = 0
+
+    /** Opens `before` with the cursor at `pos`, types a title, gets `after`, and saves everything. */
+    async function titles(before: object[], pos: number, after: object[], outer = false, click?: number): Promise<unknown[]> {
+      const doc = (content: object[]) => ({ type: 'doc', content }) as unknown as DocJSON
+      t.doc = doc(before)
+      const w = mountTab(`lw335-${++opened}`) // the panel stays open with its tab
+      await flushPromises()
+      const editor = (w.get('.ProseMirror').element as HTMLElement & { editor: Editor }).editor
+      editor.commands.setTextSelection(pos)
+      await w.get('[data-testid="luz-toggle-inspector"]').trigger('click')
+      await flushPromises()
+      if (outer) await w.get('[data-testid="luz-inspector-choose"]').trigger('click')
+      input(w).element.value = 'Mine'
+      await input(w).trigger('input')
+      t.doc = doc(after)
+      t.emit('document:updated', { nodeId: 'n1', revision: 50 }, 'other')
+      await flushPromises()
+      if (click) editor.commands.setTextSelection(click)
+      const typed = input(w).element.value
+      await useDocumentsStore().flushAll()
+      const found: [string, string][] = []
+      editor.state.doc.descendants((n) => void (n.attrs.tocTitle && found.push([n.textContent, n.attrs.tocTitle as string])))
+      return [typed, ...found]
+    }
+
+    it('goes to its block, whatever changed around it', async () => {
+      expect(await titles([para('one'), para('two'), para('three')], 7, [para('zero'), para('one'), para('two'), para('three!')]))
+        .toEqual(['Mine', ['two', 'Mine']])
+    })
+
+    it('goes to its block also when the author then clicks where the cursor was before', async () => {
+      expect((await titles([para('one'), para('two')], 7, [para('zero'), para('one'), para('two')], false, 7)).slice(1))
+        .toEqual([['two', 'Mine']])
+    })
+
+    it('goes nowhere when its block is gone', async () => {
+      expect(await titles([para('one'), para('two'), para('three')], 7, [para('one'), para('three')])).toEqual([''])
+    })
+
+    it('goes to the chosen outer block when only the inner one is gone', async () => {
+      expect(await titles([quote(para('one'), para('two'))], 8, [quote(para('one'))], true)).toEqual(['Mine', ['one', 'Mine']])
+    })
+
+    it('goes nowhere when the inner block is gone from the outer one', async () => {
+      expect(await titles([quote(para('one'), para('two'))], 8, [quote(para('one'))])).toEqual([''])
+    })
+  })
+
   it('saves core attrs this version does not know, unchanged (D-47)', async () => {
     const future = { nested: [1, { role: 'x' }, null] }
     t.doc = {
