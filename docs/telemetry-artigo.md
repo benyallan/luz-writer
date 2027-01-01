@@ -28,6 +28,28 @@ with SCAD. Newest batch first. Update it at the end of every batch, in a few lin
 
 ## Batches
 
+### Batches 78 to 80: 2027-01-01 (13:08 to 13:52), comments, text from another window, and quitting
+- **PRs:** #393 to #399 (6 code, 1 tests only; +1006 / -72)
+- **Cards closed:** LW-345, LW-346 (batch 78); LW-335, LW-336, LW-342 (batch 79); LW-328, LW-338 (batch 80); new: LW-347 (from the
+  review)
+- **Decisions:** none by the user beyond "go on with the next batch", twice; the agent chose the cards
+- **Challenges and reviews:** 6 of 7 approved at the first review.
+  - #393 was sent back: a comment begun while another one was being written stored the first one twice. That was new in the PR. The
+    author's test looked at the list on the screen, which hid the second copy; the new one looks at the saved file.
+  - LW-335 was half solved by an earlier card. The other half had a cause that the card did not name: the panel took the cursor that
+    the app puts back for a move of the author. A test through the whole editor showed it, and one of the panel alone did not.
+  - LW-346 led to a second error that nobody had reported: a reference lost its target in the PDF when a comment or a footnote stood at
+    the start of the target.
+  - Deliberate faults by the author: 66 in six PRs, none in #396, where the reviewer then tried two. Some survived at first and led to
+    better tests or to less code. One in #397 is still not caught, because only a race would show it.
+  - The longest frontend test ran out of its 5 s once, with the Go tests running at the same time. It now has 20 s.
+  - The reviewer found that a property typed for an empty paragraph can still go to its neighbour in a rare case (LW-347), and that a
+    limit named in the text of #398 does not exist.
+- **Effort:** about 44 min of wall-clock time; 2 human prompts; 99 API calls since batch 77; output 146 k / cache write 0.85 M /
+  cache read 26.8 M
+- **Not verified:** a real PDF of a chapter with comments; a real detached window and a real browser for #393 and #398; the wait for a
+  layout save in the real app (#397); Windows and macOS by hand; macOS on main for #398 and #399 when this was written
+
 ### Batch 77: 2027-01-01 (12:51 to 13:07), comments of the author
 - **PRs:** #391 (1 code; +859 / -45)
 - **Cards closed:** LW-344; new: LW-345, LW-346 (from the review)
