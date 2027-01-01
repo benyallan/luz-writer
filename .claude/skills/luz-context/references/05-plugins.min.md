@@ -15,7 +15,7 @@ PluginSourceProvider:local-fs(.luzplugin file)|cloud-marketplace(HTTPS:search,ve
 EntitlementManager:paid|freemium=>signed license cert(JWT/PASETO,ADR D-09) in local vault;offline grace=offlineGraceDays(default 30) since last online validation;expired=>ERR_LICENSE_REQUIRED
 
 ## SANDBOX (§3)
-BACKEND:goja VM per plugin;NO os,fs,net,process,require;only injected `luz`(PluginContext);methods mounted ONLY if permission approved
+BACKEND:goja VM per plugin,in a process of its own(D-53);NO os,fs,net,process,require;only injected `luz`(PluginContext);methods mounted ONLY if permission approved
 FRONTEND:<iframe sandbox="allow-scripts">;no host DOM/localStorage;theme CSS vars --luz-bg,--luz-fg,--luz-accent,--luz-border;typed messages over MessageChannel
 PERMISSIONS:
 workspace:read=>tree,node AST,props,search index

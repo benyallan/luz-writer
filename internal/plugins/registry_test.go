@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -658,5 +659,31 @@ func TestRegistry_UninstallLeavesAnInFlightStagingDir(t *testing.T) {
 	}
 	if _, err := os.Lstat(filepath.Join(dir, "plugins", "org.example.a", "1.0.0")); !errors.Is(err, fs.ErrNotExist) {
 		t.Fatalf("recorded version kept: %v", err)
+	}
+}
+
+// LW-067 review: when neither plugins.json nor the undo of the approvals can be saved, only what was
+// approved before and after stays approved.
+func TestRegistry_FailedUndoApprovesNothingNew(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("needs a directory that cannot be written")
+	}
+	dir := t.TempDir()
+	r := newRegistry(t, dir)
+	install(t, r, pkgVersion(t, "org.example.a", "1.0.0", readPerm))
+	plug := filepath.Join(dir, "plugins")
+	undo, err := r.Gate().Replace(declaring("org.example.a", readPerm), []plugins.PluginPermission{readPerm})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(plug, 0o555); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(plug, 0o755) })
+	if err := undo(); err == nil {
+		t.Fatal("the undo was saved")
+	}
+	if r.Gate().Has("org.example.a", readPerm) {
+		t.Error("still approved")
 	}
 }

@@ -24,6 +24,7 @@ var headerNoticesByHand = []headerNotice{
 	{"Ato Araki", "BSD-3-Clause", "clipboard.txt"},                 // github.com/atotto/clipboard, in Wails
 	{"Erik Dubbelboer", "MIT", "ringqueue.txt"},                    // the header, in Wails
 	{"Github Inc.", "MIT", "electron.txt"},                         // github.com/electron/electron, in Wails
+	{"Google Inc", "", ""},                                         // the header points to the Apache-2.0, which is the LICENSE of pprof
 	{"Lucent Technologies Inc.", "MIT", "inferno.txt"},             // the header, in runtime
 	{"Stephen L. Moshier", "LicenseRef-Cephes", "cephes.txt"},      // the header, in math
 	{"Sun Microsystems, Inc.", "SunPro", "sun.txt"},                // the header, in math

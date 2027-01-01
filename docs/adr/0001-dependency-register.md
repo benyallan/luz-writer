@@ -8,6 +8,7 @@
 - **Amended:** 2026-12-18, LW-243: adds #8 `golang.org/x/text` (approved by the project owner)
 - **Amended:** 2027-01-01, LW-067: adds #9 `dlclark/regexp2/v2`, and the limits of goja to #5 (approved by the
   project owner by merging the PR of LW-067)
+- **Amended:** 2027-01-01, LW-353: #5, a process for each plugin (chosen by the project owner)
 - **Unblocks:** LW-005, LW-006, LW-051, LW-062, LW-064, LW-065, LW-067, LW-076
 
 ## Context
@@ -188,12 +189,16 @@ adopted and stays a fallback that needs an ADR amendment.
   imported), `golang.org/x/text` (BSD-3-Clause).
 - **Source maps are off** (`parser.WithDisableSourceMaps`): by default goja opens the file that a
   `sourceMappingURL` comment of the script names.
-- **goja runs in the process of the app, and has no memory limit.** The sandbox stops endless loops and
-  recursion, slow regular expressions, and a heap that grows step by step. It cannot stop a single huge
-  request, such as `"a".repeat(2**33)`, or a very deep `JSON.parse`: Go then ends the whole app, and
-  nothing can recover from it. Checked with the pinned version on 2027-01-01. This is accepted for a
-  plugin that fails by mistake. It does not hold against one that means harm; a process of its own for
-  each plugin would.
+- **Each plugin has a process of its own** (chosen by the project owner on 2027-01-01, LW-353). goja has
+  no memory limit, and Go cannot recover when memory runs out: one line such as `"a".repeat(2**33)`, or a
+  very deep `JSON.parse`, ends the process that it runs in. Checked with the pinned version. So the
+  script runs in this executable started again (`__luz-plugin`), as TeX does, and the app stays up.
+  - Endless loops and recursion and slow regular expressions only end the call. A script that keeps too
+    much memory or does not stop, or a crash, ends the process.
+  - The process limits its own memory: `RLIMIT_DATA` on Linux, a Job Object on Windows. macOS has no such
+    limit (ADR-0002 §5). There only the time limit of a call ends a script that asks for a lot at once.
+  - The process has the rights of the user. What keeps the script from files and the network is goja,
+    not the system.
 
 ### 6. Frontend: Pinia, Reka UI, TipTap v2
 
