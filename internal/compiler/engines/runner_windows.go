@@ -210,16 +210,30 @@ func newKillOnCloseJob(memory uint64) (syscall.Handle, error) {
 	return job, nil
 }
 
+// notCrashes are the NTSTATUS errors that end a program without a crash: a
+// broken installation, whose program Windows cannot load, and Ctrl+C.
+var notCrashes = map[uint32]string{
+	0xC0000135: "a DLL is missing",
+	0xC0000139: "a DLL does not have an entry point",
+	0xC0000142: "a DLL could not be initialized",
+	0xC000013A: "stopped by Ctrl+C",
+}
+
 // classifyExit wraps err with ErrCrashed when the exit code is an NTSTATUS
 // error, such as 0xC0000005 (access violation) or 0xC0000017 (no memory):
 // Windows ends a program with it after an exception that nothing handled.
+// An error of notCrashes only gets its meaning added.
 // There is no RLIMIT_FSIZE on Windows.
 func classifyExit(err error) error {
 	var ee *exec.ExitError
 	if !errors.As(err, &ee) {
 		return err
 	}
-	if code := uint32(ee.ExitCode()); code>>30 == 3 {
+	code := uint32(ee.ExitCode())
+	if why, ok := notCrashes[code]; ok {
+		return fmt.Errorf("engines: %s (0x%X): %w", why, code, err)
+	}
+	if code>>30 == 3 {
 		return fmt.Errorf("%w (0x%X): %w", ErrCrashed, code, err)
 	}
 	return err
