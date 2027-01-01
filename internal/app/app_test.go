@@ -422,7 +422,7 @@ func TestApp_OnShutdownWaitsForSaveInProgress(t *testing.T) {
 		_, _ = a.ws.Docs().Update(nodeID, func(*ast.NodeDocument) error {
 			close(locked)
 			<-unlock
-			return nil
+			return errors.New("only the save below writes")
 		})
 	}()
 	<-locked

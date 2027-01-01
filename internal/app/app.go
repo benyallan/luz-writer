@@ -463,7 +463,7 @@ func (a *App) stopFallbackLocked() {
 // OnShutdown is the wails.Run OnShutdown hook: it cancels the app context and a running batch
 // export, disconnects the main window, closes the companion windows, waits for their calls (at most
 // companionStopWait) and for node saves in progress (at most documentWriteWait), and closes the open
-// project.
+// project, which waits for a save of the layout.
 func (a *App) OnShutdown(_ context.Context) {
 	a.mu.Lock()
 	a.stopFallbackLocked()
