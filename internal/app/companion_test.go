@@ -21,6 +21,8 @@ import (
 	domain "github.com/benyallan/luz-writer/internal/domain/workspace"
 	"github.com/benyallan/luz-writer/internal/events"
 	"github.com/benyallan/luz-writer/internal/exporter"
+	"github.com/benyallan/luz-writer/internal/platform/ids"
+	"github.com/benyallan/luz-writer/internal/workspace"
 )
 
 func newCompanionApp(t *testing.T, emit EmitFunc) (*App, *domain.ProjectManifest) {
@@ -236,6 +238,78 @@ func TestCompanion_CallsAndEvents(t *testing.T) {
 	waitFor(t, func() bool { _, ok := a.companions.server.Tab(p.id); return !ok })
 	if got := other.call("ProjectBridge.GetActiveProject", "[]"); got.Type != "result" {
 		t.Errorf("the other window: %+v", got)
+	}
+}
+
+// TestCompanion_ResolvesAProposalAsItself: the window is the origin, whatever it claims to be.
+func TestCompanion_ResolvesAProposalAsItself(t *testing.T) {
+	rec := &emitRec{}
+	a, m := newCompanionApp(t, rec.emit)
+	node := m.Tree[0].ID
+	loaded, err := a.Document.LoadNodeDocument(node)
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc := loaded.Document
+	doc.Doc = ast.Node{Type: "doc", Content: []ast.Node{{Type: "paragraph", Content: []ast.Node{
+		{Type: ast.NodeAnnotationAnchor, Attrs: map[string]any{"id": "a1"}}, {Type: "text", Text: "the quick fox"},
+	}}}}
+	if _, err := a.Document.SaveNodeDocument(doc, int64(loaded.Revision), ""); err != nil {
+		t.Fatal(err)
+	}
+	proposal := ids.New()
+	if err := workspace.NewProposalService(a.ws.Docs(), a.hub).Add(node, workspace.AnnotationProposal{
+		ID: proposal, Layer: "plugin:com.example.style", AnchorID: "a1", AuthorType: ast.AuthorTypePlugin,
+		AuthorID: "com.example.style", Kind: ast.KindSuggestion, OriginalText: "the quick", ProposedText: "a swift",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	p := openPage(t, a, node)
+	got := p.call("DocumentBridge.ResolveAnnotationProposal", fmt.Sprintf(`[%q,%q,true,"main"]`, node, proposal))
+	if got.Type != "result" || !strings.Contains(string(got.Result), "a swift") {
+		t.Fatalf("%+v", got)
+	}
+	waitFor(t, func() bool {
+		return slices.ContainsFunc(rec.got(), func(c emitCall) bool {
+			return c.name == string(events.TopicDocumentUpdated) && c.data[0].(events.Envelope).OriginWindowID == p.id
+		})
+	})
+}
+
+// ProjectBridge has the name of a bound bridge, and a method whose error is not a *BridgeError.
+type ProjectBridge struct{}
+
+func (*ProjectBridge) GetActiveProject() (string, error) {
+	return "", fmt.Errorf("wrapped: %w", workspace.ErrProjectNotOpen)
+}
+
+// TestCompanionCalls_MapsErrors: a window gets the code of an error that the bridge did not map.
+func TestCompanionCalls_MapsErrors(t *testing.T) {
+	newApp(t, nil) // registers the codes
+	_, err := companionCalls([]any{&ProjectBridge{}}, nil)(context.Background(), "ProjectBridge.GetActiveProject", json.RawMessage("[]"), "w")
+	wantBridgeCode(t, err, bridge.ErrProjectNotOpen)
+}
+
+// TestCompanion_ShutdownClosesTheWindows: quitting does not leave their pages open.
+func TestCompanion_ShutdownClosesTheWindows(t *testing.T) {
+	a, m := newCompanionApp(t, nil)
+	p := openPage(t, a, m.Tree[0].ID)
+	a.OnShutdown(context.Background())
+	if _, ok := a.companions.server.Tab(p.id); ok {
+		t.Error("the window is still open")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	for {
+		_, _, err := p.ws.Read(ctx)
+		if err == nil {
+			continue // an event from before
+		}
+		if got := websocket.CloseStatus(err); got != websocket.StatusGoingAway {
+			t.Errorf("the page was closed with %v: %v", got, err)
+		}
+		return
 	}
 }
 
