@@ -267,8 +267,10 @@ export const useDocumentsStore = defineStore('documents', () => {
         return
       }
       if (i.edits !== edits) {
-        // Edits were typed while this reload ran: replacing would lose them.
+        // Edits were typed while this reload ran: replacing would lose them. They may be saved by
+        // now, in a version that the file does not have any more: Keep mine saves them again.
         entry.conflict = true
+        entry.dirty = true
         cancelTimer(nodeId)
         return
       }
@@ -412,12 +414,14 @@ export const useDocumentsStore = defineStore('documents', () => {
         await i.inflight
         continue
       }
+      // Dropped meanwhile, for example because the node was deleted: its load never ends then.
+      if (entries.get(nodeId) !== entry) return
       // The load decides what the edits are saved over (LW-343).
       if (i.reloading) {
         if (!(await reloadSettled(i))) return
         continue
       }
-      if (entries.get(nodeId) !== entry || !entry.dirty || !entry.document || entry.conflict) return
+      if (!entry.dirty || !entry.document || entry.conflict) return
       const { edits, base } = i
       // Not the reactive proxy, which would lose an attr named "hasOwnProperty" (see docOf).
       const document = { ...toRaw(entry.document), annotations: placedAnnotations(entry.document) } as ast.NodeDocument

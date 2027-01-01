@@ -1588,4 +1588,61 @@ describe('useDocumentsStore: a suggestion arrives during unsaved edits (LW-343)'
     expect(e.conflict).toBe(true)
     expect(t.saves()).toHaveLength(0)
   })
+
+  /** Makes the next call of `method` wait; the returned function lets it end. */
+  function holdNext(method: string): () => void {
+    const handler = t.handlers[method]!
+    let end: () => void = () => {}
+    t.handlers[method] = (args) => {
+      t.handlers[method] = handler
+      const result = handler(args)
+      return new Promise((resolve) => { end = () => resolve(result) })
+    }
+    return () => end()
+  }
+
+  it('a node deleted while the file is read ends the save', async () => {
+    const go = fakeGo()
+    const s = useDocumentsStore()
+    await ready(s)
+    const ws = useWorkspaceStore()
+    const tree = (n: number) => ({
+      schemaVersion: '1.0.0', projectId: 'p1', title: 'Book', compositions: [], exportProfiles: [],
+      tree: Array.from({ length: n }, () => ({ id: 'n1', title: 'One', children: [] })),
+    })
+    ws.manifest = tree(1) as unknown as ProjectManifest
+    const endSave = holdNext(SAVE)
+    s.update('n1', anchored('one typed'), 'p')
+    const saving = s.flush('n1')
+    await settle()
+    s.update('n1', anchored('one typed more'), 'p')
+    const endLoad = holdNext(LOAD)
+    go.suggest('new')
+    endSave()
+    await settle()
+    t.emit('project:manifest-updated', tree(0))
+    await settle()
+    expect(s.get('n1')).toBeUndefined()
+    endLoad()
+    await saving
+    expect(t.saves()).toHaveLength(1)
+  })
+
+  it('Keep mine saves a text that was saved, but is not in the file any more', async () => {
+    const go = fakeGo()
+    const s = useDocumentsStore()
+    const e = await ready(s)
+    const endSave = holdNext(SAVE)
+    s.update('n1', anchored('one typed'), 'p')
+    const saving = s.flush('n1')
+    await settle()
+    go.write((d) => { d.doc = anchored('one else') })
+    endSave()
+    await saving
+    await vi.waitFor(() => expect(e.conflict).toBe(true))
+    expect(e.dirty).toBe(true)
+    await s.keepMine('n1')
+    expect(go.file.doc).toEqual(anchored('one typed'))
+    expect(e.dirty).toBe(false)
+  })
 })
