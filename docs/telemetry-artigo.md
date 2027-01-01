@@ -28,6 +28,23 @@ with SCAD. Newest batch first. Update it at the end of every batch, in a few lin
 
 ## Batches
 
+### Batch 86: 2027-01-01 (17:52 to 18:23), two findings of the reviews of batch 84
+- **PRs:** #414 and #415 (2 code; +187 / -40); #412 and #413 were merged by the user's decision before it
+- **Cards closed:** LW-350, LW-351, LW-106; new: LW-352 (from the review)
+- **Decisions:** the user set the start time (after 14:50 local time) to stay within a usage limit
+- **Challenges and reviews:** both approved at the first review.
+  - LW-351: 56 small documents compiled before the change showed that the commands do not treat a percent sign alike: for two
+    it starts a comment, for the others it is the delimiter. The rule came from that table.
+  - Tests and deliberate faults found two more places where a command was hidden.
+  - A first version was linear but slow for options that never close. The full test run went over its time limit, and a new worst
+    case in the tests now covers it.
+  - The reviewer compiled 530 random documents where the old and the new code differ: 71 hid a command before, none does now.
+  - Deliberate faults by the author: 16 for LW-351, one not caught, in a text that stops TeX with an error.
+- **Effort:** about 31 min of wall-clock time; 1 human prompt; 41 API calls since batch 85; output 54 k / cache write 0.37 M /
+  cache read 11.2 M
+- **Not verified:** LW-350 with a broken TeX installation on Windows; macOS for both PRs when this was written (no machine in the
+  PR runs)
+
 ### Batches 83 to 85: 2027-01-01 (15:31 to 16:51), the About window, LaTeX that hides commands, and suggestions while typing
 - **PRs:** #407 to #412 (5 code, 1 build; +1237 / -82); #412 was still open when this was written
 - **Cards closed:** LW-324, LW-322 (batch 83); LW-165, LW-349 (batch 84); LW-343 (batch 85); LW-106 waits for #412; new: LW-349,
