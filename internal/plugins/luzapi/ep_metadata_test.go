@@ -223,7 +223,7 @@ func TestMetadata_Refuses(t *testing.T) {
 func TestMetadata_StorageErrors(t *testing.T) {
 	p := newProject(t)
 	r := start(t, testID, metadataJS, MetadataNamespace(workspace.NewPluginDataStore(p.ws, p.hub)))
-	if err := os.WriteFile(filepath.Join(p.dir, "nodes", p.first+".ast.json"), []byte(`{"n1 "n3"`), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(p.dir, "nodes", p.first+".ast.json"), []byte(`{"n1" "n3"`), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := r.Call(context.Background(), "set", "annotation", "n1", map[string]any{"a": 1}); err != nil {
