@@ -17,6 +17,7 @@ import (
 
 	"github.com/benyallan/luz-writer/internal/app"
 	"github.com/benyallan/luz-writer/internal/compiler/engines"
+	"github.com/benyallan/luz-writer/internal/plugins/sandbox"
 )
 
 // assets embeds the Vite build output. frontend/dist/.gitkeep is committed so the
@@ -30,6 +31,8 @@ func main() {
 	// (ADR-0002 R-4), this applies the limits and execs the engine; it never
 	// returns then. It must run before wails.Run.
 	engines.RunTrampolineIfRequested()
+	// The same for the process that runs the script of a plugin.
+	sandbox.RunWorkerIfRequested()
 
 	frontend, err := fs.Sub(assets, "frontend/dist")
 	if err != nil {
