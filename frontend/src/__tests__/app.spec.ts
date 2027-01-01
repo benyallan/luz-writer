@@ -358,6 +358,18 @@ describe('App', () => {
       expect(find('luz-settings').exists()).toBe(false)
       expect(find('luz-export-profiles').exists()).toBe(true)
 
+      // The plugins take the place of the settings, and give the focus back to the same button (LW-102).
+      await find('luz-open-settings').trigger('click')
+      await find('luz-settings-plugins').trigger('click')
+      await flushPromises()
+      expect(find('luz-settings').exists()).toBe(false)
+      expect(document.querySelector('[data-testid="luz-plugins"]')).not.toBeNull()
+      expect(inert()).toBe(true)
+      await escape()
+      expect(document.querySelector('[data-testid="luz-plugins"]')).toBeNull()
+      expect(inert()).toBe(false)
+      expect(document.activeElement).toBe(find('luz-open-settings').element)
+
       // The question about quitting takes its place.
       await find('luz-open-settings').trigger('click')
       useEngineConfigStore().dirty = true
