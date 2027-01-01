@@ -28,6 +28,22 @@ with SCAD. Newest batch first. Update it at the end of every batch, in a few lin
 
 ## Batches
 
+### Batch 89: 2027-01-01 (19:27 to 19:46), limits on the memory that a plugin costs
+- **PRs:** #423 (code and ADR-0001; +192 / -41), merged by the user's decision; #422 (telemetry) was merged by the user's decision
+  before it
+- **Cards closed:** LW-354; new: LW-355 (from the review)
+- **Challenges and reviews:** approved at the first review, and left to the user because of the ADR.
+  - The first run on GitHub failed on two systems, though all tests passed on the author's Linux computer. macOS grants a huge
+    request for memory at once, so the call ended before the first measurement: a real gap. On Windows a test was too slow.
+  - The author had waited for macOS before the merge, against the usual rule, because the change was mainly for it.
+  - The gap was then shown on Linux, with a build without the limit of the system in a group of processes held to 3 GB.
+  - One deliberate fault printed nothing. The author had already written in the PR that it was caught, looked again, and
+    corrected the text: the system had killed the test for lack of memory.
+  - Deliberate faults by the author: 6, all caught by the tests.
+- **Effort:** about 20 min of wall-clock time; 2 human prompts; 33 API calls since batch 88; output 41 k / cache write 0.31 M /
+  cache read 7.5 M
+- **Not verified:** nothing starts a plugin in the app yet, so no limit has been seen with a real one
+
 ### Batch 88: 2027-01-01 (18:40 to 19:26), plugins run in a sandbox, each in a process of its own
 - **PRs:** #420 (code and ADR-0001; +1095 / -42) and #421 (code, ADR-0001 and references; +1766 / -665), both merged by the user's decision;
   #419 (telemetry) was merged by the user's decision before them
