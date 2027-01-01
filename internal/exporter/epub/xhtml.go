@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"math"
 	"net/url"
+	"reflect"
 	"regexp"
 	"strconv"
 	"strings"
@@ -408,10 +409,16 @@ var simpleMarkTag = map[string]string{
 }
 
 func (r *renderer) inline(b *strings.Builder, nodes []ast.Node, path string) error {
-	for i, n := range nodes {
+	for i := 0; i < len(nodes); i++ {
+		n := nodes[i]
 		npath := join(path, i)
 		switch n.Type {
 		case ast.NodeText:
+			// One text, also with annotation anchors inside: a link stays one link.
+			for i+1 < len(nodes) && (nodes[i+1].Type == ast.NodeAnnotationAnchor || nodes[i+1].Type == ast.NodeText && reflect.DeepEqual(n.Marks, nodes[i+1].Marks)) {
+				i++
+				n.Text += nodes[i].Text
+			}
 			s, err := r.text(n, npath)
 			if err != nil {
 				return err

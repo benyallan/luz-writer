@@ -411,6 +411,65 @@ func TestEmitInline_Hook(t *testing.T) {
 	}
 }
 
+// A comment of the author changes nothing in the book (LW-346): a text with an anchor that emits
+// nothing, at any place, gives the same as the text without it.
+func TestEmitInline_SilentAnchorChangesNothing(t *testing.T) {
+	span := ast.Mark{Type: ast.MarkSemanticSpan, Attrs: map[string]any{"role": "none", "anchorId": "here"}}
+	for _, marks := range [][]ast.Mark{nil, {bold}, {link("https://e.x")}, {span}} {
+		for _, text := range []string{"a--b", "a---b", "<<a>>", "?`a!`", ",,a", "a b", "-- x"} {
+			for _, heading := range []bool{false, true} {
+				emit := func(nodes ...ast.Node) string {
+					t.Helper()
+					var e Emitter
+					installHooks(&e, EmitOptions{}, []ast.Annotation{ann("N1", "work-notes", "c", "SECRET")})
+					if err := e.emit(nodes, heading); err != nil {
+						t.Fatal(err)
+					}
+					return e.String() + "|" + PlainText(nodes)
+				}
+				want := emit(txt(text, marks...))
+				for i := range len(text) + 1 {
+					anchor := anchorNode("c")
+					anchor.Marks = marks
+					nodes := []ast.Node{anchor}
+					if i > 0 {
+						nodes = append([]ast.Node{txt(text[:i], marks...)}, nodes...)
+					}
+					if i < len(text) {
+						nodes = append(nodes, txt(text[i:], marks...))
+					}
+					if got := emit(nodes...); got != want {
+						t.Errorf("anchor at %d of %q (heading %v):\ngot  %s\nwant %s", i, text, heading, got, want)
+					}
+				}
+			}
+		}
+	}
+}
+
+// The line has something to end, also when the text before the anchor is what can be seen.
+func TestEmitInline_BreakAfterASilentAnchor(t *testing.T) {
+	var e Emitter
+	if err := e.EmitInline([]ast.Node{txt("a"), anchorNode("c"), txt(" "), hardBreak(), txt("b")}); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := e.String(), `a \\b`; got != want {
+		t.Errorf("got %q want %q", got, want)
+	}
+}
+
+// The label of a span comes with its first text, also after a note that is part of the span.
+func TestEmitInline_SpanLabelAfterANote(t *testing.T) {
+	span := ast.Mark{Type: ast.MarkSemanticSpan, Attrs: map[string]any{"role": "none", "anchorId": "here"}}
+	e := Emitter{inlineHook: func(ast.Node) (string, FeatureSet, error) { return `\footnote{f}`, nil, nil }}
+	if err := e.EmitInline([]ast.Node{{Type: ast.NodeFootnote, Marks: []ast.Mark{span}}, txt("a", span), txt("b", span, bold)}); err != nil {
+		t.Fatal(err)
+	}
+	if got := e.String(); strings.Count(got, `\label{here}`) != 1 {
+		t.Errorf("want one label: %s", got)
+	}
+}
+
 func TestPlainText(t *testing.T) {
 	nodes := []ast.Node{
 		txt("A & B", bold), hardBreak(), txt("50%", link("https://e.x")),
