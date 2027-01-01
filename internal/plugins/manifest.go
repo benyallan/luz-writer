@@ -553,6 +553,9 @@ func (v *manifestValidator) checkOwnedID(path, pluginID, s string, seen map[stri
 	seen[s] = path
 }
 
+// ValidVersion tells whether v is a version as plugin.json must have it, SemVer 2.0.0.
+func ValidVersion(v string) bool { return semverRe.MatchString(v) }
+
 var (
 	// semverRe is the official SemVer 2.0.0 regular expression.
 	semverRe = regexp.MustCompile(`^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)` +
