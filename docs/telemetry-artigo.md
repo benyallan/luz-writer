@@ -28,6 +28,24 @@ with SCAD. Newest batch first. Update it at the end of every batch, in a few lin
 
 ## Batches
 
+### Batch 91: 2027-01-01 (20:03 to 20:23), installing and approving plugins
+- **PRs:** #428 (code and contracts; +1296) and #427 (telemetry), both merged by the user's decision
+- **Cards closed:** LW-081. New: LW-356 (preamble options of plugins in the solver and the exports) and LW-357 (cancel a
+  marketplace install; properties that hide each other), the second from the review
+- **Challenges and reviews:** no blocking finding; two minor ones went to LW-357.
+  - The contract turned a plugin on without saying what the author had agreed to. An update between the question and the answer
+    could then get a permission that nobody saw. Decision D-54: the app sends the permissions that were shown, and others are refused.
+  - The first full run of the tests failed once in the marketplace client (LW-064): a download that ended while it was given up
+    counted as complete. It was a real fault of the code, not of the test, and is corrected.
+  - The author found a fault in their own check: an unquoted `|` in a test filter made the command always fail, so every
+    deliberate fault was reported as caught. Earlier results of LW-064, LW-070, LW-081, LW-144 and LW-327 were worthless.
+    The script now runs the tests without the fault first. All were repeated, and all were caught.
+  - Deliberate faults by the author: 16, 13 caught at first and 3 after new tests. By the reviewer: 13, all caught.
+- **Effort:** about 20 min of wall-clock time; 3 human prompts; 59 API calls since batch 90, the reviewer included; output 110 k /
+  cache write 0.96 M / cache read 12.5 M. The plugins dialog (LW-102, next batch) was written in the same time, while the review ran
+- **Not verified:** no real plugin can be installed in the app yet, as no publisher is trusted, and there is no marketplace address
+  or license key. The file dialog was not seen in a real window
+
 ### Batch 90: 2027-01-01 (19:47 to 20:02), what plugins add to the app, and the marketplace client
 - **PRs:** #425 (code; +615) and #426 (code; +371), both merged by the reviewer; #424 (telemetry) was merged by the user's decision
 - **Cards closed:** LW-064, LW-070; no new card: five small findings went to LW-081, which will connect both parts
