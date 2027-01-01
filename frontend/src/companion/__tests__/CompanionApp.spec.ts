@@ -172,6 +172,17 @@ describe('CompanionApp (LW-104)', () => {
     expect(ids.every((id) => id.startsWith(`${ID}:`) && !id.startsWith(`${ID}:${ID}:`))).toBe(true)
   })
 
+  it('is inert behind a dialog, which is inert itself while the window is', async () => {
+    const { openModals, modalsCovered } = await import('../../lifecycle/modals')
+    expect([isInert(), modalsCovered.value]).toEqual([false, false])
+    openModals.value += 1
+    await flushPromises()
+    expect([isInert(), modalsCovered.value]).toEqual([true, false])
+    await askToClose()
+    expect([isInert(), modalsCovered.value]).toEqual([true, true])
+    openModals.value -= 1
+  })
+
   it('stays open with text that cannot be saved, and says which', async () => {
     saveError = { code: 'ERR_INTERNAL', message: 'disk full' }
     type()
