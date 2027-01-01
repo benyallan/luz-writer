@@ -101,6 +101,34 @@ type running struct {
 	ctx    context.Context // of the bridge calls
 	cancel context.CancelFunc
 	calls  sync.WaitGroup // bridge calls; Add only with Server.mu held and run set
+
+	unusedMu sync.Mutex
+	unused   map[net.Conn]struct{} // connections that have sent nothing yet; nil once it stops
+}
+
+// connState keeps unused. Browsers open connections in advance, and http.Server.Shutdown waits up to
+// 5 s for a request on them.
+func (r *running) connState(c net.Conn, state http.ConnState) {
+	r.unusedMu.Lock()
+	defer r.unusedMu.Unlock()
+	switch {
+	case state != http.StateNew:
+		delete(r.unused, c)
+	case r.unused == nil:
+		_ = c.Close()
+	default:
+		r.unused[c] = struct{}{}
+	}
+}
+
+// closeUnused closes the connections that have sent nothing, and those still to come.
+func (r *running) closeUnused() {
+	r.unusedMu.Lock()
+	defer r.unusedMu.Unlock()
+	for c := range r.unused {
+		_ = c.Close()
+	}
+	r.unused = nil
 }
 
 type window struct {
@@ -162,12 +190,13 @@ func (s *Server) Start() (port int, err error) {
 	if err != nil {
 		return 0, fmt.Errorf("companion: listen: %w", err)
 	}
-	run := &running{host: ln.Addr().String(), port: ln.Addr().(*net.TCPAddr).Port}
+	run := &running{host: ln.Addr().String(), port: ln.Addr().(*net.TCPAddr).Port, unused: map[net.Conn]struct{}{}}
 	run.ctx, run.cancel = context.WithCancel(context.Background())
 	run.http = &http.Server{
 		Handler:           http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { s.serve(run, w, r) }),
 		ReadHeaderTimeout: readHeaderTimeout,
 		IdleTimeout:       idleTimeout,
+		ConnState:         run.connState,
 		MaxHeaderBytes:    maxHeaderBytes,
 		ErrorLog:          slog.NewLogLogger(slog.Default().Handler(), slog.LevelWarn),
 	}
@@ -181,7 +210,8 @@ func (s *Server) Start() (port int, err error) {
 }
 
 // Stop closes every window and stops listening. It waits for the bridge calls in progress, such as
-// a save, until ctx ends; then it cancels them and returns the error of ctx.
+// a save, until ctx ends; then it cancels them and returns the error of ctx. It does not wait for
+// connections that have sent nothing.
 func (s *Server) Stop(ctx context.Context) error {
 	s.mu.Lock()
 	run := s.run
@@ -196,6 +226,7 @@ func (s *Server) Stop(ctx context.Context) error {
 	s.mu.Unlock()
 
 	defer run.cancel()
+	run.closeUnused()
 	err := run.http.Shutdown(ctx)
 	if err != nil {
 		_ = run.http.Close()

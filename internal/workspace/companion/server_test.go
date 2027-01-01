@@ -294,6 +294,11 @@ func TestServer_Refuses(t *testing.T) {
 	if code := dialStatus(t, wsURL(pageA), http.Header{"Origin": {base}}); code != http.StatusSwitchingProtocols {
 		t.Errorf("ws, own origin: %d", code)
 	}
+	for _, two := range [][]string{{base, base}, {base, "https://evil.example"}, {"https://evil.example", base}} {
+		if code, _, _ := get(t, b, pageA, func(r *http.Request) { r.Header["Origin"] = two }); code != http.StatusForbidden {
+			t.Errorf("page, origins %v: %d, want 403", two, code)
+		}
+	}
 	for _, host := range []string{"evil.example:" + port, "localhost:" + port, "127.0.0.1"} {
 		if code, _, _ := get(t, b, pageA, func(r *http.Request) { r.Host = host }); code != http.StatusForbidden {
 			t.Errorf("host %s: %d, want 403", host, code)
@@ -624,6 +629,85 @@ func TestServer_AttachAfterClose(t *testing.T) {
 	}
 	if connected(hub, gone)() || connected(hub, open)() {
 		t.Error("an emitter was added")
+	}
+}
+
+// TestServer_CallsAtATime: the calls of one window beyond maxCalls wait for their turn.
+func TestServer_CallsAtATime(t *testing.T) {
+	t.Parallel()
+	var running atomic.Int32
+	release := make(chan struct{})
+	s, _, _ := startServer(t, func(context.Context, string, json.RawMessage, string) (any, error) {
+		running.Add(1)
+		<-release
+		return nil, nil
+	})
+	_, page := s.NewWindow(nil)
+	c := dial(t, page)
+	for i := range maxCalls + 1 {
+		send(t, c, fmt.Sprintf(`{"type":"call","id":%d,"method":"Svc.Wait"}`, i))
+	}
+	eventually(t, "as many calls as may run", func() bool { return running.Load() >= maxCalls })
+	time.Sleep(50 * time.Millisecond)
+	if n := running.Load(); n != maxCalls {
+		t.Errorf("%d calls run at a time, want %d", n, maxCalls)
+	}
+	release <- struct{}{}
+	eventually(t, "the call that waited", func() bool { return running.Load() == maxCalls+1 })
+	close(release)
+}
+
+// TestServer_NoCallsOfAReplacedConnection: what the page before a reload still sends is not run.
+func TestServer_NoCallsOfAReplacedConnection(t *testing.T) {
+	t.Parallel()
+	s, hub, _ := startServer(t, nil)
+	id, page := s.NewWindow(nil)
+	conn := func() *conn { s.mu.Lock(); defer s.mu.Unlock(); return s.windows[id].conn }
+	dial(t, page)
+	eventually(t, "connected", connected(hub, id))
+	old := conn()
+	dial(t, page)
+	eventually(t, "replaced", func() bool { return conn() != old })
+	if s.beginCall(s.run, old) {
+		s.run.calls.Done()
+		t.Error("a call of the replaced connection began")
+	}
+	if !s.beginCall(s.run, conn()) {
+		t.Fatal("a call of the new connection was refused")
+	}
+	s.run.calls.Done()
+}
+
+// TestServer_StopDropsUnusedConnections: a browser opens connections in advance; Stop does not wait
+// for a request on them.
+func TestServer_StopDropsUnusedConnections(t *testing.T) {
+	t.Parallel()
+	s, _, base := startServer(t, nil)
+	unused := func() int { s.run.unusedMu.Lock(); defer s.run.unusedMu.Unlock(); return len(s.run.unused) }
+	c, err := net.Dial("tcp", strings.TrimPrefix(base, "http://"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	eventually(t, "connection accepted", func() bool { return unused() == 1 })
+	_, page := s.NewWindow(nil)
+	get(t, browser(t), page, nil)
+	if n := unused(); n != 1 {
+		t.Errorf("%d connections count as unused, want 1", n)
+	}
+	run := s.run
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second) // less than the 5 s of http.Server
+	defer cancel()
+	if err := s.Stop(ctx); err != nil {
+		t.Errorf("Stop waited for it: %v", err)
+	}
+
+	// One that was accepted just before the server stopped to listen.
+	late, client := net.Pipe()
+	run.connState(late, http.StateNew)
+	_ = client.SetReadDeadline(time.Now().Add(waitTime))
+	if _, err := client.Read(make([]byte, 1)); !errors.Is(err, io.EOF) {
+		t.Errorf("a late connection: %v, want it closed", err)
 	}
 }
 
