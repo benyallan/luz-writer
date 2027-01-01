@@ -28,6 +28,24 @@ with SCAD. Newest batch first. Update it at the end of every batch, in a few lin
 
 ## Batches
 
+### Batch 88: 2027-01-01 (18:40 to 19:26), plugins run in a sandbox, each in a process of its own
+- **PRs:** #420 (code and ADR-0001; +1095 / -42) and #421 (code, ADR-0001 and references; +1766 / -665), both merged by the user's decision;
+  #419 (telemetry) was merged by the user's decision before them
+- **Cards closed:** LW-067, LW-353; new: LW-353 (from LW-067) and LW-354 (from the review of LW-353)
+- **Decisions:** D-53, each plugin backend has a process of its own (the user chose it over staying inside the app)
+- **Challenges and reviews:** #420 had no blocking finding at the first review; #421 was sent back once.
+  - LW-067: probes of the JavaScript engine showed that one line of a plugin could end the whole app, and that Go cannot recover
+    from it. No limit inside the process helps, so this became a decision for the user instead of a known limit.
+  - LW-353: the five findings on #420 were fixed here. The review of #421 found six more: four were fixed, two are in LW-354.
+  - All tests passed on the author's computer, also when held to two processors, but the sandbox tests failed twice on GitHub.
+    They ran about ten endless loops at once there. They now run one after the other.
+  - The author told the user that the memory limit works on Windows, because the tests pass there. The reviewer showed that no
+    test there checks the limit. The author corrected this before asking for the merge.
+  - Deliberate faults by the author: 46, 44 caught; the two others change only a rare race while closing, and the memory used for an error text.
+- **Effort:** about 46 min of wall-clock time; 4 human prompts; 103 API calls since batch 87; output 179 k / cache write 0.91 M /
+  cache read 21.6 M
+- **Not verified:** the memory limit on Windows; macOS has none. No plugin runs in the app yet.
+
 ### Batch 87: 2027-01-01 (18:24 to 18:39), two findings of earlier reviews
 - **PRs:** #417 (code; +67 / -8), merged; #418 (code and one line of the IPC contract; +128 / -22), approved by the reviewer and
   waiting for the user when this was written; #416 (telemetry) was merged by the user's decision before it
