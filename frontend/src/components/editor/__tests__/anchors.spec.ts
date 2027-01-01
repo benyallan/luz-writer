@@ -24,6 +24,10 @@ const chapter = (id: string, title: string) => ({ id, title, slug: id, hasConten
 let anchors: AnchorSummary[]
 let content: JSONContent[]
 let failure: unknown
+/** What ListAllAnchors waits for, one for each read. */
+let answers: Promise<void>[]
+/** What is open in Go. */
+let project: ProjectManifest
 let calls: string[]
 let saved: (envelope: unknown) => void
 let w: VueWrapper
@@ -42,6 +46,7 @@ beforeEach(() => {
   ]
   content = [p(text('Hello world'))]
   failure = null
+  answers = []
   calls = []
   setActivePinia(createPinia())
   setTransport({
@@ -52,8 +57,11 @@ beforeEach(() => {
       }
       if (method.endsWith('ListAllAnchors')) {
         if (failure) throw failure
-        return structuredClone(anchors) as T
+        const list = structuredClone(anchors)
+        await answers.shift()
+        return list as T
       }
+      if (method.endsWith('GetActiveProject')) return project as T
       if (method.endsWith('GetInspectorSchema')) return [] as T
       return 2 as T
     },
@@ -328,6 +336,57 @@ describe('the anchors store', () => {
     workspace.manifest = { ...workspace.manifest!, tree: [chapter('n1', 'One')] }
     await wait()
     expect(reads()).toBe(5)
+  })
+
+  /** Makes the next read of the list wait until the function is called. */
+  const hold = () => {
+    let release!: () => void
+    answers.push(new Promise((resolve) => (release = resolve)))
+    return async () => {
+      release()
+      await flushPromises()
+    }
+  }
+
+  it('keeps the newer list when the answer to an older read comes later', async () => {
+    await open()
+    const store = useAnchorsStore()
+    const [first, second] = [hold(), hold()]
+    void store.load()
+    anchors = anchors.slice(0, 1)
+    void store.load()
+    await second()
+    expect(store.list).toHaveLength(1)
+    await first()
+    expect(store.list).toHaveLength(1)
+  })
+
+  it('forgets the list, and a read in progress, when the project changes', async () => {
+    await open()
+    const store = useAnchorsStore()
+    const workspace = useWorkspaceStore()
+    const change = async (projectId: string) => {
+      project = { ...workspace.manifest!, projectId }
+      await workspace.init()
+      expect(workspace.manifest?.projectId).toBe(projectId)
+    }
+    await store.load()
+    expect(store.list).not.toBeNull()
+    await change('p2')
+    expect(store.list).toBeNull()
+    const answer = hold()
+    void store.load()
+    await change('p3')
+    await answer()
+    expect(store.list).toBeNull()
+  })
+
+  it('saves what was typed before it reads the list again', async () => {
+    await open()
+    editor.commands.insertContentAt(1, 'New ')
+    calls = []
+    await useAnchorsStore().refresh()
+    expect(calls).toEqual(['SaveNodeDocument', 'ListAllAnchors'])
   })
 
   it('finds the anchors that Go finds', () => {
