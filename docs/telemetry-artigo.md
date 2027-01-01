@@ -28,6 +28,38 @@ with SCAD. Newest batch first. Update it at the end of every batch, in a few lin
 
 ## Batches
 
+### Batch 77: 2027-01-01 (12:51 to 13:07), comments of the author
+- **PRs:** #391 (1 code; +859 / -45)
+- **Cards closed:** LW-344; new: LW-345, LW-346 (from the review)
+- **Decisions:** the user approved the card, proposed by the agent: after batch 76 the annotations panel had nothing to show. The
+  agent made the other choices, listed in the PR
+- **Challenges and reviews:** #391 was approved at the first review.
+  - Reading the Go validation before writing the card showed that deleting text with a comment would have made every later save of
+    the chapter fail. That became a condition of the card.
+  - It also fixes three findings of the review of #390, one of them a regression: Undo went one letter at a time in a second pane.
+  - 45 mutations by the author: five survived at first and led to better tests; one of them showed a real case. The reviewer tried
+    13, and all were caught.
+  - The reviewer found two ways to lose a changed comment that is not saved yet (LW-345), and that a comment between two hyphens
+    changes the exported book (LW-346).
+- **Effort:** about 16 min of wall-clock time; 1 human prompt; 39 API calls since batch 76; output 73 k / cache write 0.24 M /
+  cache read 8.1 M
+- **Not verified:** a PDF of a chapter with comments; the dark theme by eye; a real detached window; Windows and macOS by hand;
+  macOS on main for #391 when this was written (it passed on the PR)
+
+### Batch 76: 2026-12-29 (17:34 to 17:44) and 2027-01-01 (12:50 to 12:57), the annotations panel
+- **PRs:** #390 (1 code; +899 / -10)
+- **Cards closed:** LW-096; new: LW-343
+- **Decisions:** the user approved the card, which the agent had proposed as a new usable function. That was wrong: nothing in the
+  app made annotations yet, so the panel was empty for the user. The agent said so only after the work was done
+- **Challenges and reviews:** #390 was approved at the first review.
+  - Only the real app showed that Accept right after typing was refused: the last keys arrive while the first save runs.
+  - 29 mutations by the author: two survived at first. The reviewer tried 16 and three survived; batch 77 added the tests.
+  - The reviewer found a regression with two panes, fixed in batch 77.
+- **Effort:** about 17 min of wall-clock time in two parts, with a pause of three days between them; 2 human prompts; 34 API calls
+  since batch 75; output 59 k / cache write 0.67 M / cache read 6.7 M. Batch 77 began during the review: the agent's calls after
+  12:51 count there, and the reviewer's calls until the merge count here
+- **Not verified:** a real plugin; the light theme by eye (seen in batch 77); Windows and macOS by hand
+
 ### Batch 75: 2026-12-29 (17:18 to 17:32), a save cut off when quitting on Windows
 - **PRs:** #388 (1 code; +26 / -20)
 - **Cards closed:** LW-341 (priority); new: LW-342 (from the review)
