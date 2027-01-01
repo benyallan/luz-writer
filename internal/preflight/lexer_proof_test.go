@@ -7,13 +7,14 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/benyallan/luz-writer/internal/preflight"
 )
 
-// proofOptionals is the number of random inputs with optional arguments.
+// proofOptionals is the number of random inputs of each later generator.
 const proofOptionals = 200
 
 // proofArgs are the starts of the braced groups that the proof puts around
@@ -91,6 +92,8 @@ func proofOptional(r *rand.Rand) string {
 		body := pick("", "", "]", "[", "x")
 		if strings.HasPrefix(verb, `\verb`) {
 			body = pick("", "", "]", "[", "%", "]%", "{}")
+		} else if r.IntN(3) == 0 {
+			body = "%"
 		}
 		return verb + d + body + run() + d
 	}
@@ -116,6 +119,39 @@ func proofOptional(r *rand.Rand) string {
 	return b.String()
 }
 
+// proofPercent returns a random document body with a percent sign in inline
+// verbatim forms, at depth 0, in groups and in arguments (LW-349).
+func proofPercent(r *rand.Rand) string {
+	var b strings.Builder
+	probe := byte('a')
+	pick := func(s ...string) string { return s[r.IntN(len(s))] }
+	run := func() string {
+		probe++
+		return `\p` + string(probe-1) + " "
+	}
+	for range 2 + r.IntN(4) {
+		open, end := "", ""
+		switch r.IntN(6) {
+		case 0:
+			open, end = pick("{", `{\small `, `{}{`, `a {{\bfseries `), "}"
+			end = strings.Repeat("}", strings.Count(open, "{")-strings.Count(open, "}"))
+		case 1:
+			open, end = pick(`\textbf{`, `\mbox{`, `\parbox{5cm}{`, `{\textbf{a}`), pick("}", "\n}")
+		}
+		d := pick("|", "+", "!")
+		form := pick(`\verb`, `\verb*`, `\lstinline`, `\lstinline[]`, `\Verb`, `\Verb*`, `\mintinline{tex}`, `\url`, `\path`, `\nolinkurl`)
+		arg := pick("%", "50%", "%a", "a%b") + pick("", run()) + d
+		if strings.HasSuffix(form, "url") || strings.Contains(form, "l") && !strings.Contains(form, "verb") && r.IntN(2) == 0 { // hyperref wants braces
+			arg, d = pick("%", "50%", "{%}")+"}", "{"
+		}
+		b.WriteString(open + form + d + arg + pick("", " ", run()) + end + " " + run() + pick("", "", "% c\n", "\n"))
+		if probe > 'u' {
+			break
+		}
+	}
+	return b.String()
+}
+
 // TestLex_TeXProof compares Lex with real engines (LW-117): every probe that
 // TeX runs, also before it stops at an error, must be a Command of Lex. It
 // needs pdflatex and lualatex and runs only with LUZ_TEX_PROOF=1.
@@ -128,7 +164,7 @@ func TestLex_TeXProof(t *testing.T) {
 		`\textbf{\verb|\pa|}`, `\mbox{\verb|\pa|}`, `\footnote{\verb|\pa|}`,
 		`\textbf{\verb*|\pa|}`, `\textbf{\mbox{\verb+\pa+}}`,
 	}
-	for _, tt := range optionalRuns {
+	for _, tt := range slices.Concat(optionalRuns, percentRuns) {
 		inputs = append(inputs, tt.src)
 	}
 	fixed := len(inputs)
@@ -138,6 +174,10 @@ func TestLex_TeXProof(t *testing.T) {
 	r = rand.New(rand.NewPCG(322, 1))
 	for range proofOptionals {
 		inputs = append(inputs, proofOptional(r))
+	}
+	r = rand.New(rand.NewPCG(349, 1))
+	for range proofOptionals {
+		inputs = append(inputs, proofPercent(r))
 	}
 	ranRe := regexp.MustCompile(`PROBE-([a-z])`)
 	var defs strings.Builder
@@ -153,7 +193,7 @@ func TestLex_TeXProof(t *testing.T) {
 			t.Run(fmt.Sprintf("%s_%d", engine, i), func(t *testing.T) {
 				t.Parallel()
 				dir := t.TempDir()
-				doc := "\\documentclass{article}\n\\usepackage{listings,fancyvrb}\n\\usepackage[draft]{minted}\n\\newtheorem{thm}{T}\n" + defs.String() + "\\begin{document}\n" + src + "\n\\end{document}\n"
+				doc := "\\documentclass{article}\n\\usepackage{listings,fancyvrb}\n\\usepackage[draft]{minted}\n\\usepackage{hyperref}\n\\newtheorem{thm}{T}\n" + defs.String() + "\\begin{document}\n" + src + "\n\\end{document}\n"
 				if err := os.WriteFile(filepath.Join(dir, "main.tex"), []byte(doc), 0o600); err != nil {
 					t.Fatal(err)
 				}

@@ -26,6 +26,9 @@ var longLineInputs = []struct {
 	{"optional arguments with verb, never closed", `\x[\verb||`, 56_000},
 	{"optional arguments with a percent sign", `\x[\verb|%|]`, 46_700},
 	{"nested optional arguments", strings.Repeat(`\x[\verb||`, 400) + "]", 138},
+	{"inline forms, never closed", `\lstinline[{`, 46_700},
+	{"inline forms closed at the end", strings.Repeat(`\url{%`, 700) + "}", 134},
+	{"inline forms", `\mintinline{x}|%|`, 33_000},
 	{"optional arguments with verb", `\x[\verb|]|]`, 46_700},
 	{"lstlisting options spanning lines", "\\begin{lstlisting}[\n", 28_000},
 }
