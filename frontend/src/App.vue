@@ -2,7 +2,7 @@
 // App root: theme tokens + shell. With no project open the workspace shows the welcome screen;
 // with one open it shows the tab layout. Bridge errors surface as a dismissible toast.
 import './styles/theme.css'
-import { computed, nextTick, onMounted, onUnmounted, provide, shallowRef, useTemplateRef, watch } from 'vue'
+import { computed, defineAsyncComponent, nextTick, onMounted, onUnmounted, provide, ref, shallowRef, useTemplateRef, watch } from 'vue'
 import { wailsAppLifecycle } from './bridge'
 import AppShell from './components/shell/AppShell.vue'
 import StatusBar from './components/shell/StatusBar.vue'
@@ -26,6 +26,8 @@ import { modalOpen, modalsCovered } from './lifecycle/modals'
 import { settingsSaved, unsavedSettings } from './lifecycle/unsavedSettings'
 
 registerTabKinds()
+
+const AboutDialog = defineAsyncComponent(() => import('./components/shell/AboutDialog.vue')) // its texts are long
 
 const workspace = useWorkspaceStore()
 const layout = useLayoutStore()
@@ -57,6 +59,14 @@ function closeSettings(): void {
 function openProfilesFromSettings(): void {
   settingsButton.value = null
   openExportProfiles()
+}
+
+const aboutOpen = ref(false)
+const aboutButton = useTemplateRef<HTMLElement>('aboutButton')
+
+function closeAbout(): void {
+  aboutOpen.value = false
+  void nextTick(() => aboutButton.value?.focus()) // no longer inert
 }
 
 const welcome = useTemplateRef<InstanceType<typeof WelcomeScreen>>('welcome')
@@ -175,6 +185,15 @@ onUnmounted(() => closeGuard.value?.uninstall())
                 Close project
               </button>
             </template>
+            <button
+              ref="aboutButton"
+              type="button"
+              class="luz-status-button"
+              data-testid="luz-open-about"
+              @click="aboutOpen = true"
+            >
+              About
+            </button>
           </template>
         </StatusBar>
       </template>
@@ -184,6 +203,11 @@ onUnmounted(() => closeGuard.value?.uninstall())
       v-if="settingsOpen"
       @close="closeSettings"
       @profiles="openProfilesFromSettings"
+    />
+
+    <AboutDialog
+      v-if="aboutOpen"
+      @close="closeAbout"
     />
 
     <ErrorToast :inert="unsavedTexts.length > 0 || undefined" />

@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import { createPinia, getActivePinia, setActivePinia } from 'pinia'
@@ -251,6 +253,42 @@ describe('App', () => {
     } finally {
       wrapper.unmount()
       vi.unstubAllGlobals()
+    }
+  })
+
+  it('shows the license texts of this build, with or without a project (LW-324)', async () => {
+    modalsCovered.value = false // an earlier test ended while it quit
+    let open = false
+    setTransport({
+      call: async <T>(method: string) => {
+        if (method.endsWith('GetActiveProject') && open) return { projectId: 'p', title: 'Book', tree: [], compositions: [], exportProfiles: [] } as T
+        if (method.endsWith('LoadWorkspaceSession')) return null as T
+        throw { code: 'ERR_NO_ACTIVE_PROJECT', message: 'none' }
+      },
+      on: () => () => {},
+    })
+    for (open of [false, true]) {
+      const wrapper = mount(App, { attachTo: document.body, global: { plugins: [createPinia()] } })
+      const at = (id: string) => document.querySelector<HTMLElement>(`[data-testid="${id}"]`)
+      try {
+        await flushPromises()
+        expect(at('luz-welcome') === null).toBe(open)
+        at('luz-open-about')!.click()
+        await vi.waitFor(() => expect(at('luz-about-text')).not.toBeNull())
+        expect(at('luz-shell')!.hasAttribute('inert')).toBe(true)
+        expect(document.activeElement).toBe(at('luz-about-close'))
+        for (const [id, file] of [['notice', 'NOTICE'], ['license', 'LICENSE'], ['third-party', 'THIRD_PARTY_NOTICES.md']] as const) {
+          at(`luz-about-${id}`)!.click()
+          await flushPromises()
+          expect(at('luz-about-text')!.textContent === readFileSync(resolve(import.meta.dirname, '../../..', file), 'utf8')).toBe(true)
+        }
+        window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
+        await flushPromises()
+        expect(at('luz-about-text')).toBeNull()
+        expect(document.activeElement).toBe(at('luz-open-about'))
+      } finally {
+        wrapper.unmount()
+      }
     }
   })
 

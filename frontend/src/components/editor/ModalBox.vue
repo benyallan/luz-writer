@@ -1,10 +1,10 @@
 <script setup lang="ts">
-// A dialog of a pane, in front of the whole window (which is inert meanwhile: lifecycle/modals.ts).
+// A dialog of a pane (or of the app: AboutDialog), in front of the whole window (which is inert meanwhile: lifecycle/modals.ts).
 // Escape closes it, and it starts at its [data-autofocus] control.
 import { onBeforeUnmount, onMounted, useId, useTemplateRef } from 'vue'
 import { modalsCovered, openModals } from '../../lifecycle/modals'
 
-defineProps<{ title: string }>()
+defineProps<{ title: string; wide?: boolean }>()
 const emit = defineEmits<{ close: [] }>()
 defineSlots<{ default?: () => unknown }>()
 
@@ -38,6 +38,7 @@ onBeforeUnmount(() => {
       <div
         ref="box"
         class="luz-modal__box"
+        :class="{ 'luz-modal__box--wide': wide }"
         role="dialog"
         aria-modal="true"
         :aria-labelledby="titleId"
@@ -79,6 +80,10 @@ onBeforeUnmount(() => {
   color: var(--luz-fg);
   font-size: 13px;
   box-shadow: 0 8px 32px rgb(0 0 0 / 40%);
+}
+
+.luz-modal__box--wide {
+  width: 760px;
 }
 
 .luz-modal__box h2 {
