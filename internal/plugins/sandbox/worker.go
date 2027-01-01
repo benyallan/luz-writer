@@ -57,7 +57,7 @@ func RunWorkerIfRequested() {
 		os.Exit(0) // the app has closed the pipe, or is gone
 	}()
 	w.newVM()
-	w.send(frame{Kind: kindReady})
+	_ = w.send(frame{Kind: kindReady})
 	for f := range w.jobs {
 		w.run(f)
 	}
@@ -102,15 +102,20 @@ func (w *worker) read(in io.Reader) {
 	}
 }
 
-func (w *worker) send(f frame) {
+// send returns an error when f cannot be sent because of a value of the script in it.
+func (w *worker) send(f frame) error {
 	b, err := encodeFrame(f)
-	if err == nil {
-		_, err = w.out.Write(b)
+	switch {
+	case err == errFrameTooLarge:
+		return err
+	case err != nil: // the values come from JSON.stringify, so nothing else can be wrong with them
+		return errTooDeep
 	}
-	if err != nil {
+	if _, err := w.out.Write(b); err != nil {
 		fmt.Fprintln(os.Stderr, "sandbox: send:", err)
 		os.Exit(1)
 	}
+	return nil
 }
 
 // interrupt stops the job id, if it still runs.
@@ -154,7 +159,9 @@ func (w *worker) run(f frame) {
 	if err != nil {
 		done.Value, done.Error = nil, toErrorFrame(err)
 	}
-	w.send(done)
+	if err := w.send(done); err != nil {
+		_ = w.send(frame{Kind: kindDone, Error: toErrorFrame(err)})
+	}
 }
 
 // watchMemory interrupts the job once the heap is too large, which gives the script an error. When the
@@ -241,7 +248,7 @@ func (w *worker) hostFunction(namespace, method string) func(goja.FunctionCall) 
 		case *hostError:
 			panic(w.vm.NewGoError(err))
 		default:
-			if err == errFrameTooLarge {
+			if err == errFrameTooLarge || err == errTooDeep {
 				panic(w.vm.NewGoError(err))
 			}
 			panic(err) // an interrupt
@@ -265,7 +272,9 @@ func (w *worker) askHost(namespace, method string, args []goja.Value) (goja.Valu
 			return nil, errFrameTooLarge
 		}
 	}
-	w.send(f)
+	if err := w.send(f); err != nil {
+		return nil, err
+	}
 	r := <-w.replies
 	if r.Error != nil {
 		return nil, &hostError{number: r.Error.Host, message: r.Error.Message}

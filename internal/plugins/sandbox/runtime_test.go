@@ -263,7 +263,6 @@ func TestRuntime_ForgedGoError(t *testing.T) {
 
 // TestRuntime_Limits: whatever the script does, the call ends. The next one works, unless it was memory.
 func TestRuntime_Limits(t *testing.T) {
-	t.Parallel()
 	for _, tc := range []struct {
 		name, body string
 		want       error
@@ -282,10 +281,9 @@ func TestRuntime_Limits(t *testing.T) {
 		{"memory", `const a = []; for(;;) a.push("x".repeat(1e5) + a.length)`, ErrMemory},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
 			limits := Limits{CallTimeout: 300 * time.Millisecond}
 			if tc.want == ErrMemory {
-				limits = Limits{CallTimeout: 20 * time.Second, MaxMemoryHint: 64 << 20}
+				limits = Limits{CallTimeout: time.Minute, MaxMemoryHint: 16 << 20}
 			}
 			r := start(t, `var after = false; function f() { `+tc.body+` } function state() { return after }`, limits)
 			if _, err := r.Call(context.Background(), "f"); !errors.Is(err, tc.want) {
@@ -294,6 +292,9 @@ func TestRuntime_Limits(t *testing.T) {
 			if tc.want == ErrMemory {
 				if _, err := r.Call(context.Background(), "state"); !errors.Is(err, ErrClosed) {
 					t.Errorf("the next call: %v", err)
+				}
+				if text := r.stderr.text(); text != "" && !raceEnabled {
+					t.Errorf("the process crashed before the script was stopped: %s", text)
 				}
 				return
 			}
@@ -306,7 +307,6 @@ func TestRuntime_Limits(t *testing.T) {
 
 // TestRuntime_SlowRegexp: one search ends by itself, as an interrupt does not reach it.
 func TestRuntime_SlowRegexp(t *testing.T) {
-	t.Parallel()
 	r := start(t, `function f() { return /^(a+)+$/.test("a".repeat(40) + "!") }`, Limits{})
 	_, err := r.Call(context.Background(), "f")
 	var se *ScriptError
@@ -435,7 +435,6 @@ func TestRuntime_Close(t *testing.T) {
 
 // TestRuntime_StuckIsGivenUp: a function of the app that does not return cannot be interrupted.
 func TestRuntime_StuckIsGivenUp(t *testing.T) {
-	t.Parallel()
 	release := make(chan struct{})
 	defer close(release)
 	r := start(t, `function stuck() { luz.a.do() } function f() {}`, Limits{CallTimeout: 50 * time.Millisecond},
@@ -468,6 +467,9 @@ func TestRuntime_Methods(t *testing.T) {
 		function echo() { return luz.a.echo(1, undefined, { a: "<é>" }) }
 		function none() { return typeof luz.a.none() }
 		function second() { try { luz.a.panic() } catch (e) {} luz.a.fail() }
+		let kept
+		function keep() { try { luz.a.fail() } catch (e) { kept = e } }
+		function again() { try { luz.a.panic() } catch (e) {} throw kept }
 		function text(name) { try { luz.a[name]() } catch (e) { return String(e) } }
 		function wait() { try { luz.a.wait() } catch (e) {} return 1 }
 		function cyclic() { const o = {}; o.o = o; luz.a.echo(o) }
@@ -482,6 +484,10 @@ func TestRuntime_Methods(t *testing.T) {
 	}
 	if _, err := r.Call(context.Background(), "second"); !errors.Is(err, boom) {
 		t.Errorf("the second error of a call: %v", err)
+	}
+	call(t, r, "keep")
+	if _, err := r.Call(context.Background(), "again"); err == nil || errors.Unwrap(err) != nil {
+		t.Errorf("an error of an earlier call has the cause %v", errors.Unwrap(err))
 	}
 	for name, want := range map[string]string{"panic": "internal error", "fail": "boom", "chan": "unsupported type"} {
 		if got := fmt.Sprint(call(t, r, "text", name)); !strings.Contains(got, want) {
@@ -516,7 +522,6 @@ func TestRuntime_Methods(t *testing.T) {
 
 // TestRuntime_CrashEndsOnlyThePlugin: Go cannot recover from any of these.
 func TestRuntime_CrashEndsOnlyThePlugin(t *testing.T) {
-	t.Parallel()
 	for name, tc := range map[string]struct {
 		body     string
 		want     error
@@ -531,7 +536,11 @@ func TestRuntime_CrashEndsOnlyThePlugin(t *testing.T) {
 			continue
 		}
 		t.Run(name, func(t *testing.T) {
-			r := start(t, `function f() { `+tc.body+` }`, Limits{CallTimeout: 20 * time.Second, MaxMemoryHint: 64 << 20})
+			limits := Limits{CallTimeout: time.Minute}
+			if tc.want == ErrMemory {
+				limits.MaxMemoryHint = 16 << 20 // the less there is to fill, the sooner it ends
+			}
+			r := start(t, `function f() { `+tc.body+` }`, limits)
 			if _, err := r.Call(context.Background(), "f"); !errors.Is(err, tc.want) && !(raceEnabled && errors.Is(err, ErrCrashed)) {
 				t.Errorf("err = %v, want %v", err, tc.want)
 			}
@@ -581,8 +590,21 @@ func TestRuntime_TwoRequestsAtOnce(t *testing.T) {
 	}
 }
 
+func TestRuntime_TooDeep(t *testing.T) {
+	r := start(t, `
+		function deep() { let a = []; for (let i = 0; i < 10500; i++) a = [a]; return a }
+		function g() { luz.a.do(deep()) }
+		function fine() { return 1 }`, Limits{CallTimeout: time.Minute}, namespace("a", plugins.PermWorkspaceRead, nothing))
+	if _, err := r.Call(context.Background(), "deep"); !errors.Is(err, errTooDeep) {
+		t.Errorf("result: %v", err)
+	}
+	if _, err := r.Call(context.Background(), "g"); err == nil || !strings.Contains(err.Error(), errTooDeep.Error()) {
+		t.Errorf("argument of a method: %v", err)
+	}
+	call(t, r, "fine")
+}
+
 func TestRuntime_TooLarge(t *testing.T) {
-	t.Parallel()
 	r := start(t, `function f(x) { return x === undefined ? "x".repeat(2e7) : 1 } function g() { luz.a.do("x".repeat(2e7)) }`,
 		Limits{CallTimeout: time.Minute}, namespace("a", plugins.PermWorkspaceRead, nothing))
 	if _, err := r.Call(context.Background(), "f", strings.Repeat("x", maxFrameBytes)); !errors.Is(err, errFrameTooLarge) {

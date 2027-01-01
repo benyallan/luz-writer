@@ -99,12 +99,13 @@ type Runtime struct {
 
 	cmd    *exec.Cmd
 	in     io.WriteCloser
-	out    chan []byte // frames to the worker; never full, as the two take turns
+	out    chan []byte // frames to the worker; not full as long as the two take turns
 	frames chan frame  // from the worker
 	stderr tail
 
 	turn   chan struct{} // holds one value while a job runs
-	lastID uint64        // of a job; only for the one that has the turn
+	lastID uint64        // of a job; this and the next are only for the one that has the turn
+	errors int           // how many errors the methods returned; the script may throw one again later
 
 	stopOnce sync.Once
 	stopped  chan struct{} // closed by Close
@@ -222,13 +223,19 @@ func (r *Runtime) read(out io.Reader) {
 	}
 }
 
-// send gives f to the process. It does not wait for it, so the limits hold while it is written.
+// send gives f to the process. It does not wait for it, so the limits hold while it is written. A
+// process that does not read is ended.
 func (r *Runtime) send(f frame) error {
 	b, err := encodeFrame(f)
-	if err == nil {
-		r.out <- b
+	if err != nil {
+		return err
 	}
-	return err
+	select {
+	case r.out <- b:
+	default:
+		r.Close()
+	}
+	return nil
 }
 
 // Call runs the global function fn of the script. args and the result pass through JSON; undefined is
@@ -308,9 +315,9 @@ func (r *Runtime) do(ctx context.Context, f frame) (json.RawMessage, error) {
 	defer timeout.Stop()
 	var (
 		replies  = make(chan reply, 1)
-		asking   bool    // a method runs
-		errs     []error // of the methods, by number
-		cause    error   // why the job was cancelled
+		asking   bool              // a method runs
+		errs     = map[int]error{} // of the methods, by number
+		cause    error             // why the job was cancelled
 		giveUp   <-chan time.Time
 		ctxEnded = ctx.Done()
 	)
@@ -349,8 +356,9 @@ func (r *Runtime) do(ctx context.Context, f frame) (json.RawMessage, error) {
 				err = errFrameTooLarge
 			}
 			if err != nil {
-				errs = append(errs, err)
-				out.Value, out.Error = nil, &errorFrame{Message: cut(err.Error()), Host: len(errs)}
+				r.errors++
+				errs[r.errors] = err
+				out.Value, out.Error = nil, &errorFrame{Message: cut(err.Error()), Host: r.errors}
 			}
 			_ = r.send(out) // it is small enough
 		case <-timeout.C:
@@ -390,7 +398,7 @@ func (r *Runtime) runMethod(ctx context.Context, f frame) (out reply) {
 }
 
 // jobError is the error of a job that ended with e, after it was cancelled for cause, if that is set.
-func (r *Runtime) jobError(e *errorFrame, cause error, errs []error) error {
+func (r *Runtime) jobError(e *errorFrame, cause error, errs map[int]error) error {
 	if e == nil {
 		return nil
 	}
@@ -399,11 +407,7 @@ func (r *Runtime) jobError(e *errorFrame, cause error, errs []error) error {
 	} else if err != nil {
 		return err
 	}
-	s := &ScriptError{Message: e.Message, Stack: e.Stack}
-	if e.Host > 0 && e.Host <= len(errs) {
-		s.cause = errs[e.Host-1]
-	}
-	return s
+	return &ScriptError{Message: e.Message, Stack: e.Stack, cause: errs[e.Host]}
 }
 
 // crashed is the error of the job during which the process ended or the runtime was closed.

@@ -12,7 +12,11 @@ import (
 // maxFrameBytes bounds one frame, and so the arguments and the result of a call.
 const maxFrameBytes = 32 << 20
 
-var errFrameTooLarge = fmt.Errorf("sandbox: more than %d MiB in one message", maxFrameBytes>>20)
+var (
+	errFrameTooLarge = fmt.Errorf("sandbox: more than %d MiB in one message", maxFrameBytes>>20)
+	// errTooDeep: encoding/json refuses more than 10000 levels.
+	errTooDeep = errors.New("sandbox: a value is nested too deep")
+)
 
 // The kinds of frames. The app runs one job at a time: it sends start or call, answers each host frame
 // with a reply, and waits for done. cancel may come at any time.
@@ -49,14 +53,14 @@ type errorFrame struct {
 	Code    string `json:"code,omitempty"`
 	Message string `json:"message,omitempty"`
 	Stack   string `json:"stack,omitempty"`
-	// Host is the number of the error of a Method, from 1: in a reply that of the error, and in done
+	// Host is the number of the error of a Method, from 1 and never used twice: in a reply that of the error, and in done
 	// that of the one that the script did not catch.
 	Host int `json:"host,omitempty"`
 }
 
 var codes = map[string]error{
 	"cancelled": errCancelled, "memory": ErrMemory, "stack": ErrStackDepth, "no-function": ErrNoFunction, "pending": ErrPending,
-	"too-large": errFrameTooLarge,
+	"too-large": errFrameTooLarge, "too-deep": errTooDeep,
 }
 
 // errCancelled is the error of a job after a cancel frame. The app knows why it sent it.

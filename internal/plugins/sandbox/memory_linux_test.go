@@ -1,11 +1,15 @@
 package sandbox
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"regexp"
 	"strconv"
+	"strings"
+	"syscall"
 	"testing"
+	"time"
 )
 
 // TestRuntime_MemoryLimit: the process must have the limit before the script runs. A kernel may also
@@ -25,5 +29,30 @@ func TestRuntime_MemoryLimit(t *testing.T) {
 		if got, _ := strconv.ParseUint(string(v), 10, 64); got < least || got > least+(4<<30) {
 			t.Errorf("limit %s, want %d and what the process used before", v, least)
 		}
+	}
+}
+
+// TestRuntime_ProcessThatDoesNotRead must not block the app.
+func TestRuntime_ProcessThatDoesNotRead(t *testing.T) {
+	r := start(t, "", Limits{})
+	if err := r.cmd.Process.Signal(syscall.SIGSTOP); err != nil {
+		t.Fatal(err)
+	}
+	sent := make(chan struct{})
+	go func() {
+		defer close(sent)
+		for range cap(r.out) + 2 { // the first one fills the pipe
+			_ = r.send(frame{Kind: kindReply, Value: json.RawMessage(`"` + strings.Repeat("x", 1<<20) + `"`)})
+		}
+	}()
+	select {
+	case <-sent:
+	case <-time.After(10 * time.Second):
+		t.Fatal("send blocks")
+	}
+	select {
+	case <-r.exited:
+	case <-time.After(10 * time.Second):
+		t.Error("the process is still there")
 	}
 }
