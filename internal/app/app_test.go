@@ -486,7 +486,7 @@ func TestTerminate_DoesNotWaitForTheAuthor(t *testing.T) {
 	}
 }
 
-// LW-281: Wails cannot quit while the folder dialog is open, so SIGTERM shuts the app down and ends
+// LW-281, LW-287: Wails cannot quit while the folder dialog is open, so the app shuts down and ends
 // the process itself, once the window has saved.
 func TestTerminate_WithTheFolderDialogOpen(t *testing.T) {
 	ctx := context.Background()
@@ -520,16 +520,12 @@ func TestTerminate_WithTheFolderDialogOpen(t *testing.T) {
 			}
 		})
 	}
-	t.Run("the author closed the app before", func(t *testing.T) {
+	t.Run("the author quits", func(t *testing.T) {
 		w, exits, _ := open(t)
 		w.OnBeforeClose(ctx)
 		w.answer[CloseReadyEvent]()
-		if *exits != 0 || w.quits != 1 {
-			t.Fatalf("ended %d times, quit %d times, want 0 and 1: nobody asked to end at once", *exits, w.quits)
-		}
-		w.Terminate()
-		if *exits != 1 {
-			t.Fatalf("process ended %d times, want 1", *exits)
+		if *exits != 1 || w.quits != 0 {
+			t.Fatalf("ended %d times, quit %d times, want 1 and 0", *exits, w.quits)
 		}
 	})
 	t.Run("dialog closed again", func(t *testing.T) {
@@ -547,6 +543,27 @@ func TestTerminate_WithTheFolderDialogOpen(t *testing.T) {
 		w.Terminate()
 		if dir, err := w.pickDirectory("Open project"); dir != "" || err != nil {
 			t.Fatalf("pickDirectory = %q, %v, want a cancelled dialog", dir, err)
+		}
+	})
+	t.Run("the author quits and the window has answered: no dialog opens any more", func(t *testing.T) {
+		w := newCloseWindow(t)
+		opened := 0
+		w.dialog = func(context.Context, string) (string, error) { opened++; return "x", nil }
+		w.OnBeforeClose(ctx)
+		if dir, err := w.pickDirectory("Open project"); dir != "x" || err != nil {
+			t.Fatalf("pickDirectory = %q, %v before the answer, which may be to stay open", dir, err)
+		}
+		w.answer[CloseReadyEvent]()
+		if dir, err := w.pickDirectory("Open project"); dir != "" || err != nil || opened != 1 {
+			t.Fatalf("pickDirectory = %q, %v, want a cancelled dialog", dir, err)
+		}
+	})
+	t.Run("the author quits, and the window stays open", func(t *testing.T) {
+		w, exits, _ := open(t)
+		w.OnBeforeClose(ctx)
+		w.answer[CloseHeldEvent]()
+		if *exits != 0 || w.quits != 0 {
+			t.Fatalf("ended %d times, quit %d times, want none", *exits, w.quits)
 		}
 	})
 }
