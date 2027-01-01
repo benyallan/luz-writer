@@ -27,12 +27,13 @@ var (
 	errTooMany = fmt.Errorf("sandbox: more than %d values in a result, or %d arguments of a method", maxValues, maxArgs)
 )
 
-// The kinds of frames. The app runs one job at a time: it sends start or call, answers each host frame
+// The kinds of frames. The app runs one job at a time: it sends start, call or emit, answers each host frame
 // with a reply, and waits for done. cancel may come at any time.
 const (
 	kindReady  = "ready"  // worker: it runs, and waits for start
 	kindStart  = "start"  // app: Start
 	kindCall   = "call"   // app: Name is the function, and Args are its arguments
+	kindEmit   = "emit"   // app: Args are for the callbacks of the event luz.Name.Method
 	kindCancel = "cancel" // app: interrupt the job ID
 	kindHost   = "host"   // worker: the script calls luz.Name.Method(Args)
 	kindReply  = "reply"  // app: Value, or Error
@@ -42,7 +43,7 @@ const (
 // frame is one message: its length in 4 bytes, big endian, and then this as JSON.
 type frame struct {
 	Kind   string            `json:"kind"`
-	ID     uint64            `json:"id,omitempty"` // of the job, in start, call and cancel
+	ID     uint64            `json:"id,omitempty"` // of the job, in start, call, emit and cancel
 	Name   string            `json:"name,omitempty"`
 	Method string            `json:"method,omitempty"`
 	Args   []json.RawMessage `json:"args,omitempty"`
@@ -54,6 +55,7 @@ type frame struct {
 type startFrame struct {
 	Source     string              `json:"source"`
 	Namespaces map[string][]string `json:"namespaces"` // the methods by namespace
+	Events     map[string][]string `json:"events"`     // the same for events
 	MaxMemory  uint64              `json:"maxMemory"`
 }
 

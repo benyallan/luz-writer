@@ -317,6 +317,8 @@ func TestRunBatchExport_ReturnsImmediatelyAndEmitsInOrder(t *testing.T) {
 	release := make(chan struct{})
 	h := newHarness(t, &fakePipeline{release: release}, fakeManifest(profile(tProfA, "print", true)), tBatch1)
 
+	heard := make(chan exporter.BuildCompletedEvent, 1)
+	OnBuildCompleted(h.b, func(ev exporter.BuildCompletedEvent) { heard <- ev })
 	id, err := h.b.RunBatchExport([]string{tProfA})
 	if err != nil {
 		t.Fatalf("RunBatchExport: %v", err)
@@ -353,6 +355,9 @@ func TestRunBatchExport_ReturnsImmediatelyAndEmitsInOrder(t *testing.T) {
 	ev := h.rec.waitFor(t, events.TopicExportCompleted, 1)[0].Payload.(exporter.BuildCompletedEvent)
 	if ev.ProfileID != tProfA || ev.ProjectID != tProject || ev.PageCount != 3 {
 		t.Fatalf("completed event = %+v", ev)
+	}
+	if got := <-heard; !reflect.DeepEqual(got, ev) { // called before the batch ends
+		t.Errorf("OnBuildCompleted got %+v", got)
 	}
 }
 

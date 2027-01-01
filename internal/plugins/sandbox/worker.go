@@ -1,6 +1,7 @@
 package sandbox
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -51,7 +52,7 @@ func RunWorkerIfRequested() {
 	signal.Ignore(os.Interrupt) // a Ctrl+C in a terminal is for the app, which ends this process
 	debug.SetMaxStack(maxStackBytes)
 	regexp2.DefaultMatchTimeout = regexpTimeout // goja has no option for it
-	w := &worker{out: os.Stdout, jobs: make(chan frame), replies: make(chan frame)}
+	w := &worker{out: os.Stdout, jobs: make(chan frame), replies: make(chan frame), callbacks: map[string][]goja.Callable{}}
 	go func() {
 		w.read(os.Stdin)
 		os.Exit(0) // the app has closed the pipe, or is gone
@@ -75,6 +76,8 @@ type worker struct {
 	toString  goja.Callable
 	global    goja.Callable // the global of a name; reading one may run code of the script
 	goValue   goja.Callable // the value of a GoError, or undefined; the same holds
+
+	callbacks map[string][]goja.Callable // by event, see eventFunction
 
 	maxMemory uint64
 	maxTotal  uint64 // of the process
@@ -139,9 +142,12 @@ func (w *worker) run(f frame) {
 
 	var value json.RawMessage
 	var err error
-	if f.Kind == kindStart {
+	switch f.Kind {
+	case kindStart:
 		err = w.start(f.Start)
-	} else {
+	case kindEmit:
+		err = w.emit(f.Name+"."+f.Method, f.Args)
+	default:
 		value, err = w.call(f.Name, f.Args)
 	}
 
@@ -228,6 +234,11 @@ func (w *worker) start(s *startFrame) error {
 				return err
 			}
 		}
+		for _, event := range s.Events[name] {
+			if err := o.Set(event, w.eventFunction(name+"."+event)); err != nil {
+				return err
+			}
+		}
 		if err := luz.Set(name, o); err != nil {
 			return err
 		}
@@ -237,6 +248,34 @@ func (w *worker) start(s *startFrame) error {
 	}
 	_, err := w.vm.RunScript(scriptName, s.Source)
 	return w.explain(err)
+}
+
+// eventFunction is luz.<event>: it keeps the callback.
+func (w *worker) eventFunction(event string) func(goja.FunctionCall) goja.Value {
+	return func(c goja.FunctionCall) goja.Value {
+		f, ok := goja.AssertFunction(c.Argument(0))
+		if !ok {
+			panic(w.vm.NewTypeError("luz.%s needs a function", event))
+		}
+		w.callbacks[event] = append(w.callbacks[event], f)
+		return goja.Undefined()
+	}
+}
+
+// emit runs the callbacks of event. The error is the first; only one that is not an exception of the
+// script, such as an interrupt, stops it.
+func (w *worker) emit(event string, args []json.RawMessage) error {
+	var first error
+	for _, f := range w.callbacks[event] { // those added meanwhile wait for the next time
+		_, err := w.invoke(f, args)
+		if _, ok := err.(*ScriptError); err != nil && !ok && err != ErrPending {
+			return err
+		}
+		if first == nil {
+			first = err
+		}
+	}
+	return first
 }
 
 // hostError is an error of a Method, as the script sees it.
@@ -275,12 +314,16 @@ func (w *worker) askHost(namespace, method string, args []goja.Value) (goja.Valu
 	f := frame{Kind: kindHost, Name: namespace, Method: method, Args: make([]json.RawMessage, len(args))}
 	size := 0
 	for i, a := range args {
-		text, err := w.stringify(goja.Undefined(), a)
-		if err != nil {
+		if b, ok := exportBytes(a); ok {
+			if base64.StdEncoding.EncodedLen(len(b)) > maxFrameBytes/2 {
+				return nil, errFrameTooLarge
+			}
+			f.Args[i] = json.RawMessage(`{"` + bytesKey + `":"` + base64.StdEncoding.EncodeToString(b) + `"}`)
+		} else if text, err := w.stringify(goja.Undefined(), a); err != nil {
 			return nil, err
-		}
-		f.Args[i] = json.RawMessage("null")
-		if !goja.IsUndefined(text) {
+		} else if goja.IsUndefined(text) {
+			f.Args[i] = json.RawMessage("null")
+		} else {
 			f.Args[i] = json.RawMessage(text.String())
 		}
 		if size += len(f.Args[i]); size > maxFrameBytes/2 {
@@ -309,8 +352,44 @@ func (w *worker) call(fn string, args []json.RawMessage) (json.RawMessage, error
 	if !ok {
 		return nil, ErrNoFunction
 	}
+	v, err := w.invoke(f, args)
+	if err != nil {
+		return nil, err
+	}
+	text, err := w.stringify(goja.Undefined(), v)
+	if err != nil {
+		return nil, w.explain(err)
+	}
+	if goja.IsUndefined(text) {
+		return nil, nil
+	}
+	return json.RawMessage(text.String()), nil
+}
+
+// bytesKey is the only member of an object that stands for bytes, in base64 (see DecodeBytes).
+const bytesKey = "$bytes"
+
+// exportBytes returns the bytes of an ArrayBuffer, a Uint8Array or a Uint8ClampedArray, which JSON does not have.
+// One whose buffer was transferred has none.
+func exportBytes(v goja.Value) ([]byte, bool) {
+	o, ok := v.(*goja.Object)
+	if !ok {
+		return nil, false
+	}
+	switch o.ExportType() {
+	case reflect.TypeFor[[]byte]():
+		return o.Export().([]byte), true
+	case reflect.TypeFor[goja.ArrayBuffer]():
+		return o.Export().(goja.ArrayBuffer).Bytes(), true
+	}
+	return nil, false
+}
+
+// invoke calls f, and waits for its promise. The error is for the app.
+func (w *worker) invoke(f goja.Callable, args []json.RawMessage) (goja.Value, error) {
 	values := make([]goja.Value, len(args))
 	for i, a := range args {
+		var err error
 		if values[i], err = w.parse(goja.Undefined(), w.vm.ToValue(string(a))); err != nil {
 			return nil, w.explain(err)
 		}
@@ -329,14 +408,7 @@ func (w *worker) call(fn string, args []json.RawMessage) (json.RawMessage, error
 			return nil, w.scriptError(v, "", nil)
 		}
 	}
-	text, err := w.stringify(goja.Undefined(), v)
-	if err != nil {
-		return nil, w.explain(err)
-	}
-	if goja.IsUndefined(text) {
-		return nil, nil
-	}
-	return json.RawMessage(text.String()), nil
+	return v, nil
 }
 
 // explain turns an error of goja into one of this package. It may run code of the script, so it

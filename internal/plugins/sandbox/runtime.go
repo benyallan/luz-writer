@@ -51,7 +51,8 @@ const (
 	maxStderr = 4096
 )
 
-// Method is a function of a Namespace. args are the arguments of the script; undefined is null. The
+// Method is a function of a Namespace. args are the arguments of the script; undefined is null, and an
+// ArrayBuffer, Uint8Array or Uint8ClampedArray is what DecodeBytes reads. The
 // result goes back through JSON. The script gets an error as an exception with its text, and when it
 // does not catch it, errors.As finds the error in that of Runtime.Call.
 //
@@ -65,9 +66,21 @@ type Namespace struct {
 	// Permission is what the user must have approved for the namespace to exist.
 	Permission plugins.PluginPermission
 	Methods    map[string]Method
+	// Events are functions that take a callback, such as onCompleted. Runtime.Emit calls what the script
+	// gave them.
+	Events []string
 }
 
-// Limits bound a run of the script: its first run in NewRuntime, and every Call.
+// DecodeBytes returns the bytes that the script gave as an argument. ok is false for any other value.
+func DecodeBytes(arg json.RawMessage) (b []byte, ok bool) {
+	var v map[string]*[]byte
+	if json.Unmarshal(arg, &v) != nil || len(v) != 1 || v[bytesKey] == nil {
+		return nil, false
+	}
+	return *v[bytesKey], true
+}
+
+// Limits bound a run of the script: its first run in NewRuntime, and every Call and Emit.
 type Limits struct {
 	// CallTimeout is 5 s when it is zero. The time in the queue does not count, that in a Method does.
 	CallTimeout time.Duration
@@ -126,7 +139,7 @@ func NewRuntime(pluginID string, src []byte, gate *plugins.PermissionGate, ns []
 	}
 	r := &Runtime{pluginID: pluginID, gate: gate, limits: limits, mounted: map[string]Namespace{},
 		out: make(chan []byte, 8), frames: make(chan frame), turn: make(chan struct{}, 1), stopped: make(chan struct{}), exited: make(chan struct{})}
-	start := &startFrame{Source: string(src), Namespaces: map[string][]string{}, MaxMemory: uint64(limits.MaxMemoryHint)}
+	start := &startFrame{Source: string(src), Namespaces: map[string][]string{}, Events: map[string][]string{}, MaxMemory: uint64(limits.MaxMemoryHint)}
 	seen := map[string]bool{}
 	for _, n := range ns {
 		if n.Name == "" || seen[n.Name] || !n.Permission.IsKnown() {
@@ -136,6 +149,7 @@ func NewRuntime(pluginID string, src []byte, gate *plugins.PermissionGate, ns []
 		if gate.Has(pluginID, n.Permission) {
 			r.mounted[n.Name] = n
 			start.Namespaces[n.Name] = slices.Collect(maps.Keys(n.Methods))
+			start.Events[n.Name] = n.Events
 		}
 	}
 	if err := r.startProcess(); err != nil {
@@ -245,15 +259,11 @@ func (r *Runtime) send(f frame) error {
 // later call is ErrClosed, and only a new Runtime helps. A call is refused with
 // plugins.ErrPermissionDenied once the user withdraws a permission that the script started with.
 func (r *Runtime) Call(ctx context.Context, fn string, args ...any) (any, error) {
-	f := frame{Kind: kindCall, Name: fn, Args: make([]json.RawMessage, len(args))}
-	for i, a := range args {
-		b, err := marshal(a)
-		if err != nil {
-			return nil, fmt.Errorf("sandbox: argument %d of %s: %w", i+1, fn, err)
-		}
-		f.Args[i] = b
+	in, err := marshalArgs(fn, args)
+	if err != nil {
+		return nil, err
 	}
-	value, err := r.do(ctx, f)
+	value, err := r.do(ctx, frame{Kind: kindCall, Name: fn, Args: in})
 	if err != nil || value == nil {
 		return nil, err
 	}
@@ -263,6 +273,32 @@ func (r *Runtime) Call(ctx context.Context, fn string, args ...any) (any, error)
 	var out any
 	if err := json.Unmarshal(value, &out); err != nil {
 		return nil, fmt.Errorf("sandbox: result of %s: %w", fn, err)
+	}
+	return out, nil
+}
+
+// Emit calls every callback that the script gave to the event luz.<namespace>.<event>, in their order,
+// each with its own copy of args. It does nothing when the script does not have the namespace.
+//
+// All of them run within one Limits.CallTimeout. One that throws does not stop the others, but a
+// stack overflow does. The error is the first. Otherwise errors are as in Call.
+func (r *Runtime) Emit(ctx context.Context, namespace, event string, args ...any) error {
+	in, err := marshalArgs(namespace+"."+event, args)
+	if err != nil {
+		return err
+	}
+	_, err = r.do(ctx, frame{Kind: kindEmit, Name: namespace, Method: event, Args: in})
+	return err
+}
+
+func marshalArgs(of string, args []any) ([]json.RawMessage, error) {
+	out := make([]json.RawMessage, len(args))
+	for i, a := range args {
+		b, err := marshal(a)
+		if err != nil {
+			return nil, fmt.Errorf("sandbox: argument %d of %s: %w", i+1, of, err)
+		}
+		out[i] = b
 	}
 	return out, nil
 }
