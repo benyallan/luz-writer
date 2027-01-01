@@ -54,6 +54,10 @@ const (
 	// openWait is how long a window waits for its page to connect at all. A browser that has to start
 	// first takes much less.
 	openWait = 2 * time.Minute
+	// reuseWait is how long after its first use an open token that comes again closes the window. It
+	// leaves time for a browser that has to start, when another program was faster. Later, the address
+	// is just an old one.
+	reuseWait = 30 * time.Second
 )
 
 // CallHandler runs a bridge call of a companion window. method is "<Service>.<Method>", as in
@@ -76,7 +80,8 @@ type CallHandler func(ctx context.Context, method string, args json.RawMessage, 
 //     from a page of another origin. There are no CORS headers.
 //   - The WebSocket needs the token of an open window. The address of the page does not hold it, as
 //     other programs can see that address and the browser keeps it. It holds an open token, which
-//     opens one WebSocket; the page then gets the token of the window as the first message.
+//     opens one WebSocket; the page then gets the token of the window as the first message. When it
+//     comes again within reuseWait, two programs have it, and the window is closed.
 //   - The page needs one of these tokens, or the cookie that came with it before, as for a reload.
 //   - The other files need that cookie, because the browser asks for them without a token. The
 //     cookie does not open the WebSocket: browsers send cookies of 127.0.0.1 to the servers on its
@@ -92,6 +97,7 @@ type Server struct {
 	closeWait       time.Duration
 	goneWait        time.Duration
 	openWait        time.Duration
+	reuseWait       time.Duration
 	onClosed        func(windowID string)
 
 	mu      sync.Mutex
@@ -140,8 +146,9 @@ func (r *running) closeUnused() {
 
 type window struct {
 	token string
-	// openToken is in the address of the page. It is empty once it has opened the WebSocket.
+	// openToken is in the address of the page. It opens one WebSocket, at usedAt.
 	openToken string
+	usedAt    time.Time // zero before
 	// assetToken lets the page load files, and nothing else.
 	assetToken string
 	tab        json.RawMessage
@@ -169,7 +176,7 @@ func (e *HeldError) Error() string { return "companion: the window stays open: "
 func NewServer(assets fs.FS, hub *events.Hub, call CallHandler) *Server {
 	return &Server{
 		assets: assets, hub: hub, call: call, windows: map[string]*window{},
-		writeTimeout: writeTimeout, maxQueuedEvents: maxQueuedEvents, closeWait: closeWait, goneWait: goneWait, openWait: openWait,
+		writeTimeout: writeTimeout, maxQueuedEvents: maxQueuedEvents, closeWait: closeWait, goneWait: goneWait, openWait: openWait, reuseWait: reuseWait,
 		onClosed: func(string) {},
 	}
 }
@@ -413,17 +420,25 @@ func (s *Server) serve(run *running, w http.ResponseWriter, r *http.Request) {
 
 	switch r.URL.Path {
 	case "/ws":
-		if id, token, ok := s.authConnection(r); ok {
+		id, token, ok, reused := s.authConnection(r)
+		if ok {
 			s.serveWS(run, w, r, id, token)
 			return
 		}
+		if reused {
+			s.closeReused(id)
+		}
 	case "/", "/" + indexFile:
-		if id, assetToken, ok := s.authPage(r); ok {
+		id, assetToken, ok, reused := s.authPage(r)
+		if ok {
 			http.SetCookie(w, &http.Cookie{
 				Name: assetCookie + id, Value: assetToken, Path: "/", HttpOnly: true, SameSite: http.SameSiteStrictMode,
 			})
 			serveFile(w, r, s.assets, indexFile)
 			return
+		}
+		if reused {
+			s.closeReused(id)
 		}
 	default:
 		if s.authAsset(r) {
@@ -443,40 +458,59 @@ func credentials(r *http.Request) (windowID, token string) {
 	return q.Get("windowId"), token
 }
 
+// open reports whether token is the open token and has not been used.
+func (w *window) open(token string) bool { return w.usedAt.IsZero() && sameToken(token, w.openToken) }
+
+// reused reports whether token is the open token and was used less than wait ago.
+func (w *window) reused(token string, wait time.Duration) bool {
+	return !w.usedAt.IsZero() && time.Since(w.usedAt) < wait && sameToken(token, w.openToken)
+}
+
+// closeReused closes a window whose open token came a second time. Either of the two programs may be
+// the page of the author, so the one that is connected is not asked first.
+func (s *Server) closeReused(windowID string) {
+	slog.Warn("companion: the address of a window was used twice; closing it", "window", windowID)
+	s.CloseWindow(windowID)
+}
+
 // authConnection checks that r may open the WebSocket of a window. When it has the open token, which
-// then works no more, newToken is the token for the page to use from now on.
-func (s *Server) authConnection(r *http.Request) (windowID, newToken string, ok bool) {
+// then works no more, newToken is the token for the page to use from now on. reused is set when the
+// open token came again too soon.
+func (s *Server) authConnection(r *http.Request) (windowID, newToken string, ok, reused bool) {
 	windowID, token := credentials(r)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	w := s.windows[windowID]
 	switch {
 	case w == nil:
-		return "", "", false
+		return windowID, "", false, false
 	case sameToken(token, w.token):
-		return windowID, "", true
-	case w.openToken != "" && sameToken(token, w.openToken):
-		w.openToken = ""
-		return windowID, w.token, true
+		return windowID, "", true, false
+	case w.open(token):
+		w.usedAt = time.Now()
+		return windowID, w.token, true, false
 	}
-	return "", "", false
+	return windowID, "", false, w.reused(token, s.reuseWait)
 }
 
 // authPage checks that r may load the page of a window. It uses up nothing: a browser may load a page
-// more than once before it runs.
-func (s *Server) authPage(r *http.Request) (windowID, assetToken string, ok bool) {
+// more than once before it runs. reused is set when the open token came again too soon, and not from
+// the browser that has the cookie.
+func (s *Server) authPage(r *http.Request) (windowID, assetToken string, ok, reused bool) {
 	windowID, token := credentials(r)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	w := s.windows[windowID]
 	if w == nil {
-		return "", "", false
+		return windowID, "", false, false
 	}
-	if sameToken(token, w.token) || w.openToken != "" && sameToken(token, w.openToken) {
-		return windowID, w.assetToken, true
+	if sameToken(token, w.token) || w.open(token) {
+		return windowID, w.assetToken, true, false
 	}
-	c, err := r.Cookie(assetCookie + windowID)
-	return windowID, w.assetToken, err == nil && sameToken(c.Value, w.assetToken)
+	if c, err := r.Cookie(assetCookie + windowID); err == nil && sameToken(c.Value, w.assetToken) {
+		return windowID, w.assetToken, true, false
+	}
+	return windowID, "", false, w.reused(token, s.reuseWait)
 }
 
 // authAsset checks that r has the cookie of an open window.
