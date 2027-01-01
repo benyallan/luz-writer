@@ -308,7 +308,7 @@ func (r *Runtime) do(ctx context.Context, f frame) (json.RawMessage, error) {
 	defer timeout.Stop()
 	var (
 		replies  = make(chan reply, 1)
-		asking   bool // a method runs
+		asking   bool    // a method runs
 		errs     []error // of the methods, by number
 		cause    error   // why the job was cancelled
 		giveUp   <-chan time.Time
