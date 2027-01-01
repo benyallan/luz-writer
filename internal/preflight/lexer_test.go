@@ -797,6 +797,15 @@ var percentRuns = []struct{ name, src string }{
 	{"group after an argument", `\textbf{a}{\url{50%}} \pa`},
 	{"after a form across a bracket", `\LaTeX[\verb|]\emph{| x] \url{50%} \pa`},
 	{"form after a form", `\url{a}\lstinline|%| \pa`},
+	{"verbatim in a comment before the argument", "\\lstinline % \\begin{verbatim}\n|x%| \\pa"},
+	{"comments before each argument", "\\lstinline % {\n  % {\n[] % {\n|x%| \\pa"},
+	{"comment before the language", "\\mintinline % \\begin{verbatim}\n{tex}|x%| \\pa"},
+	{"comment in the options", "\\lstinline[% ] {\n] |x%| \\pa"},
+	{"comment in the options, no space", "\\lstinline[%\n]|x%| \\pa"},
+	{"percent sign as the delimiter", `\Verb% \begin{verbatim} % \pa`},
+	{"verbatim as the text of a form", `\lstinline|\begin{verbatim}| \pa`},
+	{"verb as the text of a form", `\Verb+\verb|+ \pa |`},
+	{"text color", `\textcolor{red}{a} {\url{50%}} \pa`},
 	{"form on the next line", "\\url\n{50%} \\pa"},
 }
 
@@ -812,6 +821,8 @@ func TestLex_PercentInInlineForms(t *testing.T) {
 	}
 	// A real comment: after the form, or in an argument, where TeX drops it before the form starts.
 	for _, src := range []string{
+		"\\lstinline % \\pa\n|x|", "\\lstinline[] % \\pa\n|x|", "\\lstinline[% \\pa\n]|x|", "\\lstinline[%\n]|x| % \\pa", "\\lstinline[{%]}\n}] % \\pa\n|x|", "\\mintinline % \\pa\n{c}|x|", "\\lstinline %\n|x| % \\pa",
+		`\thanks{\url{50%} \pa`, `\textcolor{red}{\url{50%} \pa`, "\\begin{lstlisting}\\textbf{\nx\n\\end{lstlisting}\\url{50%} \\pa",
 		`\lstinline|%| % \pa`, `\url{a%b} % \pa`, `\verb|%| % \pa`, `\mintinline{tex}|%| % \pa`, `\lstinline[a]|%|% \pa`,
 		`\textbf{\verb|%| \pa`, `\footnote{\url{50%} \pa`, `\section*{\url{50%} \pa`,
 		`\emph {\url{50%} \pa`, "\\footnote%c\n{\\url{50%} \\pa", `\textbf{{\verb|%| \pa`, "\\url{50%\n} % \\pa", `\LaTeX % \pa`, `\item[\url{a}] % \pa`, "\\item[\\url{a} % \\pa\n]", `\Verb*|a| % \pa`, `\section{a*}\emph{\url{50%} \pa`,
