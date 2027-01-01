@@ -4,10 +4,16 @@ import { ref } from 'vue'
 import { usePluginsStore, type CatalogEntry } from '../../stores/plugins'
 import { problemText } from './problems'
 
+const emit = defineEmits<{ installed: [id: string] }>()
 const store = usePluginsStore()
 const query = ref('')
 
 const PRICING: Readonly<Record<string, string>> = { free: 'Free', paid: 'Paid', freemium: 'Free, with paid features' }
+
+async function install(e: CatalogEntry): Promise<void> {
+  await store.installFromMarketplace(e)
+  emit('installed', e.id)
+}
 
 function action(e: CatalogEntry): string {
   const p = store.byId(e.id)
@@ -74,7 +80,7 @@ function action(e: CatalogEntry): string {
           type="button"
           :aria-label="`${action(e)} ${e.name}`"
           :disabled="store.busy || action(e) === 'Installed'"
-          @click="store.installFromMarketplace(e)"
+          @click="install(e)"
         >
           {{ action(e) }}
         </button>

@@ -14,7 +14,8 @@ export type CatalogEntry = marketplace.CatalogEntry
 
 /** What the author must answer before a plugin is turned on. */
 export type Question =
-  | { kind: 'permissions'; pluginId: string; permissions: string[] }
+  /** agreed: what the author agreed to in an earlier question, which Go has not stored. */
+  | { kind: 'permissions'; pluginId: string; permissions: string[]; agreed: string[] }
   | { kind: 'license'; pluginId: string; approved: string[] }
 
 export const usePluginsStore = defineStore('plugins', () => {
@@ -81,7 +82,7 @@ export const usePluginsStore = defineStore('plugins', () => {
       const err = toBridgeError(e)
       const missing = (err.details as { permissions?: string[] } | undefined)?.permissions
       if (err.code === 'ERR_PERMISSION_DENIED' && missing?.length) {
-        question.value = { kind: 'permissions', pluginId, permissions: missing }
+        question.value = { kind: 'permissions', pluginId, permissions: missing, agreed: approved }
       } else if (err.code === 'ERR_LICENSE_REQUIRED') {
         question.value = { kind: 'license', pluginId, approved }
       } else {
@@ -99,7 +100,7 @@ export const usePluginsStore = defineStore('plugins', () => {
     if (permissions.length > 0) {
       error.value = null
       notice.value = ''
-      question.value = { kind: 'permissions', pluginId, permissions }
+      question.value = { kind: 'permissions', pluginId, permissions, agreed: [] }
       return
     }
     await changePlugins(() => turnOn(pluginId, []))
@@ -108,7 +109,7 @@ export const usePluginsStore = defineStore('plugins', () => {
   /** The author agrees to what the question shows. */
   async function approve(): Promise<void> {
     const q = question.value
-    if (q?.kind === 'permissions') await changePlugins(() => turnOn(q.pluginId, q.permissions))
+    if (q?.kind === 'permissions') await changePlugins(() => turnOn(q.pluginId, [...q.agreed, ...q.permissions]))
   }
 
   /** Activates the license that the question asks for, and turns the plugin on. */

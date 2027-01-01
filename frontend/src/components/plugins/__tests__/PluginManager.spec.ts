@@ -79,6 +79,22 @@ describe('PluginManager (LW-102)', () => {
     expect(wrapper.emitted('close')).toHaveLength(1)
   })
 
+  it('asks a second time with the focus on Cancel, and starts anew when it opens again', async () => {
+    handlers.SetPluginEnabled = (_: string, _on: boolean, approved: string[]) => {
+      if (!approved.includes('fs:export-write')) throw { code: 'ERR_PERMISSION_DENIED', message: 'm', details: { permissions: ['fs:export-write'] } }
+      list[0]!.enabled = true
+    }
+    await click(action('org.a', 'toggle'))
+    await click(find('luz-approval-allow'))
+    expect(find('luz-approval').findAll('li')).toHaveLength(1)
+    expect(document.activeElement).toBe(find('luz-approval-cancel').element)
+    wrapper.unmount()
+    wrapper = mount(PluginManager, { attachTo: document.body })
+    await flushPromises()
+    expect(find('luz-approval').exists()).toBe(false)
+    expect(find('luz-plugin-org.a').text()).toContain('Off')
+  })
+
   it('asks for the license of a paid plugin', async () => {
     let licensed = false
     handlers.SetPluginEnabled = () => {
@@ -126,8 +142,13 @@ describe('PluginManager (LW-102)', () => {
     handlers.InstallLocalPluginInteractive = () => { throw { code: 'ERR_VALIDATION_FAILED', message: 'this is not a plugin package' } }
     await click(find('luz-plugins-install'))
     expect(find('luz-plugins-problem').text()).toBe('This is not a plugin package.')
-    handlers.InstallLocalPluginInteractive = () => null
+    handlers.InstallLocalPluginInteractive = () => { throw { code: 'ERR_PATH_TRAVERSAL', message: 'plugins/org.a is not a directory' } }
     await click(find('luz-plugins-install'))
+    expect(find('luz-plugins-problem').text()).toBe('Luz Writer cannot use the folder of this plugin on this computer.')
+    // A browser takes the focus from a control that is disabled.
+    handlers.InstallLocalPluginInteractive = () => { (document.activeElement as HTMLElement).blur(); return null }
+    await click(find('luz-plugins-install'))
+    expect(document.activeElement).toBe(find('luz-plugins-install').element)
     expect(find('luz-plugins-problem').exists()).toBe(false)
   })
 
@@ -135,7 +156,10 @@ describe('PluginManager (LW-102)', () => {
     const entry = (id: string, latestVersion: string) => ({ id, name: id, description: 'd', publisher: 'P', latestVersion, pricingModel: 'paid' })
     handlers.SearchMarketplace = (_q: string, page: number) =>
       page === 1 ? { items: [entry('org.a', '1.1.0'), entry('org.b', '2.0.0')], page, hasMore: true } : { items: [entry('org.c', '1.0.0')], page, hasMore: false }
-    handlers.InstallFromMarketplace = (id: string, version: string) => ({ ...list[0], id, version, name: 'New' })
+    handlers.InstallFromMarketplace = (id: string, version: string) => {
+      list.push({ ...list[0]!, id, version, name: 'New' })
+      return list.at(-1)
+    }
     await find('luz-market-query').setValue('x')
     await body().find('form[role="search"]').trigger('submit')
     await flushPromises()
@@ -147,6 +171,7 @@ describe('PluginManager (LW-102)', () => {
     expect(button('org.c').text()).toBe('Install')
     await click(button('org.c'))
     expect(calls.at(-1)).toEqual(['InstallFromMarketplace', 'org.c', '1.0.0'])
+    expect(document.activeElement).toBe(action('org.c', 'toggle').element)
     expect(find('luz-plugins-notice').text()).toContain('New 1.0.0 is installed')
 
     handlers.SearchMarketplace = () => ({ items: [], page: 1, hasMore: false })

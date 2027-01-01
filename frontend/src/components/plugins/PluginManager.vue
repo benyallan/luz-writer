@@ -8,6 +8,7 @@ import ModalBox from '../editor/ModalBox.vue'
 import LicensePrompt from './LicensePrompt.vue'
 import MarketplaceSearch from './MarketplaceSearch.vue'
 import PermissionApprovalDialog from './PermissionApprovalDialog.vue'
+import { focusLost } from './focus'
 import { problemText } from './problems'
 
 const emit = defineEmits<{ close: [] }>()
@@ -25,11 +26,11 @@ const title = computed(() => {
 const problem = computed(() => (store.error ? problemText(store.error) : ''))
 
 /** The list may have replaced the control that had the focus. */
-async function focusPlugin(id: string): Promise<void> {
+async function focusPlugin(id?: string): Promise<void> {
   await nextTick()
-  if (document.activeElement && document.activeElement !== document.body) return
-  const el = root.value?.querySelector<HTMLElement>(`[data-plugin="${id}"] button`)
-  ;(el ?? root.value?.querySelector<HTMLElement>('[data-testid="luz-plugins-install"]'))?.focus()
+  if (!focusLost()) return
+  const el = id && root.value?.querySelector<HTMLElement>(`[data-plugin="${id}"] button`)
+  ;(el || root.value?.querySelector<HTMLElement>('[data-testid="luz-plugins-install"]'))?.focus()
 }
 
 async function toggle(p: InstalledPlugin): Promise<void> {
@@ -52,6 +53,11 @@ async function remove(p: InstalledPlugin): Promise<void> {
   removing.value = null
   await store.uninstall(p.id)
   await focusPlugin(p.id)
+}
+
+async function installFile(): Promise<void> {
+  await store.installFile()
+  await focusPlugin()
 }
 
 function onClose(): void {
@@ -172,13 +178,13 @@ onMounted(() => {
             data-autofocus
             data-testid="luz-plugins-install"
             :disabled="store.busy"
-            @click="store.installFile()"
+            @click="installFile"
           >
             Install from a file…
           </button>
         </section>
 
-        <MarketplaceSearch />
+        <MarketplaceSearch @installed="focusPlugin" />
 
         <div class="luz-modal__buttons">
           <button

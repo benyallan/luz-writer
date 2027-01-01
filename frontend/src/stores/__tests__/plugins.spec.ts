@@ -55,7 +55,7 @@ describe('usePluginsStore (LW-102)', () => {
     const s = await loaded()
     await s.enable('org.a')
     expect(calls).toEqual([])
-    expect(s.question).toEqual({ kind: 'permissions', pluginId: 'org.a', permissions: ['network:https'] })
+    expect(s.question).toEqual({ kind: 'permissions', pluginId: 'org.a', permissions: ['network:https'], agreed: [] })
     s.cancel()
     expect(s.question).toBeNull()
     expect(calls).toEqual([])
@@ -65,16 +65,27 @@ describe('usePluginsStore (LW-102)', () => {
     expect(s.question).toBeNull()
   })
 
-  it('asks again when the plugin asks for more than it did', async () => {
+  it('asks again when the plugin asks for more than it did, and keeps the first answer', async () => {
+    list = [plugin({ permissions: ['workspace:read'] })]
     const s = await loaded()
+    // Go stores nothing when it refuses, and names only what this call lacks.
+    const declared = ['workspace:read', 'fs:export-write']
+    let licensed = false
     handlers.SetPluginEnabled = (_id: string, _on: boolean, approved: string[]) => {
-      if (!approved.includes('fs:export-write')) throw { code: 'ERR_PERMISSION_DENIED', message: 'm', details: { permissions: ['fs:export-write'] } }
+      const permissions = declared.filter((p) => !approved.includes(p))
+      if (permissions.length > 0) throw { code: 'ERR_PERMISSION_DENIED', message: 'm', details: { permissions } }
+      if (!licensed) throw { code: 'ERR_LICENSE_REQUIRED', message: 'm' }
     }
+    handlers.ActivatePluginLicense = () => { licensed = true }
     await s.enable('org.a')
-    expect(s.question).toEqual({ kind: 'permissions', pluginId: 'org.a', permissions: ['fs:export-write'] })
+    await s.approve()
+    expect(s.question).toMatchObject({ kind: 'permissions', permissions: ['fs:export-write'] })
     expect(s.error).toBeNull()
     await s.approve()
+    expect(s.question?.kind).toBe('license')
+    await s.activate('x')
     expect(s.question).toBeNull()
+    expect(calls.at(-1)).toEqual(['SetPluginEnabled', 'org.a', true, declared])
   })
 
   it('asks for a license and keeps what was approved', async () => {
@@ -132,7 +143,8 @@ describe('usePluginsStore (LW-102)', () => {
     const first = s.uninstall('org.a')
     await s.enable('org.a')
     await s.installFile()
-    s.cancel()
+    await s.load()
+    expect(s.busy).toBe(true)
     expect(calls).toEqual([['UninstallPlugin', 'org.a']])
     end()
     await first

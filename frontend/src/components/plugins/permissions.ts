@@ -8,7 +8,7 @@ export interface PermissionText {
 
 const TEXTS: Readonly<Record<string, PermissionText>> = {
   'workspace:read': { text: 'Read the texts, the structure and the properties of your project' },
-  'workspace:annotate': { text: 'Add comments and suggest changes to your texts. You accept or refuse each change' },
+  'workspace:annotate': { text: 'Add and change comments, and suggest changes to your texts. You accept or refuse each change' },
   'workspace:metadata': { text: 'Keep its own data in your project' },
   'build:postprocess': { text: 'Know when an export is done, and read its details, such as the number of pages' },
   'fs:export-write': { text: 'Write files in the exports folder of your project', sensitive: true },

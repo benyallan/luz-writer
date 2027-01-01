@@ -1,7 +1,7 @@
 <script setup lang="ts">
 // The question before a plugin is turned on: what it may do (LW-102). It takes the place of the list in
 // the plugins dialog.
-import { computed, onMounted, useTemplateRef } from 'vue'
+import { computed, onMounted, useTemplateRef, watch } from 'vue'
 import { permissionText } from './permissions'
 
 const props = defineProps<{ name: string; publisher: string; permissions: readonly string[]; busy?: boolean }>()
@@ -10,6 +10,10 @@ const emit = defineEmits<{ approve: []; cancel: [] }>()
 const items = computed(() => props.permissions.map((id) => ({ id, ...permissionText(id) })))
 const cancel = useTemplateRef<HTMLButtonElement>('cancel')
 onMounted(() => cancel.value?.focus())
+// A second question shows while the answer to the first is still on the way, with its buttons disabled.
+watch(() => props.busy, (busy) => {
+  if (!busy) cancel.value?.focus()
+}, { flush: 'post' })
 </script>
 
 <template>
