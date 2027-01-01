@@ -4,6 +4,9 @@ go 1.26.0
 
 toolchain go1.26.12
 
+// npm packages may hold Go code, which is not ours.
+ignore ./frontend/node_modules
+
 require (
 	aidanwoods.dev/go-paseto v1.6.0
 	github.com/coder/websocket v1.8.17

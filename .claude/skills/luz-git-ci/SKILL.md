@@ -16,7 +16,7 @@ description: Git workflow and CI gates for Luz Writer - branch naming, Conventio
 ## Mandatory gates (local, then CI)
 | Gate | Command |
 |---|---|
-| Go format | `gofmt -l .` prints nothing |
+| Go format | `make fmt-check` (every Go file of the repository, without `node_modules`) |
 | Go static | `go vet ./...` |
 | Go tests | `go test -race ./...` (race detector is mandatory for every Go package) |
 | FE types | `cd frontend && npm run type-check && npm run type-check:node` (`vue-tsc --noEmit` for the app, `tsc -p tsconfig.node.json` for `vite.config.ts` and `vitest.config.ts`; strict, no `any`) |
