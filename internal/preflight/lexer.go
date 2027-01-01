@@ -801,7 +801,13 @@ func (l *lexer) scanArg(p, limit int, closing rune, long bool) (int, bool) {
 		}
 		switch {
 		case c == '%':
-			next = l.lineEnd(p)
+			// Not past limit: callers scan the same line again and again.
+			next = limit
+			for _, br := range []byte("\r\n") { // faster than IndexAny
+				if i := strings.IndexByte(s[p:next], br); i >= 0 {
+					next = p + i
+				}
+			}
 		case c == '\\':
 			if next < limit && !isLineBreak(s[next]) {
 				_, next, _ = l.char(next)
