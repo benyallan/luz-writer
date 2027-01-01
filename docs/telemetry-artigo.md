@@ -28,6 +28,22 @@ with SCAD. Newest batch first. Update it at the end of every batch, in a few lin
 
 ## Batches
 
+### Batch 87: 2027-01-01 (18:24 to 18:39), two findings of earlier reviews
+- **PRs:** #417 (code; +67 / -8), merged; #418 (code and one line of the IPC contract; +128 / -22), approved by the reviewer and
+  waiting for the user when this was written; #416 (telemetry) was merged by the user's decision before it
+- **Cards closed:** LW-352; LW-348 closes with #418; no new card
+- **Challenges and reviews:** both passed the first review.
+  - LW-352 came from the review of LW-350, one batch before: that fix removed a wrong message, but left the author with a number.
+  - LW-348: the reviewer showed that the description claimed too much. A second tab with the original address also closes the
+    window within 30 s. The description was corrected, not the code.
+  - The permission check of the tool stopped the reviewer's first merge command: its text already reported a check that had not
+    run yet. The reviewer ran it, and then wrote the verdict from the result.
+  - Deliberate faults by the author: 7, all caught.
+- **Effort:** about 15 min of wall-clock time; 1 human prompt; 28 API calls since batch 86; output 39 k / cache write 0.49 M /
+  cache read 6.7 M
+- **Not verified:** LW-352 with a broken TeX installation on Windows; LW-348 with the real page in a browser (the reviewer used
+  Firefox with a small test page)
+
 ### Batch 86: 2027-01-01 (17:52 to 18:23), two findings of the reviews of batch 84
 - **PRs:** #414 and #415 (2 code; +187 / -40); #412 and #413 were merged by the user's decision before it
 - **Cards closed:** LW-350, LW-351, LW-106; new: LW-352 (from the review)
