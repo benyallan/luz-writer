@@ -8,6 +8,7 @@ import (
 
 	"github.com/benyallan/luz-writer/internal/compiler/ast"
 	"github.com/benyallan/luz-writer/internal/exporter"
+	"github.com/benyallan/luz-writer/internal/platform/fsutil"
 )
 
 func appWithData(t *testing.T, dir string) *App {
@@ -56,6 +57,11 @@ func TestPlugins_DamagedState(t *testing.T) {
 	if usable(appWithData(t, dir)) {
 		t.Error("the damaged registry is used")
 	}
+	release, err := fsutil.TryLock(dir, pluginsLockFile)
+	if err != nil {
+		t.Fatalf("the folder is still locked: %v", err)
+	}
+	release()
 	if b, err := os.ReadFile(file); err != nil || string(b) != "{" {
 		t.Errorf("the file = %q, %v", b, err)
 	}

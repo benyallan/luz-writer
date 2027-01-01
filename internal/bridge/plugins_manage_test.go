@@ -292,7 +292,7 @@ func TestPlugins_Licenses(t *testing.T) {
 		t.Fatal(err)
 	}
 	wantCode(t, "no license", b.SetPluginEnabled(psalms, true, nil), bridge.ErrLicenseRequired, "")
-	lic.err = plugins.ErrLicenseRequired
+	lic.err, lic.why = plugins.ErrLicenseRequired, "no license"
 	_, err = b.ActivatePluginLicense(psalms, "t")
 	wantCode(t, "bad token", err, bridge.ErrLicenseRequired, "")
 	lic.err, lic.why = errors.New("dial 10.0.0.1"), "the license could not be validated"

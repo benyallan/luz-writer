@@ -181,7 +181,7 @@ func TestClient_OnlyHTTPS(t *testing.T) {
 	}
 	// The certificate is checked: this client does not know that of the test.
 	c.HTTP = nil
-	if _, err := c.Search(context.Background(), "", 1); !errors.Is(err, ErrUnavailable) {
+	if _, err := c.Search(context.Background(), "private", 1); !errors.Is(err, ErrUnavailable) || strings.Contains(err.Error(), "private") {
 		t.Errorf("unknown certificate: %v", err)
 	}
 }
