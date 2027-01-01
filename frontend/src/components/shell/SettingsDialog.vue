@@ -1,12 +1,12 @@
 <script setup lang="ts">
 // The settings of the open project in one place (LW-334): theme, typesetting defaults (TeX engine,
-// fonts, paper) and the way to the export profiles. The rest of the window is inert while it shows
+// fonts, paper) and the way to the export profiles and the plugins. The rest of the window is inert while it shows
 // (App.vue). Typesetting changes that are not saved stay in their store when it closes.
 import { onBeforeUnmount, onMounted, ref } from 'vue'
 import EngineConfigEditor from '../preamble/EngineConfigEditor.vue'
 import ThemeSelect from './ThemeSelect.vue'
 
-const emit = defineEmits<{ close: []; profiles: [] }>()
+const emit = defineEmits<{ close: []; profiles: []; plugins: [] }>()
 
 const closeButton = ref<HTMLButtonElement | null>(null)
 
@@ -66,6 +66,19 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
           @click="emit('profiles')"
         >
           Open export profiles
+        </button>
+      </section>
+
+      <section class="luz-settings__row">
+        <h2>Plugins</h2>
+        <span class="luz-settings__hint">For every project on this computer.</span>
+        <button
+          type="button"
+          class="luz-settings__button"
+          data-testid="luz-settings-plugins"
+          @click="emit('plugins')"
+        >
+          Manage plugins
         </button>
       </section>
 

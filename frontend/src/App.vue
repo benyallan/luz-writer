@@ -7,6 +7,7 @@ import { wailsAppLifecycle } from './bridge'
 import AppShell from './components/shell/AppShell.vue'
 import StatusBar from './components/shell/StatusBar.vue'
 import SettingsDialog from './components/shell/SettingsDialog.vue'
+import PluginManager from './components/plugins/PluginManager.vue'
 import QuitDialog from './components/shell/QuitDialog.vue'
 import LayoutRenderer from './components/layout/LayoutRenderer.vue'
 import WelcomeScreen from './components/welcome/WelcomeScreen.vue'
@@ -59,6 +60,20 @@ function closeSettings(): void {
 function openProfilesFromSettings(): void {
   settingsButton.value = null
   openExportProfiles()
+}
+
+/** The settings button while the plugins show; it gets the focus back. */
+const pluginsButton = shallowRef<HTMLElement | null>(null)
+
+function openPluginsFromSettings(): void {
+  pluginsButton.value = settingsButton.value
+  settingsButton.value = null
+}
+
+function closePlugins(): void {
+  const button = pluginsButton.value
+  pluginsButton.value = null
+  void nextTick(() => button?.focus()) // no longer inert
 }
 
 const aboutOpen = ref(false)
@@ -203,6 +218,12 @@ onUnmounted(() => closeGuard.value?.uninstall())
       v-if="settingsOpen"
       @close="closeSettings"
       @profiles="openProfilesFromSettings"
+      @plugins="openPluginsFromSettings"
+    />
+
+    <PluginManager
+      v-if="pluginsButton"
+      @close="closePlugins"
     />
 
     <AboutDialog

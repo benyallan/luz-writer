@@ -1,4 +1,4 @@
-// The Inspector schema (GetInspectorSchema): Core and, later, the active plugins. Loaded once, when
+// The Inspector schema (GetInspectorSchema): Core and the active plugins. Loaded once, when
 // the first Inspector opens.
 import { acceptHMRUpdate, defineStore } from 'pinia'
 import { ref, shallowRef } from 'vue'
@@ -9,7 +9,7 @@ export const useInspectorSchema = defineStore('inspectorSchema', () => {
   const error = ref<BridgeError | null>(null)
   let latest = 0
 
-  /** Loads the schema again: for when a plugin was enabled or disabled (LW-081). */
+  /** Loads the schema again: for when a plugin was enabled, disabled, updated or removed (LW-102). */
   async function refresh(): Promise<void> {
     const call = ++latest
     try {
