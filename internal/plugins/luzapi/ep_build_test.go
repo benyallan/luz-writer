@@ -113,7 +113,11 @@ func TestBuildEvents_NeverWait(t *testing.T) {
 		return ctx.Err()
 	}))
 	stop := b.Attach("good", emitter(func(_ context.Context, args ...any) error {
-		got <- args[0].(exporter.BuildCompletedEvent).ProfileID
+		ev := args[0].(exporter.BuildCompletedEvent)
+		if ev.PluginData != nil {
+			t.Errorf("it got the data of another plugin: %v", ev.PluginData)
+		}
+		got <- ev.ProfileID
 		return errors.New("logged only")
 	}))
 	defer stop()
@@ -132,7 +136,7 @@ func TestBuildEvents_NeverWait(t *testing.T) {
 			}
 			b.mu.Unlock()
 		}
-		b.Completed(exporter.BuildCompletedEvent{ProfileID: "p1"})
+		b.Completed(exporter.BuildCompletedEvent{ProfileID: "p1", PluginData: domain.PluginDataMap{"stuck": {"secret": true}}})
 		b.Completed(exporter.BuildCompletedEvent{ProfileID: "p2"})
 	}()
 	select {
@@ -140,8 +144,15 @@ func TestBuildEvents_NeverWait(t *testing.T) {
 	case <-time.After(10 * time.Second):
 		t.Fatal("the export waits")
 	}
-	if a, b := <-got, <-got; a != "p1" || b != "p2" {
-		t.Errorf("the other plugin got %s, %s", a, b)
+	for _, want := range []string{"p1", "p2"} {
+		select {
+		case id := <-got:
+			if id != want {
+				t.Errorf("the other plugin got %s, want %s", id, want)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatalf("the other plugin did not get %s", want)
+		}
 	}
 	detach()
 	select {
