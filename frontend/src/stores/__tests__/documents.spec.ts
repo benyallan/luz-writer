@@ -282,15 +282,16 @@ describe('useDocumentsStore: revision conflicts (LW-195)', () => {
     await s.flush('n1')
     await s.loadTheirs('n1')
     expect(e.conflict).toBe(false)
-    expect(docOf(e.document!)).toEqual(para('remote 2'))
-    t.emit('document:updated', { nodeId: 'n1', originWindowId: 'w2', revision: 2 }, 'w2')
+    // The second load was the look at what is in the file (LW-343).
+    expect(docOf(e.document!)).toEqual(para('remote 3'))
+    t.emit('document:updated', { nodeId: 'n1', originWindowId: 'w2', revision: 3 }, 'w2')
     await settle()
-    expect(t.loads()).toBe(2)
+    expect(t.loads()).toBe(3)
 
     t.handlers['DocumentBridge.SaveNodeDocument'] = save
     s.update('n1', para('on top'), 'p')
     await s.flush('n1')
-    expect(t.saves()[1]![1]).toBe(2)
+    expect(t.saves()[1]![1]).toBe(3)
   })
 
   it('a save refused while the last pane closes keeps the edits and tells the author', async () => {
@@ -1323,7 +1324,10 @@ describe('useDocumentsStore: the same project is opened again (LW-282)', () => {
     expect(t.loads()).toBe(1)
   })
 
-  it('keeps text typed while the project opens, and asks about it', async () => {
+  it.each([
+    ['asks about it when the file changed', 'changed on disk', true],
+    ['saves it when the file did not change (LW-343)', 'saved', false],
+  ])('keeps text typed while the project opens, and %s', async (_name, onDisk, asks) => {
     vi.useFakeTimers()
     const go = fakeGo()
     const s = useDocumentsStore()
@@ -1332,13 +1336,14 @@ describe('useDocumentsStore: the same project is opened again (LW-282)', () => {
     const open = t.handlers[OPEN]!
     t.handlers[OPEN] = (args) => {
       s.update('n1', para('typed'), 'p')
+      go.text = onDisk
       return open(args)
     }
     await useWorkspaceStore().openProject()
     await vi.advanceTimersByTimeAsync(SAVE_DELAY_MS)
     expect(docOf(e.document!)).toEqual(para('typed'))
-    expect(e.conflict).toBe(true)
-    await s.keepMine('n1')
+    expect(e.conflict).toBe(asks)
+    if (asks) await s.keepMine('n1')
     expect(go.text).toBe('typed')
   })
 
@@ -1368,5 +1373,219 @@ describe('useDocumentsStore: the same project is opened again (LW-282)', () => {
     await s.flush('n1')
     expect(e.conflict).toBe(false)
     expect(go.text).toBe('next')
+  })
+})
+
+describe('useDocumentsStore: a suggestion arrives during unsaved edits (LW-343)', () => {
+  const LOAD = 'DocumentBridge.LoadNodeDocument'
+  const SAVE = 'DocumentBridge.SaveNodeDocument'
+  type Doc = Omit<ReturnType<typeof nodeDoc>['document'], 'annotations'> & { annotations: Record<string, unknown>[] }
+
+  const anchored = (text: string): DocJSON => ({
+    type: 'doc',
+    content: [{ type: 'paragraph', content: [{ type: 'annotationAnchor', attrs: { id: 'x' } }, { type: 'text', text }] }],
+  })
+  const suggestion = (id: string, more = {}) => ({
+    id, layer: 'plugin:p', anchorId: 'x', authorType: 'plugin', authorId: 'p', kind: 'suggestion', body: '', resolved: false,
+    pluginData: {}, originalText: 'one', proposedText: '1', status: 'pending', ...more,
+  })
+
+  /** Go with one file, which a plugin and another window write too. */
+  function fakeGo() {
+    const copy = <T>(v: T): T => JSON.parse(JSON.stringify(v)) as T
+    const go = {
+      file: { ...nodeDoc('n1', '', 1).document, doc: anchored('one'), annotations: [suggestion('old')] } as Doc,
+      revision: 1,
+      write(change: (d: Doc) => void, origin = '', event = true) {
+        change(go.file)
+        go.revision += 1
+        if (event) t.emit('document:updated', { nodeId: 'n1', originWindowId: origin, revision: go.revision }, origin)
+      },
+      suggest: (id: string, event = true) => go.write((d) => d.annotations.push(suggestion(id)), '', event),
+    }
+    t.handlers[LOAD] = () => copy({ document: go.file, revision: go.revision })
+    t.handlers[SAVE] = ([doc, base]) => {
+      if (base !== go.revision) throw { code: 'ERR_REVISION_CONFLICT', message: 'x', details: { currentRevision: go.revision } }
+      go.file = copy(doc) as Doc
+      return ++go.revision
+    }
+    return go
+  }
+  const ids = (d: { annotations: unknown }) => (d.annotations as { id: string }[]).map((a) => a.id)
+
+  it('keeps the edits and the suggestion, and asks nothing', async () => {
+    const go = fakeGo()
+    const s = useDocumentsStore()
+    const e = await ready(s)
+    vi.useFakeTimers()
+    s.update('n1', anchored('one typed'), 'p')
+    go.suggest('new')
+    await settle()
+    await settle()
+    expect(ids(e.document!)).toEqual(['old', 'new'])
+    expect(e.source).toBe('')
+    expect(docOf(e.document!)).toEqual(anchored('one typed'))
+    await vi.advanceTimersByTimeAsync(SAVE_DELAY_MS)
+    expect(e.conflict).toBe(false)
+    expect(e.dirty).toBe(false)
+    expect(e.error).toBeNull()
+    expect(go.file.doc).toEqual(anchored('one typed'))
+    expect(ids(go.file)).toEqual(['old', 'new'])
+    expect(t.saves()).toHaveLength(1)
+  })
+
+  it('also when the save is refused before the event arrives', async () => {
+    const go = fakeGo()
+    const s = useDocumentsStore()
+    const e = await ready(s)
+    s.update('n1', anchored('one typed'), 'p')
+    await s.flush('n1') // what was saved is what the next edit starts from
+    s.update('n1', anchored('one typed more'), 'p')
+    go.suggest('new', false)
+    await s.flush('n1')
+    expect(e.conflict).toBe(false)
+    expect(e.dirty).toBe(false)
+    expect(go.file.doc).toEqual(anchored('one typed more'))
+    expect(ids(go.file)).toEqual(['old', 'new'])
+  })
+
+  it.each(['before', 'after'] as const)('while a save runs that Go gets %s the suggestion', async (when) => {
+    const go = fakeGo()
+    const s = useDocumentsStore()
+    const e = await ready(s)
+    const save = t.handlers[SAVE]!
+    let end: () => void = () => {}
+    t.handlers[SAVE] = (args) => {
+      t.handlers[SAVE] = save
+      const run = () => new Promise((resolve, reject) => {
+        try {
+          const r = save(args)
+          end = () => resolve(r)
+        } catch (err) {
+          end = () => reject(err)
+        }
+      })
+      if (when === 'before') return run()
+      go.suggest('new')
+      return run()
+    }
+    s.update('n1', anchored('one typed'), 'p')
+    const saving = s.flush('n1')
+    await settle()
+    if (when === 'before') go.suggest('new')
+    await settle()
+    s.update('n1', anchored('one typed more'), 'p')
+    end()
+    await saving
+    await s.flush('n1')
+    expect(e.conflict).toBe(false)
+    expect(e.dirty).toBe(false)
+    expect(go.file.doc).toEqual(anchored('one typed more'))
+    expect(ids(go.file)).toEqual(['old', 'new'])
+  })
+
+  it('text typed while the chapter with the suggestion is loaded, and a second suggestion meanwhile', async () => {
+    const go = fakeGo()
+    const s = useDocumentsStore()
+    const e = await ready(s)
+    const load = t.handlers[LOAD]!
+    let end: () => void = () => {}
+    t.handlers[LOAD] = (args) => {
+      t.handlers[LOAD] = load
+      const r = load(args)
+      return new Promise((resolve) => { end = () => resolve(r) })
+    }
+    go.suggest('new')
+    await settle()
+    s.update('n1', anchored('one typed'), 'p')
+    go.suggest('newer')
+    end()
+    await s.flush('n1')
+    expect(e.conflict).toBe(false)
+    expect(go.file.doc).toEqual(anchored('one typed'))
+    expect(ids(go.file)).toEqual(['old', 'new', 'newer'])
+  })
+
+  it('saves both when the tab closes at once', async () => {
+    const go = fakeGo()
+    const s = useDocumentsStore()
+    await ready(s)
+    s.update('n1', anchored('one typed'), 'p')
+    go.suggest('new')
+    await s.release('n1')
+    expect(s.get('n1')).toBeUndefined()
+    expect(go.file.doc).toEqual(anchored('one typed'))
+    expect(ids(go.file)).toEqual(['old', 'new'])
+  })
+
+  it.each<[string, (d: Doc) => void]>([
+    ['the text', (d) => { d.doc = anchored('one else') }],
+    ['an attribute that was not there', (d) => { d.doc.content![0]!.attrs = { role: 'x', alt: '' } }],
+    ['the data of a plugin', (d) => { d.pluginData = { p: { a: 1 } } }],
+    ['an annotation it had', (d) => { d.annotations[0]!.status = 'rejected' }],
+    ['an annotation it had, which is gone', (d) => { d.annotations = [] }],
+  ])('a change of %s is a conflict, also together with a suggestion', async (_name, change) => {
+    for (const event of [true, false]) {
+      setActivePinia(createPinia())
+      const go = fakeGo()
+      go.file.doc.content![0]!.attrs = { role: 'x' }
+      const s = useDocumentsStore()
+      const e = await ready(s)
+      s.update('n1', anchored('one typed'), 'p')
+      go.write((d) => {
+        change(d)
+        d.annotations.push(suggestion('new'))
+      }, '', event)
+      await s.flush('n1')
+      expect(e.conflict).toBe(true)
+      expect(e.dirty).toBe(true)
+      expect(docOf(e.document!)).toEqual(anchored('one typed'))
+      expect(go.revision).toBe(2)
+    }
+  })
+
+  it('fields that Go leaves out when they are empty are no change', async () => {
+    const go = fakeGo()
+    const s = useDocumentsStore()
+    const e = await ready(s)
+    const blank = anchored('one')
+    blank.content![0]!.attrs = {}
+    blank.content![0]!.marks = []
+    s.update('n1', blank, 'p')
+    await s.flush('n1')
+    delete go.file.doc.content![0]!.attrs
+    delete go.file.doc.content![0]!.marks
+    s.update('n1', anchored('one typed'), 'p')
+    go.suggest('new')
+    await s.flush('n1')
+    expect(e.conflict).toBe(false)
+    expect(ids(go.file)).toEqual(['old', 'new'])
+  })
+
+  it('a conflict when the file cannot be read, and no endless tries', async () => {
+    const go = fakeGo()
+    const s = useDocumentsStore()
+    const e = await ready(s)
+    vi.useFakeTimers()
+    s.update('n1', anchored('one typed'), 'p')
+    t.handlers[LOAD] = () => { throw { code: 'ERR_INTERNAL', message: 'no' } }
+    go.suggest('new')
+    await vi.advanceTimersByTimeAsync(SAVE_DELAY_MS * 20)
+    expect(e.conflict).toBe(true)
+    expect(t.saves()).toHaveLength(1)
+    expect(docOf(e.document!)).toEqual(anchored('one typed'))
+  })
+
+  it('a write of another window while the file is read is a conflict', async () => {
+    const go = fakeGo()
+    const s = useDocumentsStore()
+    const e = await ready(s)
+    s.update('n1', anchored('one typed'), 'p')
+    go.suggest('new')
+    go.write(() => {}, 'w2')
+    await settle()
+    await s.flush('n1')
+    expect(e.conflict).toBe(true)
+    expect(t.saves()).toHaveLength(0)
   })
 })
