@@ -2,7 +2,6 @@ package sandbox
 
 import (
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -75,6 +74,7 @@ type worker struct {
 	stringify goja.Callable
 	toString  goja.Callable
 	global    goja.Callable // the global of a name; reading one may run code of the script
+	goValue   goja.Callable // the value of a GoError, or undefined; the same holds
 
 	maxMemory uint64
 
@@ -193,6 +193,7 @@ func (w *worker) newVM() {
 func (w *worker) start(s *startFrame) error {
 	for expr, f := range map[string]*goja.Callable{
 		"JSON.parse": &w.parse, "JSON.stringify": &w.stringify, "String": &w.toString, "(g => n => g[n])(globalThis)": &w.global,
+		"(E => e => e instanceof E ? e.value : undefined)(GoError)": &w.goValue,
 	} {
 		v, err := w.vm.RunString(expr)
 		if err != nil {
@@ -232,16 +233,19 @@ func (e *hostError) Error() string { return e.message }
 func (w *worker) hostFunction(namespace, method string) func(goja.FunctionCall) goja.Value {
 	return func(c goja.FunctionCall) goja.Value {
 		v, err := w.askHost(namespace, method, c.Arguments)
-		var thrown *goja.Exception
-		switch {
-		case err == nil:
+		switch err := err.(type) { // not errors.As, see explain
+		case nil:
 			return v
-		case errors.As(err, &thrown): // by the script, in a toJSON
-			panic(thrown.Value())
-		case errors.Is(err, errFrameTooLarge), errors.As(err, new(*hostError)):
+		case *goja.Exception: // thrown by the script, in a toJSON
+			panic(err.Value())
+		case *hostError:
 			panic(w.vm.NewGoError(err))
+		default:
+			if err == errFrameTooLarge {
+				panic(w.vm.NewGoError(err))
+			}
+			panic(err) // an interrupt
 		}
-		panic(err) // an interrupt
 	}
 }
 
@@ -313,29 +317,38 @@ func (w *worker) call(fn string, args []json.RawMessage) (json.RawMessage, error
 
 // explain turns an error of goja into one of this package. It may run code of the script, so it
 // belongs inside a job.
+//
+// It must not use errors.As or errors.Is: they call Exception.Unwrap, which reads a property of the
+// thrown value, and a getter of the script would run where goja does not expect it.
 func (w *worker) explain(err error) error {
-	var (
-		interrupted *goja.InterruptedError
-		overflow    *goja.StackOverflowError
-		thrown      *goja.Exception
-	)
-	switch {
-	case err == nil:
+	switch err := err.(type) {
+	case nil:
 		return nil
-	case errors.As(err, &interrupted):
-		if cause := interrupted.Unwrap(); cause != nil {
+	case *goja.InterruptedError:
+		if cause := err.Unwrap(); cause != nil {
 			return cause
 		}
 		return errCancelled
-	case errors.As(err, &overflow):
+	case *goja.StackOverflowError:
 		return ErrStackDepth
-	case errors.As(err, &thrown):
+	case *goja.Exception:
+		var cause error
+		if v, err := w.goValue(goja.Undefined(), err.Value()); err != nil {
+			if _, ok := err.(*goja.InterruptedError); ok {
+				return w.explain(err)
+			}
+		} else if o, ok := v.(*goja.Object); ok && o.ExportType() == reflect.TypeFor[*hostError]() {
+			cause = o.Export().(*hostError)
+		}
 		var stack strings.Builder
-		for _, f := range thrown.Stack() {
+		for _, f := range err.Stack() {
+			if stack.Len() > maxErrorText { // the script chooses the names, and they may be long
+				break
+			}
 			p := f.Position()
 			fmt.Fprintf(&stack, "%s (%s:%d:%d)\n", f.FuncName(), p.Filename, p.Line, p.Column)
 		}
-		return w.scriptError(thrown.Value(), stack.String(), thrown.Unwrap())
+		return w.scriptError(err.Value(), stack.String(), cause)
 	}
 	return &ScriptError{Message: cut(err.Error())} // a syntax error
 }
@@ -344,11 +357,9 @@ func (w *worker) explain(err error) error {
 func (w *worker) scriptError(v goja.Value, stack string, cause error) error {
 	e := &ScriptError{Message: "an exception without a text", Stack: cut(stack), cause: cause}
 	text, err := w.toString(goja.Undefined(), v)
-	var interrupted *goja.InterruptedError
-	switch {
-	case err == nil:
+	if err == nil {
 		e.Message = cut(text.String())
-	case errors.As(err, &interrupted):
+	} else if _, ok := err.(*goja.InterruptedError); ok {
 		return w.explain(err)
 	}
 	return e

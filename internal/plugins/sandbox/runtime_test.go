@@ -238,7 +238,30 @@ func TestRuntime_Exceptions(t *testing.T) {
 	call(t, r, "fine")
 }
 
-// TestRuntime_Limits: whatever the script does, the call ends, and the next one works.
+// TestRuntime_ForgedGoError: code of the script that runs while its exception is read.
+func TestRuntime_ForgedGoError(t *testing.T) {
+	r := start(t, `
+		function forge(get) { const e = Object.create(GoError.prototype); Object.defineProperty(e, "value", { get }); throw e }
+		function throws() { forge(() => { throw new Error("x".repeat(1e6)) }) }
+		function loops() { forge(() => { for(;;); }) }
+		function lies() { forge(() => ({ number: 1 })) }
+		function fine() { return 1 }
+		function names() { const o = { ["n".repeat(1e6)](n) { if (n) Object.values(o)[0](n - 1); else throw "deep" } }; Object.values(o)[0](400) }`,
+		Limits{CallTimeout: 2 * time.Second})
+	for _, fn := range []string{"throws", "lies", "names"} {
+		_, err := r.Call(context.Background(), fn)
+		var se *ScriptError
+		if !errors.As(err, &se) || len(se.Message) > maxErrorText+10 || len(se.Stack) > maxErrorText+10 || se.cause != nil {
+			t.Errorf("%s: %.200v", fn, err)
+		}
+	}
+	if _, err := r.Call(context.Background(), "loops"); !errors.Is(err, ErrTimeout) {
+		t.Errorf("loops: %.200v", err)
+	}
+	call(t, r, "fine")
+}
+
+// TestRuntime_Limits: whatever the script does, the call ends. The next one works, unless it was memory.
 func TestRuntime_Limits(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -267,6 +290,12 @@ func TestRuntime_Limits(t *testing.T) {
 			r := start(t, `var after = false; function f() { `+tc.body+` } function state() { return after }`, limits)
 			if _, err := r.Call(context.Background(), "f"); !errors.Is(err, tc.want) {
 				t.Fatalf("err = %v, want %v", err, tc.want)
+			}
+			if tc.want == ErrMemory {
+				if _, err := r.Call(context.Background(), "state"); !errors.Is(err, ErrClosed) {
+					t.Errorf("the next call: %v", err)
+				}
+				return
 			}
 			if got := call(t, r, "state"); got != false {
 				t.Errorf("a finally block ran after the interrupt")

@@ -153,7 +153,11 @@ func (g *PermissionGate) replace(m PluginManifest, perms []PluginPermission) (un
 	return func() error {
 		g.mu.Lock()
 		defer g.mu.Unlock()
-		return g.set(m.ID, prev)
+		err := g.set(m.ID, prev)
+		if err != nil { // then the file has perms: until a restart, only what both have is approved
+			g.approvals[m.ID] = keepDeclared(g.approvals[m.ID], prev)
+		}
+		return err
 	}, nil
 }
 

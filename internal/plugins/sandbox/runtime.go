@@ -22,7 +22,8 @@ import (
 var (
 	// ErrTimeout: the script ran longer than Limits.CallTimeout.
 	ErrTimeout = errors.New("sandbox: the plugin took too long")
-	// ErrMemory: the script used more than Limits.MaxMemoryHint.
+	// ErrMemory: the script used more than Limits.MaxMemoryHint. Its process is ended, as it may keep
+	// what it has.
 	ErrMemory = errors.New("sandbox: the plugin used too much memory")
 	// ErrStackDepth: the script called functions too deep, as in endless recursion.
 	ErrStackDepth = errors.New("sandbox: the plugin called functions too deep")
@@ -234,7 +235,7 @@ func (r *Runtime) send(f frame) error {
 // nil. A promise is waited for, which takes no time: without timers it settles at once or never.
 //
 // The error is that of ctx when ctx ends first. After an error the script goes on with the state that
-// it has, except when its process ended (ErrCrashed, or a limit that it did not stop at): then every
+// it has, except when its process ended (ErrMemory, ErrCrashed, or a limit that it did not stop at): then every
 // later call is ErrClosed, and only a new Runtime helps. A call is refused with
 // plugins.ErrPermissionDenied once the user withdraws a permission that the script started with.
 func (r *Runtime) Call(ctx context.Context, fn string, args ...any) (any, error) {
@@ -326,6 +327,9 @@ func (r *Runtime) do(ctx context.Context, f frame) (json.RawMessage, error) {
 			case kindHost:
 				go func() { replies <- r.runMethod(hostCtx, m) }()
 			case kindDone:
+				if m.Error != nil && codes[m.Error.Code] == ErrMemory {
+					r.Close()
+				}
 				return m.Value, r.jobError(m.Error, cause, errs)
 			}
 		case v := <-replies:

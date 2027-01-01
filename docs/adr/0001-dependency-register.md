@@ -193,8 +193,8 @@ adopted and stays a fallback that needs an ADR amendment.
   no memory limit, and Go cannot recover when memory runs out: one line such as `"a".repeat(2**33)`, or a
   very deep `JSON.parse`, ends the process that it runs in. Checked with the pinned version. So the
   script runs in this executable started again (`__luz-plugin`), as TeX does, and the app stays up.
-  - Endless loops and recursion, slow regular expressions and a heap that grows step by step only end the
-    call. A script that does not stop, or a crash, ends the process.
+  - Endless loops and recursion and slow regular expressions only end the call. A script that keeps too
+    much memory or does not stop, or a crash, ends the process.
   - The process limits its own memory: `RLIMIT_DATA` on Linux, a Job Object on Windows. macOS has no such
     limit (ADR-0002 §5). There only the time limit of a call ends a script that asks for a lot at once.
   - The process has the rights of the user. What keeps the script from files and the network is goja,
