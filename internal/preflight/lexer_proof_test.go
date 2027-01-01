@@ -136,13 +136,24 @@ func proofPercent(r *rand.Rand) string {
 			open, end = pick("{", `{\small `, `{}{`, `a {{\bfseries `), "}"
 			end = strings.Repeat("}", strings.Count(open, "{")-strings.Count(open, "}"))
 		case 1:
-			open, end = pick(`\textbf{`, `\mbox{`, `\parbox{5cm}{`, `{\textbf{a}`), pick("}", "\n}")
+			open, end = pick(`\textbf{`, `\textcolor{red}{`, `\mbox{`, `\parbox{5cm}{`, `{\textbf{a}`), pick("}", "\n}")
 		}
 		d := pick("|", "+", "!")
 		form := pick(`\verb`, `\verb*`, `\lstinline`, `\lstinline[]`, `\Verb`, `\Verb*`, `\mintinline{tex}`, `\url`, `\path`, `\nolinkurl`)
 		arg := pick("%", "50%", "%a", "a%b") + pick("", run()) + d
 		if strings.HasSuffix(form, "url") || strings.Contains(form, "l") && !strings.Contains(form, "verb") && r.IntN(2) == 0 { // hyperref wants braces
 			arg, d = pick("%", "50%", "{%}")+"}", "{"
+		}
+		// A comment before the argument, and a percent sign as the delimiter.
+		comment := pick("", " ") + "% " + pick("c", "{", "}", `\begin{verbatim}`, `\verb|`, "|", run()) + "\n"
+		switch {
+		case r.IntN(3) > 0:
+		case strings.HasPrefix(form, `\lstinline`):
+			form += comment + pick("", comment, "["+comment+"]", comment+"["+comment+"]"+comment)
+		case strings.HasPrefix(form, `\mint`):
+			form = `\mintinline` + comment + "{tex}"
+		case d != "{":
+			d, arg = "%", pick("a", "a ", `\begin{verbatim}`)+"%"
 		}
 		b.WriteString(open + form + d + arg + pick("", " ", run()) + end + " " + run() + pick("", "", "% c\n", "\n"))
 		if probe > 'u' {
@@ -193,7 +204,7 @@ func TestLex_TeXProof(t *testing.T) {
 			t.Run(fmt.Sprintf("%s_%d", engine, i), func(t *testing.T) {
 				t.Parallel()
 				dir := t.TempDir()
-				doc := "\\documentclass{article}\n\\usepackage{listings,fancyvrb}\n\\usepackage[draft]{minted}\n\\usepackage{hyperref}\n\\newtheorem{thm}{T}\n" + defs.String() + "\\begin{document}\n" + src + "\n\\end{document}\n"
+				doc := "\\documentclass{article}\n\\usepackage{listings,fancyvrb}\n\\usepackage[draft]{minted}\n\\usepackage{hyperref,xcolor}\n\\newtheorem{thm}{T}\n" + defs.String() + "\\begin{document}\n" + src + "\n\\end{document}\n"
 				if err := os.WriteFile(filepath.Join(dir, "main.tex"), []byte(doc), 0o600); err != nil {
 					t.Fatal(err)
 				}

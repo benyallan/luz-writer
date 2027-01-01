@@ -84,7 +84,8 @@ const maxEnvNameLen = 64
 //     end of its line. Other inline verbatim commands (`\lstinline`,
 //     `\Verb`, `\mintinline`, `\url`, `\path`, `\nolinkurl`) are ordinary
 //     commands: their arguments are lexed as TeX source, but `%` is Text
-//     there, so this can only add Commands, never hide one (see inlineEnd);
+//     there and nothing is verbatim, so this can only add Commands, never
+//     hide one (see inlineArgs);
 //   - after `\begin{verbatim}`, `verbatim*`, `comment`, `Verbatim`,
 //     `lstlisting` or `minted`, everything up to the matching `\end{<env>}`
 //     is one Text token; an unterminated body runs to the end of src.
@@ -184,7 +185,7 @@ func (l *lexer) run(end int) {
 			l.depth = max(l.depth-1, 0)
 		case '%':
 			l.flushText()
-			if l.raw || l.noComments || l.pos < l.inlineTo {
+			if l.raw || l.noComments || l.inInline() {
 				// The `%` may be verbatim text (in \verb|%|, \url{50%}, a
 				// verbatim body) that TeX does not read as a comment, so
 				// LexRaw lexes the rest of the line as source.
@@ -220,15 +221,15 @@ type lexer struct {
 	depth int
 	// noComments makes `%` a one-character Text token, as in LexRaw.
 	noComments bool
-	// inlineTo is the end of the inline verbatim form that the lexer is in or
-	// has passed: `%` is Text before it.
-	inlineTo int
+	// inlineFrom and inlineTo bound the inline verbatim form that the lexer is
+	// in or has passed: `%` is Text there, and no other form starts there.
+	inlineFrom, inlineTo int
 	// argDepth is the depth of the outermost open group that is the argument
 	// of one of the argCommands, or 0.
 	argDepth int
 	// opt tracks the optional argument at depth 0 (see trackOptional).
 	opt optional
-	// mayClose is the first `]` or `^^` (which may be one) that lexOptional found.
+	// mayClose is the first `]` or `^^` that mayCloseBefore found.
 	mayClose int
 	// noOptional is set on the lexer that follows the plain reading of a `[`.
 	noOptional bool
@@ -500,11 +501,11 @@ func (l *lexer) lexBackslash(i int) {
 				return
 			}
 		}
-		l.markInline(i, false)
+		l.markInline(i)
 	case "lstinline", "Verb", "url", "path", "nolinkurl", "mintinline":
 		// In an optional argument TeX may have dropped the text after the `%`,
 		// and the `]` in it.
-		if l.markInline(i, string(l.name[1:]) == "mintinline") && l.verbatimHere() && l.lexOptional((*lexer).lexBackslashAt) {
+		if l.markInline(i) && l.verbatimHere() && l.lexOptional((*lexer).lexBackslashAt) {
 			return
 		}
 	case "begin":
@@ -544,62 +545,116 @@ var argCommands = map[string]bool{
 	`\textbf`: true, `\textit`: true, `\textsl`: true, `\textsc`: true, `\textsf`: true, `\textrm`: true, `\texttt`: true,
 	`\emph`: true, `\underline`: true, `\mbox`: true, `\footnote`: true, `\footnotetext`: true, `\caption`: true,
 	`\part`: true, `\chapter`: true, `\section`: true, `\subsection`: true, `\subsubsection`: true, `\paragraph`: true,
-	`\title`: true, `\author`: true,
+	`\title`: true, `\author`: true, `\thanks`: true, `\textcolor`: true,
 }
 
 // isArgument reports whether a `{` at l.pos starts the argument of one of the
-// argCommands, also after its star.
+// argCommands, also after its star, or the text of a `\textcolor{name}`.
 func (l *lexer) isArgument() bool {
+	color := false
 	for i := len(l.toks) - 1; i >= 0; i-- {
 		switch t := l.toks[i]; t.Kind {
 		case Command:
-			return argCommands[t.Value]
+			return argCommands[t.Value] && (!color || t.Value == `\textcolor`)
 		case Text:
 			if v := strings.Trim(t.Value, " \t\r\n"); v != "" && v != "*" {
 				return false
 			}
-		case BeginGroup, EndGroup:
+		case EndGroup:
+			if color || i < 2 || l.toks[i-1].Kind != Text || l.toks[i-2].Kind != BeginGroup {
+				return false
+			}
+			color = true
+			i -= 2
+		case BeginGroup:
 			return false
 		}
 	}
 	return false
 }
 
-// markInline sets inlineTo for an inline verbatim command whose name ends at
+// inInline reports whether l.pos is in an inline verbatim form.
+func (l *lexer) inInline() bool { return l.inlineFrom <= l.pos && l.pos < l.inlineTo }
+
+// markInline sets inlineFrom and inlineTo for an inline verbatim command whose name ends at
 // i. In the argument of one of the argCommands TeX has already dropped what
 // follows a `%`, so it is a comment there, and PF-SYN-003 finds the argument
 // that it leaves open, as in `\footnote{\url{a%20b}}`. markInline reports
-// whether it set inlineTo and there is a `%` before it.
-func (l *lexer) markInline(i int, lang bool) bool {
+// whether it did and there is a `%` before inlineTo.
+func (l *lexer) markInline(i int) bool {
 	if l.raw || l.argDepth > 0 || l.pos < l.inlineTo {
 		return false
 	}
-	l.inlineTo = l.inlineEnd(i, lang)
+	l.inlineFrom, l.inlineTo = l.inlineArgs(i, string(l.name[1:]))
 	return strings.Contains(l.src[i:l.inlineTo], "%")
 }
 
-// inlineEnd returns the end of the arguments of an inline verbatim command
-// whose name ends at i: a star, `[...]`, with lang a `{language}`, and then
+// inlineArgs bounds the arguments of the inline verbatim command `\name`,
+// which ends at i: a star, `[...]`, for `\mintinline` a `{language}`, and then
 // `{...}` or `<d>...<d>`. Each ends on its line at the latest, and the lexer
 // scans no form inside another, so lexing stays linear.
-func (l *lexer) inlineEnd(i int, lang bool) int {
+//
+// `\lstinline` looks for its delimiter, and `\mintinline` for its language,
+// while a `%` still starts a comment. Then from is after the comments. For the
+// other commands such a `%` is the delimiter (measured with pdflatex).
+func (l *lexer) inlineArgs(i int, name string) (from, to int) {
 	s := l.src
-	p := l.skipBlank(i)
+	from = i
+	skip := l.skipBlank
+	comments := name == "lstinline" || name == "mintinline"
+	if comments {
+		skip = func(p int) int {
+			q := l.skipComments(p)
+			if q != l.skipBlank(p) {
+				from = q
+			}
+			return q
+		}
+	}
+	p := skip(i)
 	if p < len(s) && s[p] == '*' {
-		p = l.skipBlank(p + 1)
+		p = skip(p + 1)
 	}
 	if p < len(s) && s[p] == '[' {
-		p = l.skipBlank(min(l.scanTo(p, ']')+1, len(s)))
+		end := min(l.scanTo(p, ']')+1, len(s))
+		if comments && strings.Contains(s[p:end], "%") { // the `]` may be in a comment
+			if limit := min(len(s), p+maxInlineOptsLen); l.mayCloseBefore(limit) {
+				if q, ok := l.scanArg(p+1, limit, ']', false); ok {
+					from, end = q, q
+				}
+			}
+		}
+		p = skip(end)
 	}
-	if lang && p < len(s) && s[p] == '{' {
+	if name == "mintinline" && p < len(s) && s[p] == '{' {
 		p = l.skipBlank(min(l.scanTo(p, '}')+1, len(s)))
 	}
+	return from, l.inlineEnd(p)
+}
+
+// skipComments is skipBlank that also skips comments, each with its line break
+// and the spaces after it.
+func (l *lexer) skipComments(p int) int {
+	p = l.skipBlank(p)
+	for p < len(l.src) && l.src[p] == '%' {
+		p = l.skipBlank(l.lineEnd(p))
+	}
+	return p
+}
+
+// inlineEnd returns the end of the `{...}`, before its `}`, or of the
+// `<d>...<d>` at p.
+func (l *lexer) inlineEnd(p int) int {
+	s := l.src
 	if p >= len(s) || isLineBreak(s[p]) {
 		return p
 	}
 	if s[p] != '{' {
 		delim, size := utf8.DecodeRuneInString(s[p:])
-		return l.scanTo(p+size, delim)
+		if p = l.scanTo(p+size, delim); p < len(s) && !isLineBreak(s[p]) {
+			p += size // through the delimiter, which may be a `%`
+		}
+		return p
 	}
 	for depth := 0; p < len(s) && !isLineBreak(s[p]); p++ {
 		switch s[p] {
@@ -620,6 +675,20 @@ func (l *lexer) lexBackslashAt() {
 	l.lexBackslash(next)
 }
 
+// mayCloseBefore reports whether there is a `]`, or a `^^` which may be one,
+// from l.pos to limit. It is cheap also for many forms without one.
+func (l *lexer) mayCloseBefore(limit int) bool {
+	if l.mayClose < l.pos {
+		l.mayClose = len(l.src)
+		for _, mark := range []string{"]", "^^"} {
+			if i := strings.Index(l.src[l.pos:l.mayClose], mark); i >= 0 {
+				l.mayClose = l.pos + i
+			}
+		}
+	}
+	return l.mayClose < limit
+}
+
 // lexOptional handles a verbatim form at l.pos inside an optional argument,
 // which TeX has already tokenized, so the form hides nothing. It lexes from
 // l.pos through the closing `]` and reports true. It consumes nothing when no
@@ -636,15 +705,7 @@ func (l *lexer) lexOptional(form func(*lexer)) bool {
 	}
 	l.opt.open = false
 	limit := min(len(l.src), l.pos+maxEnvArgsLen)
-	if l.mayClose < l.pos { // kept, so that many forms without a `]` stay cheap
-		l.mayClose = len(l.src)
-		for _, mark := range []string{"]", "^^"} {
-			if i := strings.Index(l.src[l.pos:l.mayClose], mark); i >= 0 {
-				l.mayClose = l.pos + i
-			}
-		}
-	}
-	if l.mayClose >= limit {
+	if !l.mayCloseBefore(limit) {
 		return false
 	}
 	closing, ok := l.scanArg(l.pos, limit, ']', l.opt.long)
@@ -747,6 +808,10 @@ var verbatimEnvs = map[string]envArgs{
 // maxEnvArgsLen bounds the lookahead over a verbatim environment's
 // `[...]` and `{language}`.
 const maxEnvArgsLen = 4096
+
+// maxInlineOptsLen bounds the lookahead over the `[...]` of \lstinline and
+// \mintinline when it holds a comment.
+const maxInlineOptsLen = 512
 
 // lexVerbatimEnv runs right after a `\begin` token. When it is followed by
 // `{<verbatim env>}`, it emits the separating space and the group, lexes
@@ -934,12 +999,12 @@ func (l *lexer) lexOrdinary(end int) {
 	}
 	sub := &lexer{src: l.src[:end], pos: l.pos, line: l.line, col: l.col, prevCR: l.prevCR, toks: l.toks,
 		atLetter: l.atLetter, verbConfig: l.verbConfig, depth: l.depth, inArgs: true, noComments: l.noComments,
-		inlineTo: l.inlineTo, argDepth: l.argDepth}
+	}
 	sub.run(end)
 	l.toks = sub.toks
 	l.pos, l.line, l.col, l.prevCR, l.atLetter = sub.pos, sub.line, sub.col, sub.prevCR, sub.atLetter
 	l.verbConfig, l.depth = sub.verbConfig, sub.depth
-	l.inlineTo, l.argDepth = sub.inlineTo, sub.argDepth
+	l.argDepth = sub.argDepth
 }
 
 // lexRestOfLine lexes the rest of the line after an lstlisting's
@@ -967,8 +1032,9 @@ func (l *lexer) lexRestOfLine() {
 }
 
 // verbatimHere reports whether \verb and verbatim environments may be
-// verbatim at the current position (see the depth and inArgs fields).
-func (l *lexer) verbatimHere() bool { return !l.raw && l.depth == 0 && !l.inArgs }
+// verbatim at the current position (see the depth and inArgs fields). In an
+// inline form they are its text, and the form may end inside them.
+func (l *lexer) verbatimHere() bool { return !l.raw && l.depth == 0 && !l.inArgs && !l.inInline() }
 
 // decode returns src[from:to] with `^^` notation decoded.
 func (l *lexer) decode(from, to int) string {
