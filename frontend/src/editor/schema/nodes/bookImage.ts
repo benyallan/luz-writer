@@ -1,6 +1,5 @@
 import { Node, mergeAttributes } from '@tiptap/core'
 import {
-  hasDataAttribute,
   nullableNumberAttribute,
   nullableStringAttribute,
   pluginDataAttribute,
@@ -12,15 +11,15 @@ import {
  * assetPath is relative to the project root, under assets/. The Go validator
  * checks the path, width range and anchor; the schema only carries them.
  *
- * The Go validator rejects an empty assetPath, so an image must not be created without one
- * (LW-194): insert images with the insertBookImage command, which refuses an empty path, and
- * pasted figures without a data-asset-path are skipped. (The schema attr keeps its '' default:
+ * The Go validator rejects a document with an empty or unsafe assetPath, so an image must not be
+ * created with one (LW-194, LW-235): insert images with the insertBookImage command, which refuses
+ * such a path, and pasted figures with one are skipped. (The schema attr keeps its '' default:
  * TipTap 2's `isRequired` does not reach the ProseMirror schema.)
  */
 declare module '@tiptap/core' {
   interface Commands<ReturnType> {
     bookImage: {
-      /** Inserts a bookImage at the selection; returns false, inserting nothing, for an empty path. */
+      /** Inserts a bookImage at the selection; returns false, inserting nothing, for a path that Go refuses. */
       insertBookImage: (attrs: {
         assetPath: string
         caption?: string | null
@@ -31,6 +30,17 @@ declare module '@tiptap/core' {
   }
 }
 
+/** The path of an image without the spaces around it, or null when Go would refuse it:
+ *  assetPathProblem in internal/compiler/ast/validate.go. */
+function usablePath(raw: string | null): string | null {
+  const path = (raw ?? '').trim()
+  if (/[\\{}%#~^$&"\p{Cc}\p{Cf}\p{Cs}]/u.test(path)) return null
+  const [root, ...rest] = path.split('/')
+  return root === 'assets' && rest.length > 0 && rest.every((s) => !['', '.', '..'].includes(s)) ? path : null
+}
+
+const PATH_ATTRIBUTE = 'data-asset-path'
+
 export const BookImage = Node.create({
   name: 'bookImage',
   group: 'block',
@@ -40,7 +50,10 @@ export const BookImage = Node.create({
 
   addAttributes() {
     return {
-      assetPath: stringAttribute('data-asset-path', ''),
+      assetPath: {
+        ...stringAttribute(PATH_ATTRIBUTE, ''),
+        parseHTML: (element: HTMLElement) => usablePath(element.getAttribute(PATH_ATTRIBUTE)) ?? '',
+      },
       caption: nullableStringAttribute('data-caption'),
       widthPercent: nullableNumberAttribute('data-width-percent'),
       anchorId: nullableStringAttribute('data-anchor-id', false),
@@ -49,7 +62,7 @@ export const BookImage = Node.create({
   },
 
   parseHTML() {
-    return [{ tag: 'figure[data-type="book-image"]', getAttrs: hasDataAttribute('data-asset-path') }]
+    return [{ tag: 'figure[data-type="book-image"]', getAttrs: (e) => (usablePath(e.getAttribute(PATH_ATTRIBUTE)) === null ? false : null) }]
   },
 
   addCommands() {
@@ -57,8 +70,8 @@ export const BookImage = Node.create({
       insertBookImage:
         (attrs) =>
         ({ commands }) => {
-          const assetPath = attrs.assetPath.trim()
-          if (assetPath === '') return false
+          const assetPath = usablePath(attrs.assetPath)
+          if (assetPath === null) return false
           return commands.insertContent({ type: this.name, attrs: { ...attrs, assetPath } })
         },
     }
