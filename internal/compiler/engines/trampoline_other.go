@@ -8,10 +8,10 @@ import (
 	"os/exec"
 )
 
-// TrampolineSupported reports whether RunWith can apply Limits on this
+// TrampolineSupported reports whether RunWith can apply all Limits on this
 // platform. There is no exec on Windows, so the trampoline does not exist
 // there and RunWith runs the program directly; the Job Object of
-// runner_windows.go still bounds the process tree (ADR-0002 §5).
+// runner_windows.go bounds the process tree and its memory (ADR-0002 §5).
 func TrampolineSupported() bool { return false }
 
 // RunTrampolineIfRequested refuses and exits when the process was started

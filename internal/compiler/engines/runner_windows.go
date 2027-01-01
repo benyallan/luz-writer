@@ -3,7 +3,9 @@
 package engines
 
 import (
+	"errors"
 	"fmt"
+	"log/slog"
 	"os/exec"
 	"sync"
 	"syscall"
@@ -25,6 +27,7 @@ var (
 const (
 	createSuspended                 = 0x00000004
 	jobObjectExtendedLimitInfoClass = 9
+	jobObjectLimitProcessMemory     = 0x00000100
 	jobObjectLimitKillOnJobClose    = 0x00002000
 	processTerminate                = 0x0001
 	processSetQuota                 = 0x0100
@@ -56,8 +59,11 @@ type jobObjectExtendedLimitInformation struct {
 // tree. The program is started suspended and only resumed once it is in the
 // job, so it cannot spawn a child that escapes the job first.
 //
+// The job also limits the memory that each process may commit.
+//
 // If the job cannot be created or the program cannot be assigned to it, the
-// runner falls back to exec.Cmd's default of killing only the direct child.
+// runner logs it and falls back to exec.Cmd's default of killing only the
+// direct child. There is no memory limit then.
 type processTree struct {
 	cmd *exec.Cmd
 
@@ -65,12 +71,19 @@ type processTree struct {
 	job      syscall.Handle // 0 when no job is in use
 	assigned bool           // the program is in the job and resumed
 	killed   bool           // kill ran before the program was resumed
+	limited  bool           // the program ran with the job's limits
 }
 
-func newProcessTree(cmd *exec.Cmd) *processTree {
+// newJob is newKillOnCloseJob. Tests replace it.
+var newJob = newKillOnCloseJob
+
+// newProcessTree creates the job. memory is the limit of each process in
+// bytes; zero means none.
+func newProcessTree(cmd *exec.Cmd, memory uint64) *processTree {
 	t := &processTree{cmd: cmd}
-	job, err := newKillOnCloseJob()
+	job, err := newJob(memory)
 	if err != nil {
+		warnNoJob(cmd, err)
 		return t // fallback: default Cancel kills the direct child only
 	}
 	t.job = job
@@ -80,6 +93,19 @@ func newProcessTree(cmd *exec.Cmd) *processTree {
 	cmd.SysProcAttr.CreationFlags |= createSuspended
 	cmd.Cancel = t.kill
 	return t
+}
+
+// warnNoJob logs the fallback (ADR-0002 §5).
+func warnNoJob(cmd *exec.Cmd, err error) {
+	slog.Warn("no job object: the program runs without a memory limit, and only it is killed on cancel, not its children",
+		"program", cmd.Path, "error", err)
+}
+
+// limitsMemory reports whether the program ran in the job.
+func (t *processTree) limitsMemory() bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.limited
 }
 
 func (t *processTree) start() error {
@@ -109,6 +135,7 @@ func (t *processTree) enterJob() error {
 	if t.killed {
 		// Cancelled while still suspended: the program never ran, so it
 		// has no descendants. Wait will collect it.
+		t.limited = true // it never ran without the limit
 		t.closeJobLocked()
 		return nil
 	}
@@ -117,9 +144,10 @@ func (t *processTree) enterJob() error {
 		return fmt.Errorf("engines: open process: %w", err)
 	}
 	defer syscall.CloseHandle(h)
-	if r, _, _ := procAssignProcessToJobObject.Call(uintptr(t.job), uintptr(h)); r != 0 {
-		t.assigned = true
+	if r, _, err := procAssignProcessToJobObject.Call(uintptr(t.job), uintptr(h)); r != 0 {
+		t.assigned, t.limited = true, true
 	} else {
+		warnNoJob(t.cmd, fmt.Errorf("assign process: %w", err))
 		t.closeJobLocked() // fallback: kill only the direct child
 	}
 	if status, _, _ := procNtResumeProcess.Call(uintptr(h)); status != 0 {
@@ -158,13 +186,17 @@ func (t *processTree) closeJobLocked() {
 	t.assigned = false
 }
 
-func newKillOnCloseJob() (syscall.Handle, error) {
+func newKillOnCloseJob(memory uint64) (syscall.Handle, error) {
 	r, _, err := procCreateJobObjectW.Call(0, 0)
 	if r == 0 {
 		return 0, fmt.Errorf("engines: create job object: %w", err)
 	}
 	job := syscall.Handle(r)
 	info := jobObjectExtendedLimitInformation{LimitFlags: jobObjectLimitKillOnJobClose}
+	if memory > 0 {
+		info.LimitFlags |= jobObjectLimitProcessMemory
+		info.ProcessMemoryLimit = uintptr(min(memory, uint64(^uintptr(0))))
+	}
 	ok, _, err := procSetInformationJobObject.Call(
 		uintptr(job),
 		jobObjectExtendedLimitInfoClass,
@@ -178,6 +210,17 @@ func newKillOnCloseJob() (syscall.Handle, error) {
 	return job, nil
 }
 
-// classifyExit has nothing to add on Windows: there is no RLIMIT_FSIZE and
-// no signal status.
-func classifyExit(err error) error { return err }
+// classifyExit wraps err with ErrCrashed when the exit code is an NTSTATUS
+// error, such as 0xC0000005 (access violation) or 0xC0000017 (no memory):
+// Windows ends a program with it after an exception that nothing handled.
+// There is no RLIMIT_FSIZE on Windows.
+func classifyExit(err error) error {
+	var ee *exec.ExitError
+	if !errors.As(err, &ee) {
+		return err
+	}
+	if code := uint32(ee.ExitCode()); code>>30 == 3 {
+		return fmt.Errorf("%w (0x%X): %w", ErrCrashed, code, err)
+	}
+	return err
+}

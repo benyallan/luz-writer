@@ -11,11 +11,13 @@ type processTree struct {
 	cmd *exec.Cmd
 }
 
-func newProcessTree(cmd *exec.Cmd) *processTree { return &processTree{cmd: cmd} }
+func newProcessTree(cmd *exec.Cmd, _ uint64) *processTree { return &processTree{cmd: cmd} }
 
 func (t *processTree) start() error { return t.cmd.Start() }
 
 func (t *processTree) release() {}
+
+func (t *processTree) limitsMemory() bool { return false }
 
 // classifyExit has nothing to add on these platforms.
 func classifyExit(err error) error { return err }
