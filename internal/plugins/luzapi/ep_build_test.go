@@ -27,6 +27,14 @@ func rootOf(dir *string) func() (string, error) {
 	}
 }
 
+// projectOf is rootOf with an id, the name of the directory.
+func projectOf(dir *string) func() (string, string, error) {
+	return func() (string, string, error) {
+		root, err := rootOf(dir)()
+		return filepath.Base(root), root, err
+	}
+}
+
 func waitFor(t *testing.T, what string, ok func() bool) {
 	t.Helper()
 	for end := time.Now().Add(10 * time.Second); !ok(); time.Sleep(5 * time.Millisecond) {
@@ -54,11 +62,11 @@ func TestBuild_WritesCover(t *testing.T) {
 			luz.exports.writeFile("covers/capa-" + e.profileName + ".pdf", new Uint8Array([37, 80, 255]))
 			luz.exports.writeFile("event.json", JSON.stringify({...e, spine}))
 		})`, BuildNamespace(), ExportWriterNamespace(root), gate)
-	b := NewBuildEvents(root)
+	b := NewBuildEvents(projectOf(&open))
 	detach := b.Attach(testID, r)
 	go func() { _, _ = r.Call(context.Background(), "wait") }() // the plugin is busy while the project changes
 	<-busy
-	b.Completed(exporter.BuildCompletedEvent{ProfileName: "x", PageCount: 200, TrimWidthMm: 140, TrimHeightMm: 210, BleedMm: 3, OutputPath: "exports/x.pdf",
+	b.Completed(exporter.BuildCompletedEvent{ProjectID: filepath.Base(dir), ProfileName: "x", PageCount: 200, TrimWidthMm: 140, TrimHeightMm: 210, BleedMm: 3, OutputPath: "exports/x.pdf",
 		PluginData: domain.PluginDataMap{testID: {"mine": true}, otherID: {"secret": true}}})
 	open = later
 	close(hold)
@@ -105,7 +113,7 @@ func (e emitter) Emit(ctx context.Context, _, _ string, args ...any) error { ret
 // TestBuildEvents_NeverWait: a stuck plugin delays neither the export nor the other plugins.
 func TestBuildEvents_NeverWait(t *testing.T) {
 	dir := t.TempDir()
-	b := NewBuildEvents(rootOf(&dir))
+	b := NewBuildEvents(projectOf(&dir))
 	got, ended := make(chan string, 10), make(chan error, 1)
 	detach := b.Attach("stuck", emitter(func(ctx context.Context, _ ...any) error {
 		<-ctx.Done()
@@ -136,8 +144,8 @@ func TestBuildEvents_NeverWait(t *testing.T) {
 			}
 			b.mu.Unlock()
 		}
-		b.Completed(exporter.BuildCompletedEvent{ProfileID: "p1", PluginData: domain.PluginDataMap{"stuck": {"secret": true}}})
-		b.Completed(exporter.BuildCompletedEvent{ProfileID: "p2"})
+		b.Completed(exporter.BuildCompletedEvent{ProjectID: filepath.Base(dir), ProfileID: "p1", PluginData: domain.PluginDataMap{"stuck": {"secret": true}}})
+		b.Completed(exporter.BuildCompletedEvent{ProjectID: filepath.Base(dir), ProfileID: "p2"})
 	}()
 	select {
 	case <-done:
@@ -163,12 +171,60 @@ func TestBuildEvents_NeverWait(t *testing.T) {
 	case <-time.After(10 * time.Second):
 		t.Error("the running callback goes on")
 	}
-	dir = "" // no project: nothing to do
-	b.Completed(exporter.BuildCompletedEvent{ProfileID: "p3"})
+	b.Completed(exporter.BuildCompletedEvent{ProjectID: "closed", ProfileID: "p3"})
+	dir = "" // no project
+	b.Completed(exporter.BuildCompletedEvent{ProjectID: filepath.Base(dir), ProfileID: "p4"})
 	select {
 	case id := <-got:
-		t.Errorf("got %s with no project open", id)
+		t.Errorf("got %s, whose project is not open", id)
 	case <-time.After(20 * time.Millisecond):
+	}
+}
+
+// TestBuildEvents_ClosedRuntime: a runtime that is closed is not asked again.
+func TestBuildEvents_ClosedRuntime(t *testing.T) {
+	dir := t.TempDir()
+	b := NewBuildEvents(projectOf(&dir))
+	b.Attach("closed", emitter(func(context.Context, ...any) error { return sandbox.ErrClosed }))
+	b.Completed(exporter.BuildCompletedEvent{ProjectID: filepath.Base(dir)})
+	waitFor(t, "the end", func() bool {
+		b.mu.Lock()
+		defer b.mu.Unlock()
+		return len(b.queues) == 0
+	})
+}
+
+// TestExportWriter_LinkedExports: an exports directory that is a symlink is refused, wherever it leads.
+func TestExportWriter_LinkedExports(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows needs a right for symlinks")
+	}
+	outside := t.TempDir()
+	for _, target := range []string{".", "nodes", "missing", outside} {
+		dir := t.TempDir()
+		if err := os.Mkdir(filepath.Join(dir, "nodes"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		manifest := filepath.Join(dir, "project.luz.json")
+		if err := os.WriteFile(manifest, []byte("mine"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(target, filepath.Join(dir, "exports")); err != nil {
+			t.Fatal(err)
+		}
+		args := []json.RawMessage{[]byte(`"project.luz.json"`), []byte(`"x"`)}
+		_, err := ExportWriterNamespace(rootOf(&dir)).Methods["writeFile"](context.Background(), testID, args)
+		if err == nil || (target != "missing") != errors.Is(err, plugins.ErrPermissionDenied) {
+			t.Errorf("%s: %v", target, err)
+		}
+		if got, _ := os.ReadFile(manifest); string(got) != "mine" {
+			t.Errorf("%s: the manifest was overwritten", target)
+		}
+		for _, d := range []string{filepath.Join(dir, "nodes"), outside} {
+			if left, _ := os.ReadDir(d); len(left) != 0 {
+				t.Errorf("%s: %s has %v", target, d, left)
+			}
+		}
 	}
 }
 

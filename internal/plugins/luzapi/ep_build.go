@@ -44,7 +44,7 @@ type Emitter interface {
 // BuildEvents passes the completed exports on to the running plugins. The export never waits for a
 // plugin: each one has a queue and a goroutine of its own.
 type BuildEvents struct {
-	root func() (string, error)
+	project func() (id, root string, err error)
 
 	mu     sync.Mutex
 	queues map[*buildQueue]struct{}
@@ -60,17 +60,18 @@ type completedBuild struct {
 	root  string // of the project that was exported
 }
 
-// NewBuildEvents returns a BuildEvents. Its Completed is for BatchExporter.OnBuildCompleted. root is the
-// directory of the open project.
-func NewBuildEvents(root func() (string, error)) *BuildEvents {
-	return &BuildEvents{root: root, queues: map[*buildQueue]struct{}{}}
+// NewBuildEvents returns a BuildEvents. Its Completed is for BatchExporter.OnBuildCompleted. project is the
+// id and the directory of the open project.
+func NewBuildEvents(project func() (id, root string, err error)) *BuildEvents {
+	return &BuildEvents{project: project, queues: map[*buildQueue]struct{}{}}
 }
 
-// Completed gives ev to every attached plugin. It must be called while the exported project is open.
+// Completed gives ev to every attached plugin. It drops an export that ends after its project was closed, as
+// a cancelled one that is slow to stop may: the directory would be that of another project.
 func (b *BuildEvents) Completed(ev exporter.BuildCompletedEvent) {
-	root, err := b.root()
-	if err != nil {
-		slog.Warn("plugins: a build ended with no project open", "err", err)
+	id, root, err := b.project()
+	if err != nil || id != ev.ProjectID {
+		slog.Warn("plugins: a build ended after its project was closed", "output", ev.OutputPath, "err", err)
 		return
 	}
 	b.mu.Lock()
@@ -168,7 +169,7 @@ func ExportWriterNamespace(projectRoot func() (string, error)) sandbox.Namespace
 				}
 				err := writeExport(root, rel, data)
 				if errors.Is(err, fsutil.ErrPathTraversal) {
-					return nil, fmt.Errorf("%w: %q is not a file name inside the exports folder", plugins.ErrPermissionDenied, rel)
+					return nil, fmt.Errorf("%w: %q does not lead to a place inside the exports folder", plugins.ErrPermissionDenied, rel)
 				}
 				if err != nil { // the script does not learn where the project is
 					slog.Error("plugins: write an export", "plugin", pluginID, "err", err)
@@ -181,7 +182,8 @@ func ExportWriterNamespace(projectRoot func() (string, error)) sandbox.Namespace
 }
 
 // writeExport writes data to rel in the exports directory of the project at root. Every step goes through an
-// os.Root, so a symlink cannot lead it elsewhere.
+// os.Root, so a symlink cannot lead it elsewhere. The exports directory itself must not be one either: it
+// could lead to the files of the project.
 func writeExport(root, rel string, data []byte) error {
 	if err := fsutil.CheckRelPath(rel); err != nil {
 		return err
@@ -199,6 +201,15 @@ func writeExport(root, rel string, data []byte) error {
 		return fsutil.AsTraversal(err, exportsDir)
 	}
 	defer exports.Close()
+	opened, err := exports.Stat(".")
+	if err != nil {
+		return err
+	}
+	if entry, err := project.Lstat(exportsDir); err != nil {
+		return err
+	} else if !entry.IsDir() || !os.SameFile(entry, opened) {
+		return fmt.Errorf("%s is not a directory of its own: %w", exportsDir, fsutil.ErrPathTraversal)
+	}
 	if dir := path.Dir(path.Clean(rel)); dir != "." {
 		if err := exports.MkdirAll(dir, 0o755); err != nil {
 			return fsutil.AsTraversal(err, rel)

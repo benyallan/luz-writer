@@ -280,8 +280,8 @@ func (r *Runtime) Call(ctx context.Context, fn string, args ...any) (any, error)
 // Emit calls every callback that the script gave to the event luz.<namespace>.<event>, in their order,
 // each with its own copy of args. It does nothing when the script does not have the namespace.
 //
-// All of them run within one Limits.CallTimeout. One that throws does not stop the others; the error is the
-// first. Otherwise errors are as in Call.
+// All of them run within one Limits.CallTimeout. One that throws does not stop the others, but a
+// stack overflow does. The error is the first. Otherwise errors are as in Call.
 func (r *Runtime) Emit(ctx context.Context, namespace, event string, args ...any) error {
 	in, err := marshalArgs(namespace+"."+event, args)
 	if err != nil {
