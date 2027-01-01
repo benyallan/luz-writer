@@ -158,7 +158,9 @@ func (c *Client) Fetch(ctx context.Context, ref string) (_ string, err error) {
 	from := &source{r: io.LimitReader(body, maxDownload+1)}
 	n, err := io.Copy(f, from)
 	switch {
-	case from.err != nil:
+	case from.err != nil || context.Cause(ctx) != nil:
+		// A server may end its answer properly when the client gives up: then nothing says that the
+		// file is not complete.
 		return "", unavailable(ctx, from.err)
 	case err != nil: // of the file
 		return "", fmt.Errorf("marketplace: download %s: %w", ref, err)

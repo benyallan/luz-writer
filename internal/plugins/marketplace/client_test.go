@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -209,6 +210,29 @@ func TestClient_Errors(t *testing.T) {
 	})
 	if _, err := c.Fetch(context.Background(), "org.a@1.0.0"); !errors.Is(err, ErrUnavailable) || files(t, tmp) != 0 {
 		t.Errorf("half a file: %v", err)
+	}
+}
+
+// endsWithCancel is a transport whose response ends as if it were complete when its request is
+// cancelled.
+type endsWithCancel struct{}
+
+func (endsWithCancel) RoundTrip(r *http.Request) (*http.Response, error) {
+	return &http.Response{StatusCode: http.StatusOK, ContentLength: -1, Body: io.NopCloser(waitFor(r.Context().Done()))}, nil
+}
+
+type waitFor <-chan struct{}
+
+func (w waitFor) Read([]byte) (int, error) {
+	<-w
+	return 0, io.EOF
+}
+
+func TestClient_EndsWhileItGivesUp(t *testing.T) {
+	t.Setenv("TMPDIR", t.TempDir())
+	c := &Client{BaseURL: "https://shop.test", HTTP: &http.Client{Transport: endsWithCancel{}}, timeout: 20 * time.Millisecond}
+	if p, err := c.Fetch(context.Background(), "org.a@1.0.0"); !errors.Is(err, context.DeadlineExceeded) || p != "" {
+		t.Errorf("Fetch = %q, %v", p, err)
 	}
 }
 
