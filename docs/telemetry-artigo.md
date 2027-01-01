@@ -40,7 +40,7 @@ with SCAD. Newest batch first. Update it at the end of every batch, in a few lin
     the app puts back for a move of the author. A test through the whole editor showed it, and one of the panel alone did not.
   - LW-346 led to a second error that nobody had reported: a reference lost its target in the PDF when a comment or a footnote stood at
     the start of the target.
-  - Deliberate faults by the author: 78 in six PRs, none in #396, where the reviewer then tried two. Some survived at first and led to
+  - Deliberate faults by the author: 66 in six PRs, none in #396, where the reviewer then tried two. Some survived at first and led to
     better tests or to less code. One in #397 is still not caught, because only a race would show it.
   - The longest frontend test ran out of its 5 s once, with the Go tests running at the same time. It now has 20 s.
   - The reviewer found that a property typed for an empty paragraph can still go to its neighbour in a rare case (LW-347), and that a
