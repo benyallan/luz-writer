@@ -129,8 +129,8 @@ func (w *worker) run(f frame) {
 	if f.Kind == kindStart {
 		w.maxMemory = f.Start.MaxMemory
 		// The collector lets the heap grow to twice what is alive.
-		w.maxTotal = memoryFactor * (2*w.maxMemory + baseMemory)
-		if err := limitMemory(w.maxTotal); err != nil {
+		w.maxTotal = 2*w.maxMemory + baseMemory
+		if err := limitMemory(memoryFactor * w.maxTotal); err != nil {
 			fmt.Fprintln(os.Stderr, "sandbox: no memory limit:", err)
 		}
 	}
@@ -146,6 +146,7 @@ func (w *worker) run(f frame) {
 	}
 
 	close(end)
+	w.measureMemory() // a system may grant a huge request at once, before the first poll
 	w.mu.Lock()
 	w.job = 0 // no interrupt comes after this, so the next job does not get one
 	w.vm.ClearInterrupt()
@@ -173,16 +174,21 @@ func (w *worker) watchMemory(id uint64, end <-chan struct{}) {
 		case <-end:
 			return
 		case <-poll.C:
-			live, total := memoryUse()
-			if total > w.maxTotal {
-				fmt.Fprintln(os.Stderr, "sandbox: out of memory")
-				os.Exit(2)
-			}
-			if live > w.maxMemory {
+			if w.measureMemory() > w.maxMemory {
 				w.interrupt(id, ErrMemory)
 			}
 		}
 	}
+}
+
+// measureMemory ends the process when it has too much memory, and otherwise returns what the script keeps.
+func (w *worker) measureMemory() uint64 {
+	live, total := memoryUse()
+	if total > w.maxTotal {
+		fmt.Fprintln(os.Stderr, "sandbox: out of memory")
+		os.Exit(2)
+	}
+	return live
 }
 
 // memoryUse returns the size of the heap that the last garbage collection kept, and all the memory that

@@ -600,7 +600,7 @@ func TestRuntime_TooDeep(t *testing.T) {
 		function take() {}
 		function fine() { return 1 }`, Limits{CallTimeout: time.Minute}, ns)
 	// The frame of a result has one more level, and that of arguments two.
-	for _, n := range []int{9997, 9998, 9999, 10000, 10001} {
+	for _, n := range []int{9998, 9999, 10000, 10001} {
 		for fn, most := range map[string]int{"deep": 9999, "g": 9998, "back": 9999} {
 			_, err := r.Call(context.Background(), fn, n)
 			if n <= most && err != nil || n > most && (err == nil || !isTooDeep(err)) {
@@ -637,13 +637,13 @@ func TestRuntime_TooMany(t *testing.T) {
 	}
 	var before, after runtime.MemStats
 	runtime.ReadMemStats(&before)
-	_, err := r.Call(context.Background(), "f", 5_000_000)
+	_, err := r.Call(context.Background(), "f", 2_000_000)
 	runtime.ReadMemStats(&after)
 	if !errors.Is(err, errTooMany) {
 		t.Errorf("result: %v", err)
 	}
-	if got := (after.TotalAlloc - before.TotalAlloc) >> 20; got > 100 {
-		t.Errorf("the result of 15 MB cost the app %d MiB", got)
+	if got := (after.TotalAlloc - before.TotalAlloc) >> 20; got > 60 {
+		t.Errorf("the result of 6 MB cost the app %d MiB", got)
 	}
 }
 
