@@ -1,7 +1,7 @@
 <script setup lang="ts">
 // The text of a comment being written or changed (LW-344). What is typed is never lost: it is stored
 // before the form goes away, whatever the reason, and when everything is saved (LW-345).
-import { onBeforeUnmount, onMounted, ref, useTemplateRef } from 'vue'
+import { onBeforeUnmount, onMounted, ref, useTemplateRef, watch } from 'vue'
 
 const props = defineProps<{ text: string }>()
 const emit = defineEmits<{
@@ -11,32 +11,41 @@ const emit = defineEmits<{
   cancel: [original: string]
 }>()
 
-const original = props.text
-const typed = ref(original)
+const typed = ref(props.text)
 const field = useTemplateRef<HTMLTextAreaElement>('field')
 onMounted(() => field.value?.focus())
 
-/** The author has decided about this text. */
-let decided = false
+/** What Cancel goes back to. */
+let original = props.text
+/** Something was typed that is not stored yet. */
+let unsaved = false
+
+// Changed elsewhere, such as in another pane: that is the text now, unless the author is changing it too.
+watch(() => props.text, (now) => {
+  if (now === typed.value) return
+  original = now
+  if (!unsaved) typed.value = now
+})
 
 function save(): void {
   if (typed.value.trim() === '') return
-  decided = true
+  unsaved = false
   emit('save', typed.value, true)
 }
 
 function cancel(): void {
-  decided = true
+  unsaved = false
   emit('cancel', original)
 }
 
 function flush(): void {
-  if (typed.value.trim() !== '') emit('save', typed.value, false)
+  if (!unsaved || typed.value.trim() === '') return
+  // A new comment may have no place yet: it is tried again.
+  unsaved = props.text === ''
+  emit('save', typed.value, false)
 }
 defineExpose({ flush })
-onBeforeUnmount(() => {
-  if (!decided) flush()
-})
+onBeforeUnmount(flush)
 
 function onEscape(): void {
   if (typed.value === original || typed.value.trim() === '') cancel()
@@ -57,7 +66,7 @@ function onEscape(): void {
       data-testid="luz-comment-text"
       @keydown.ctrl.enter.prevent="save"
       @keydown.meta.enter.prevent="save"
-      @input="decided = false"
+      @input="unsaved = true"
       @keydown.esc.stop="onEscape"
     />
     <div class="luz-comment-form__actions">

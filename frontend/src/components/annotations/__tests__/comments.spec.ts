@@ -378,6 +378,74 @@ describe('comments of the author', () => {
     expect(bodies()).toEqual(['first'])
   })
 
+  it('a comment begun while another is written does not store that one twice', async () => {
+    await open([p(text('one')), p(text('two'))])
+    editor.commands.setTextSelection(2)
+    await click('luz-toolbar-comment')
+    await field().setValue('first')
+    editor.commands.setTextSelection(7)
+    await click('luz-toolbar-comment')
+    await click('luz-toggle-annotations')
+    await save()
+    expect(file.annotations.map((a) => a.body)).toEqual(['first'])
+    expect(JSON.stringify(file.content).match(/annotationAnchor/g)).toHaveLength(1)
+  })
+
+  it('a new comment that found no text is stored once there is some', async () => {
+    await open([p(text('one')), { type: 'sceneBreak' }])
+    await click('luz-toolbar-comment')
+    editor.commands.deleteRange({ from: 0, to: 5 })
+    await field().setValue('kept')
+    await useDocumentsStore().flushAll()
+    expect(file.annotations).toEqual([])
+    editor.commands.undo()
+    await useDocumentsStore().flushAll()
+    expect(file.annotations.map((a) => a.body)).toEqual(['kept'])
+  })
+
+  describe('a comment changed in another pane while its form is open here', () => {
+    const elsewhere = async (body: string) => {
+      useDocumentsStore().annotate('n1', (now) => now.map((a) => ({ ...a, body }) as ast.Annotation), 'other')
+      await flushPromises()
+    }
+    const value = () => (field().element as HTMLTextAreaElement).value
+    const all = async () => {
+      await useDocumentsStore().flushAll()
+      await flushPromises()
+      return file.annotations.map((a) => a.body)
+    }
+    beforeEach(async () => {
+      await open([p(at('at-a'), text('one'))], [note('a')])
+      await click('luz-toggle-annotations')
+      await click('luz-comment-edit')
+    })
+
+    it('stays, when nothing was typed here', async () => {
+      await elsewhere('theirs')
+      expect(value()).toBe('theirs')
+      expect(await all()).toEqual(['theirs'])
+      await click('luz-comment-cancel')
+      expect(await all()).toEqual(['theirs'])
+    })
+
+    it('stays, when what was typed here had been stored before', async () => {
+      await field().setValue('mine')
+      expect(await all()).toEqual(['mine'])
+      await elsewhere('theirs')
+      expect(await all()).toEqual(['theirs'])
+      await click('luz-comment-cancel')
+      expect(await all()).toEqual(['theirs'])
+    })
+
+    it('gives way to what is being typed here, and Cancel goes back to it', async () => {
+      await field().setValue('mine')
+      await elsewhere('theirs')
+      expect(value()).toBe('mine')
+      await click('luz-comment-cancel')
+      expect(await all()).toEqual(['theirs'])
+    })
+  })
+
   it('a click on a mark shows its comment', async () => {
     await open([p(at('at-a'), text('one'), at('at-b'))], [note('a', { resolved: true, anchorId: 'at-b' }), note('b')])
     expect(marks()).toBe(1)

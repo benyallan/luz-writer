@@ -135,8 +135,9 @@ function backToText(): void {
 async function write(pos: number): Promise<void> {
   layer.value = ''
   // A form that is open and empty starts again, with the focus.
-  closeDraft()
-  await nextTick()
+  draftAt.value = null
+  await nextTick() // the form that goes away may still store its text, in its own comment
+  stored.value = null
   noText.value = false
   draftAt.value = pos
 }
