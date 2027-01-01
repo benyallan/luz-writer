@@ -64,7 +64,9 @@ const layer = ref('')
 watch(layers, (now) => {
   if (!now.includes(layer.value)) layer.value = ''
 })
-const shown = computed(() => all.value.filter((a) => layer.value === '' || a.layer === layer.value))
+/** The comment in the form of a new one, once it is stored: it is listed when the author is done. */
+const stored = shallowRef<ast.Annotation | null>(null)
+const shown = computed(() => all.value.filter((a) => a.id !== stored.value?.id && (layer.value === '' || a.layer === layer.value)))
 
 /** "plugin:org.example.reviewer" is shown without its prefix. */
 const nameOf = (id: string): string => id.replace(/^plugin:/, '')
@@ -118,7 +120,7 @@ const draft = useTemplateRef<InstanceType<typeof CommentForm>>('draft')
 const editing = ref<string | null>(null)
 const noText = ref(false)
 
-/** Stores the comments that are still being written. */
+/** Stores the comments that are still being written; their forms stay open. */
 function flush(): void {
   draft.value?.flush()
   forms.value?.forEach((f) => f.flush())
@@ -133,13 +135,26 @@ function backToText(): void {
 async function write(pos: number): Promise<void> {
   layer.value = ''
   // A form that is open and empty starts again, with the focus.
-  draftAt.value = null
+  closeDraft()
   await nextTick()
   noText.value = false
   draftAt.value = pos
 }
 
+function closeDraft(): void {
+  draftAt.value = null
+  stored.value = null
+}
+
 function add(body: string, done: boolean): void {
+  // Stored before, unless its place was deleted since.
+  if (stored.value && anchors.value.has(stored.value.anchorId)) {
+    change(stored.value, { body })
+    if (!done) return
+    closeDraft()
+    backToText()
+    return
+  }
   const { state, view } = props.editor
   const anchorId = newUlid()
   const at = draftAt.value
@@ -148,30 +163,36 @@ function add(body: string, done: boolean): void {
     noText.value = true
     return
   }
-  draftAt.value = null
-  documents.annotate(props.nodeId, (now) => [...now, newComment(anchorId, body)], props.sourceId)
+  const comment = newComment(anchorId, body)
+  documents.annotate(props.nodeId, (now) => [...now, comment], props.sourceId)
   view.dispatch(tr)
-  if (done) backToText()
-}
-
-function cancel(): void {
-  draftAt.value = null
+  if (!done) {
+    stored.value = comment
+    return
+  }
+  closeDraft()
   backToText()
 }
 
-function cancelEdit(): void {
-  editing.value = null
+function cancelDraft(): void {
+  const { state, view } = props.editor
+  const tr = stored.value && deleteAnchor(state, stored.value.anchorId)
+  closeDraft()
+  if (tr) view.dispatch(tr)
   backToText()
 }
 
 function change(a: ast.Annotation, part: Partial<Pick<ast.Annotation, 'body' | 'resolved'>>): void {
+  const now = documents.get(props.nodeId)?.document?.annotations?.find((x) => x.id === a.id)
+  if (!now || Object.entries(part).every(([key, value]) => now[key as keyof typeof part] === value)) return
   documents.annotate(props.nodeId, (now) => now.map((x) => (x.id === a.id ? ({ ...x, ...part } as ast.Annotation) : x)), props.sourceId)
 }
 
 function rewrite(a: ast.Annotation, body: string, done: boolean): void {
-  editing.value = null
   change(a, { body })
-  if (done) backToText()
+  if (!done) return
+  editing.value = null
+  backToText()
 }
 
 /** Another comment being changed is stored first. */
@@ -251,7 +272,7 @@ onBeforeUnmount(() => {
         ref="draft"
         text=""
         @save="add"
-        @cancel="cancel"
+        @cancel="cancelDraft"
       />
       <p
         v-if="noText"
@@ -298,7 +319,7 @@ onBeforeUnmount(() => {
           ref="forms"
           :text="a.body"
           @save="(body, done) => rewrite(a, body, done)"
-          @cancel="cancelEdit"
+          @cancel="(original) => rewrite(a, original, true)"
         />
         <p
           v-else-if="a.body"

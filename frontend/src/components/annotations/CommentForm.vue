@@ -1,30 +1,45 @@
 <script setup lang="ts">
-// The text of a comment being written or changed (LW-344).
-import { onMounted, ref, useTemplateRef } from 'vue'
+// The text of a comment being written or changed (LW-344). What is typed is never lost: it is stored
+// before the form goes away, whatever the reason, and when everything is saved (LW-345).
+import { onBeforeUnmount, onMounted, ref, useTemplateRef } from 'vue'
 
 const props = defineProps<{ text: string }>()
-/** `done`: the author asked for it, and goes back to the text. */
-const emit = defineEmits<{ save: [text: string, done: boolean]; cancel: [] }>()
+const emit = defineEmits<{
+  /** `done`: the author asked for it, and goes back to the text. Otherwise the form stays. */
+  save: [text: string, done: boolean]
+  /** `original`: the text from before the form opened; it may have been stored since. */
+  cancel: [original: string]
+}>()
 
-const text = ref(props.text)
+const original = props.text
+const typed = ref(original)
 const field = useTemplateRef<HTMLTextAreaElement>('field')
 onMounted(() => field.value?.focus())
 
-const isNew = (): boolean => text.value.trim() !== '' && text.value !== props.text
+/** The author has decided about this text. */
+let decided = false
 
 function save(): void {
-  if (isNew()) emit('save', text.value, true)
-  else if (text.value === props.text) emit('cancel')
+  if (typed.value.trim() === '') return
+  decided = true
+  emit('save', typed.value, true)
 }
 
-/** Stores what is written here, before the form goes away. */
+function cancel(): void {
+  decided = true
+  emit('cancel', original)
+}
+
 function flush(): void {
-  if (isNew()) emit('save', text.value, false)
+  if (typed.value.trim() !== '') emit('save', typed.value, false)
 }
 defineExpose({ flush })
+onBeforeUnmount(() => {
+  if (!decided) flush()
+})
 
 function onEscape(): void {
-  if (!isNew()) emit('cancel')
+  if (typed.value === original || typed.value.trim() === '') cancel()
 }
 </script>
 
@@ -36,12 +51,13 @@ function onEscape(): void {
   >
     <textarea
       ref="field"
-      v-model="text"
+      v-model="typed"
       rows="4"
       aria-label="Comment"
       data-testid="luz-comment-text"
       @keydown.ctrl.enter.prevent="save"
       @keydown.meta.enter.prevent="save"
+      @input="decided = false"
       @keydown.esc.stop="onEscape"
     />
     <div class="luz-comment-form__actions">
@@ -49,14 +65,14 @@ function onEscape(): void {
         type="submit"
         title="Save (Ctrl+Enter)"
         data-testid="luz-comment-save"
-        :disabled="text.trim() === ''"
+        :disabled="typed.trim() === ''"
       >
         Save
       </button>
       <button
         type="button"
         data-testid="luz-comment-cancel"
-        @click="emit('cancel')"
+        @click="cancel"
       >
         Cancel
       </button>
