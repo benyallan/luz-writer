@@ -224,6 +224,37 @@ func TestRenderSection_ExternalLinks(t *testing.T) {
 	}
 }
 
+// A comment of the author changes nothing in the book (LW-346).
+func TestRenderSection_AnnotationAnchorChangesNothing(t *testing.T) {
+	render := func(content string) string {
+		t.Helper()
+		data, err := RenderSection(decodeDoc(t, `[{"type":"paragraph","content":[`+content+`]}]`), "T", testCtx())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(data)
+	}
+	const anchor = `,{"type":"annotationAnchor","attrs":{"id":"c"}}`
+	for _, marks := range []string{``, `,"marks":[]`, `,"marks":[{"type":"externalLink","attrs":{"url":"https://e.x"}}]`, `,"marks":[{"type":"bold"},{"type":"semanticSpan","attrs":{"role":"none","anchorId":"here"}}]`} {
+		text := func(s string) string { return `{"type":"text","text":"` + s + `"` + marks + `}` }
+		want := render(text("one two"))
+		for _, got := range []string{
+			render(text("one ") + anchor + `,` + text("two")),
+			render(text("o") + anchor + anchor + `,` + text("ne ") + anchor + `,` + text("two") + anchor),
+			render(anchor[1:] + `,` + text("one two")),
+		} {
+			if got != want {
+				t.Errorf("marks %q:\ngot  %s\nwant %s", marks, got, want)
+			}
+		}
+	}
+	// Another formatting, or a break, still ends the text.
+	got := render(`{"type":"text","text":"a"}` + anchor + `,{"type":"text","text":"b","marks":[{"type":"bold"}]},{"type":"hardBreak"},{"type":"text","text":"c"}`)
+	if !strings.Contains(got, "a<strong>b</strong><br/>c") {
+		t.Errorf("got %s", got)
+	}
+}
+
 func TestRenderSection_EscapesMarkupInText(t *testing.T) {
 	doc := decodeDoc(t, `[{"type":"paragraph","attrs":{"anchorId":"a\"><script>x</script>"},"content":[
 		{"type":"text","text":"<script>alert('x')</script> & \u0001"}]}]`)

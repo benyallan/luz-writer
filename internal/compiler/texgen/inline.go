@@ -169,7 +169,7 @@ func (e *Emitter) emit(nodes []ast.Node, heading bool) error {
 }
 
 // PlainText returns the text of inline nodes with no macro: EscapeTeX of
-// every text node, a space for each hardBreak, nothing for marks,
+// the text as a whole, a space for each hardBreak, nothing for marks,
 // annotationAnchor and footnote. It suits the optional short title of a
 // sectioning command and the PDF-string branch of \texorpdfstring.
 func PlainText(nodes []ast.Node) string {
@@ -177,12 +177,12 @@ func PlainText(nodes []ast.Node) string {
 	for _, n := range nodes {
 		switch n.Type {
 		case ast.NodeText:
-			b.WriteString(EscapeTeX(n.Text))
+			b.WriteString(n.Text)
 		case ast.NodeHardBreak:
 			b.WriteByte(' ')
 		}
 	}
-	return b.String()
+	return EscapeTeX(b.String())
 }
 
 // Mark levels, outermost first. Grouping walks them in this order and
@@ -211,11 +211,13 @@ const (
 	refSectionNumber = "section-number"
 )
 
-// run is one text node ready for grouping. keys[lv] is "" when the mark of
+// run is one text node ready for grouping, or several in a row with the same
+// marks: what EscapeTeX does to a character depends on the next one ("--"). keys[lv] is "" when the mark of
 // that level is absent; otherwise it holds the already escaped value the
 // wrapper needs, so equal keys mean identical wrappers.
 type run struct {
 	keys        [numLevels]string
+	text        string
 	tex         string // EscapeTeX(text)
 	anchorStart bool   // the span anchorId starts at this node
 	visible     bool   // the text has a rune other than whitespace and controls
@@ -259,6 +261,16 @@ func (e *Emitter) inlineTeX(nodes []ast.Node, heading bool) (string, FeatureSet,
 			seg = nil
 		}
 	}
+	addText := func(x run) {
+		if k := len(seg) - 1; k >= 0 && seg[k].keys == x.keys {
+			seg[k].text += x.text
+			seg[k].tex = EscapeTeX(seg[k].text)
+			seg[k].visible = seg[k].visible || x.visible
+			return
+		}
+		x.tex = EscapeTeX(x.text)
+		seg = append(seg, x)
+	}
 	prevAnchor := ""
 	for i, n := range nodes {
 		keys, err := markKeys(i, n)
@@ -267,14 +279,16 @@ func (e *Emitter) inlineTeX(nodes []ast.Node, heading bool) (string, FeatureSet,
 		}
 		anchor := keys[lvAnchor]
 		start := anchor != "" && anchor != prevAnchor
-		prevAnchor = anchor
+		if n.Type == ast.NodeText || !start {
+			prevAnchor = anchor // the label goes before the first text of the span
+		}
 
 		switch n.Type {
 		case ast.NodeText:
 			if n.Text == "" {
 				continue
 			}
-			seg = append(seg, run{keys: keys, tex: EscapeTeX(n.Text), anchorStart: start, visible: hasVisibleRune(n.Text)})
+			addText(run{keys: keys, text: n.Text, anchorStart: start, visible: hasVisibleRune(n.Text)})
 		case ast.NodeHardBreak:
 			flush()
 			br := `\\`
