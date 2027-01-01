@@ -1,0 +1,92 @@
+{
+  "schemaVersion": "1.0.0",
+  "layout": {
+    "type": "split",
+    "id": "split-1",
+    "direction": "horizontal",
+    "sizes": [
+      50,
+      50
+    ],
+    "first": {
+      "type": "tabGroup",
+      "id": "tabGroup-1",
+      "tabs": [
+        {
+          "id": "tabGroup-1-tab",
+          "kind": "node-editor",
+          "targetId": "c1",
+          "title": "c1",
+          "pinned": false
+        }
+      ],
+      "activeTabId": "tabGroup-1-tab",
+      "syncGroupId": null
+    },
+    "second": {
+      "type": "tabGroup",
+      "id": "tabGroup-2",
+      "tabs": [
+        {
+          "id": "tab-1",
+          "kind": "node-editor",
+          "targetId": "c1",
+          "title": "c1",
+          "pinned": false
+        }
+      ],
+      "activeTabId": "tab-1",
+      "syncGroupId": null
+    }
+  },
+  "companionWindows": [
+    {
+      "windowId": "w1",
+      "layout": {
+        "type": "split",
+        "id": "w1:split-1",
+        "direction": "horizontal",
+        "sizes": [
+          50,
+          50
+        ],
+        "first": {
+          "type": "tabGroup",
+          "id": "w1:tabGroup-1",
+          "tabs": [
+            {
+              "id": "w1:tabGroup-1-tab",
+              "kind": "node-editor",
+              "targetId": "c1",
+              "title": "c1",
+              "pinned": false
+            }
+          ],
+          "activeTabId": "w1:tabGroup-1-tab",
+          "syncGroupId": null
+        },
+        "second": {
+          "type": "tabGroup",
+          "id": "w1:tabGroup-2",
+          "tabs": [
+            {
+              "id": "w1:tab-1",
+              "kind": "node-editor",
+              "targetId": "c1",
+              "title": "c1",
+              "pinned": false
+            }
+          ],
+          "activeTabId": "w1:tab-1",
+          "syncGroupId": null
+        }
+      },
+      "geometry": {
+        "x": 0,
+        "y": 0,
+        "width": 1024,
+        "height": 768
+      }
+    }
+  ]
+}

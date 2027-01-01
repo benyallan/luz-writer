@@ -296,12 +296,13 @@ func (b *ProjectBridge) LoadWorkspaceSession() (*workspace.WorkspaceSessionState
 	return st, nil
 }
 
-// SaveWorkspaceSession validates st's layouts and writes st atomically to .luz-workspace.json.
+// SaveWorkspaceSession validates the whole session st, including that the ids of its windows, layout
+// nodes and tabs are unique, and writes it atomically to .luz-workspace.json.
 // project.luz.json is never touched (I-WS-02). The layout of an open companion window stays the one
 // that the window saved last. A session file that could not be used is kept as
 // .luz-workspace.old.json.
 //
-// Errors: an invalid layout is ERR_VALIDATION_FAILED with details.problems and nothing is
+// Errors: an invalid session is ERR_VALIDATION_FAILED with details.problems and nothing is
 // written; ERR_PROJECT_NOT_OPEN when the open project is not projectID, or none is open (D-52).
 func (b *ProjectBridge) SaveWorkspaceSession(projectID string, st workspace.WorkspaceSessionState) error {
 	return MapProjectError(b.ws.SaveSession(projectID, st))

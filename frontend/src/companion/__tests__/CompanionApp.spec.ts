@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { createPinia } from 'pinia'
@@ -170,6 +172,18 @@ describe('CompanionApp (LW-104)', () => {
     expect(ids).toHaveLength(8) // 2 splits, 3 groups and 3 tabs
     expect(new Set(ids).size).toBe(ids.length)
     expect(ids.every((id) => id.startsWith(`${ID}:`) && !id.startsWith(`${ID}:${ID}:`))).toBe(true)
+  })
+
+  // internal/domain/workspace/session_test.go validates the file.
+  it('can have the same ids as the main window, which do not meet in the session file', async () => {
+    const { DEFAULT_GROUP_ID, useLayoutStore } = await import('../../stores/layout')
+    const layout = useLayoutStore()
+    layout.setRoot(group(DEFAULT_GROUP_ID, 'c1'))
+    layout.split(DEFAULT_GROUP_ID, 'horizontal', `${DEFAULT_GROUP_ID}-tab`, 'duplicate')
+    await askToClose()
+    const path = resolve(import.meta.dirname, '../../../../internal/domain/workspace/testdata/session_companion.json')
+    // The main window makes its ids in the same way.
+    expect({ ...saved, layout: layout.root }).toEqual(JSON.parse(readFileSync(path, 'utf8')))
   })
 
   it('is inert behind a dialog, which is inert itself while the window is', async () => {
