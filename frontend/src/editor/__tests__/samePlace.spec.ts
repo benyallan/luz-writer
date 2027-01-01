@@ -37,8 +37,43 @@ describe('placeIn', () => {
     ['the block moved down', ['mo|ved', 'one', 'two'], ['one', 'two', 'mo|ved']],
     ['the second of equal blocks', ['same', 'one', 'sa|me', 'two'], ['x', 'same', 'one!', 'sa|me', 'y']],
     ['one of equal blocks removed', ['same', 'one', 'sa|me', 'two'], ['x', 'one!', 'sa|me', 'y']],
+    ['changed to look like one before a block that stayed', ['chapter 1x', 'stays', 'chapter| 1'], ['new', 'stays', 'chapter| 1xy']],
+    ['changed to look like one after a block that stayed', ['chapter| 1', 'stays', 'chapter 1x'], ['chapter| 1xy', 'stays', 'new']],
     ['the block was split: the first part is the old block', ['one', 'left ri|ght'], ['zero', 'one', 'left |', 'right']],
   ])('%s', (_, old, now) => expectMove(old, now, 1))
+
+  const list = (...items: Block[]): JSONContent => ({ type: 'bulletList', content: items.map((i) => ({ type: 'listItem', content: [block(i)] })) })
+
+  it('finds a list of which most items were changed', () => {
+    expectMove(['a', list('first item', 'second it|em', 'third item')], ['z', 'a', list('first item!', 'second it|em!', 'third item!')], 3)
+  })
+
+  // An empty block has no text to put the cursor mark in.
+  const inEmpty = (old: Block[], now: Block[], index: number) => {
+    const start = (blocks: Block[], n: number) => doc(blocks.slice(0, n)).content.size + 1
+    return { place: placeIn(doc(old), doc(now), start(old, old.indexOf(''))), to: start(now, index) }
+  }
+
+  it.each<[string, Block[], Block[], number]>([
+    ['text written in it', ['one', '', 'three'], ['zero', 'one', 'new text', 'three'], 2],
+    ['text written in it, with a change next to it', ['one', '', 'three'], ['zero', 'one', 'new text', 'three!'], 2],
+    ['a text like the next one written in it', ['one', '', 'three'], ['zero', 'one', 'th', 'three!'], 2],
+    ['the block after it removed', ['one', '', 'three', 'four'], ['zero', 'one', '', 'four!'], 2],
+  ])('an empty block: %s', (_, old, now, index) => {
+    const { place, to } = inEmpty(old, now, index)
+    expect(place.kept).toBe(1)
+    expect(doc(now).resolve(place.pos).start()).toBe(to)
+  })
+
+  it.each<[string, Block[], Block[]]>([
+    ['below', ['one', '', 'three'], ['one', 'three!']],
+    ['above', ['one', '', 'three'], ['one!', 'three']],
+    ['above and below', ['one', '', 'three'], ['zero', 'one!', 'three!']],
+    ['below, and a block added after that', ['one', '', 'three'], ['one', 'three!', 'new']],
+    ['above, and a block added before that', ['one', '', 'three'], ['new', 'one!', 'three']],
+  ])('an empty block that was removed, with a change %s: it is not kept', (_, old, now) => {
+    expect(inEmpty(old, now, 0).place.kept).toBe(0)
+  })
 
   it('finds a block in a block', () => {
     expectMove(['a', quote('one', 'tw|o', 'three'), 'b'], ['z', 'a', quote('zero', 'one', 'tw|o', 'three!'), 'b!'], 2)
@@ -65,6 +100,7 @@ describe('placeIn', () => {
   it.each<[string, Block[], Block[]]>([
     ['removed', ['one', 'tw|o', 'three'], ['one', 'three']],
     ['removed, with a change above and below', ['one', 'tw|o', 'three'], ['zero', 'one', 'three', 'four']],
+    ['a short one removed, with a change next to it', ['one', 'a|', 'a longer text'], ['one', 'a longer text!']],
     ['the last one removed', ['one', 'tw|o'], ['one']],
     ['removed, with one like it before a block that stayed', ['chapter a', 'stays', 'chapter |b'], ['chapter b!', 'stays']],
     ['removed, with one like it after a block that stayed', ['chapter |a', 'stays', 'chapter b'], ['stays', 'chapter a!']],

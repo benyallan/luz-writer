@@ -19,15 +19,25 @@ function common(a: string, b: string): number {
   return start + end
 }
 
-/** How much text of `a` is in `b`: of a block with blocks in it, that of the blocks in both. */
+/** How much text of `a` is in `b`: of a block with blocks in it, that of each block in the one of `b`
+ *  that it fits best. */
 function shared(a: PMNode, b: PMNode): number {
   let blocks = 0
   if (!a.inlineContent) {
     a.forEach((child) => {
       if (b.children.some((other) => other.eq(child))) blocks += child.textContent.length
+      else blocks += Math.max(0, ...b.children.map((other) => fit(child, other)))
     })
   }
   return Math.max(blocks, common(a.textContent, b.textContent))
+}
+
+/** How much text of `a` is in `b`, or -1 when `b` cannot be `a` after an edit: then at least half of
+ *  the shorter text is the same. */
+function fit(a: PMNode, b: PMNode): number {
+  if (a.type !== b.type) return -1
+  const same = shared(a, b)
+  return same * 2 >= Math.min(a.textContent.length, b.textContent.length) ? same : -1
 }
 
 /** The index in `now` of the child `index` of `old`, or the index where it was and `kept` false. */
@@ -55,24 +65,47 @@ function findChild(old: PMNode, now: PMNode, index: number): { index: number; ke
   if (last >= 0) return { index: last, kept: true }
 
   // It was changed or removed: look between the nearest blocks around it that are the same.
-  let [from, to] = [start, stop]
+  let [from, to] = [start, stop] // in `now`
+  let [first, past] = [start, old.childCount - end] // in `old`
   const find = (node: PMNode, lo: number, hi: number): number => {
     for (let i = lo; i < hi; i++) if (now.child(i).eq(node)) return i
     return -1
   }
-  for (let i = index - 1; i >= start && from === start; i--) from = find(old.child(i), start, stop) + 1 || start
-  for (let i = index + 1; i < old.childCount - end && to === stop; i++) {
+  for (let i = index - 1; i >= first; i--) {
+    const at = find(old.child(i), start, stop)
+    if (at >= 0) [from, first] = [at + 1, i + 1]
+  }
+  for (let i = index + 1; i < past; i++) {
     const at = find(old.child(i), from, stop)
-    if (at >= 0) to = at
+    if (at >= 0) [to, past] = [at, i]
+  }
+  /** The index of the block that `node` of `old` is after an edit, or -1. */
+  const [lo, hi] = [from, to]
+  const edited = (node: PMNode): number => {
+    let [at, most] = [-1, 0]
+    for (let i = lo; i < hi; i++) {
+      const same = fit(node, now.child(i))
+      if (same > most) [at, most] = [i, same]
+    }
+    return at
+  }
+  // No text tells where an empty block is, so it stays between those around it.
+  if (own.textContent === '') {
+    for (let i = index - 1, at = -1; i >= first && at < 0; i--) if ((at = edited(old.child(i))) >= 0) from = at + 1
+    for (let i = index + 1, at = -1; i < past && at < 0; i++) if ((at = edited(old.child(i))) >= 0) to = at
+  }
+  /** Whether the block `at` is another one, with more of its text than of this one. */
+  const isOther = (at: number, same: number): boolean => {
+    for (let i = first; i < past; i++) {
+      if (i !== index && fit(old.child(i), now.child(at)) > same && edited(old.child(i)) === at) return true
+    }
+    return false
   }
   let best = -1
   let score = -1
   for (let i = from; i < to; i++) {
-    const node = now.child(i)
-    if (node.type !== own.type) continue
-    // After an edit, at least half of the shorter text is the same.
-    const same = shared(own, node)
-    if (same > score && same * 2 >= Math.min(own.textContent.length, node.textContent.length)) [best, score] = [i, same]
+    const same = fit(own, now.child(i))
+    if (same > score && !isOther(i, same)) [best, score] = [i, same]
   }
   return best >= 0 ? { index: best, kept: true } : { index: from, kept: false }
 }
