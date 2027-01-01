@@ -454,29 +454,87 @@ func TestRegistry_LoadSweepsOrphans(t *testing.T) {
 	}
 }
 
-// LW-244: approvals stored for a permission the manifest no longer declares are dropped.
-func TestRegistry_LoadKeepsOnlyDeclaredApprovals(t *testing.T) {
+// wantGate checks that the approvals of org.example.a are exactly perms, in the gate of r, in its
+// List when it is installed, and after a reload.
+func wantGate(t *testing.T, dir string, r *plugins.Registry, perms ...plugins.PluginPermission) {
+	t.Helper()
+	for _, reg := range []*plugins.Registry{r, newRegistry(t, dir)} {
+		for _, p := range plugins.KnownPermissions() {
+			if got := reg.Gate().Has("org.example.a", p); got != slices.Contains(perms, p) {
+				t.Errorf("gate has %s: %v, want %v", p, got, perms)
+			}
+		}
+		for _, info := range reg.List() {
+			if info.ID == "org.example.a" && !slices.Equal(info.ApprovedPermissions, append([]plugins.PluginPermission{}, perms...)) {
+				t.Errorf("List has %v, want %v", info.ApprovedPermissions, perms)
+			}
+		}
+	}
+}
+
+// LW-067: the approvals are only in the gate, and follow what happens to the plugin.
+func TestRegistry_KeepsTheGateUpToDate(t *testing.T) {
+	const id, net = "org.example.a", plugins.PermNetworkHTTPS
 	dir := t.TempDir()
 	r := newRegistry(t, dir)
+	install(t, r, pkgVersion(t, id, "1.0.0", readPerm, string(net)))
+	wantGate(t, dir, r)
+	if err := r.SetEnabled(id, true); err != nil {
+		t.Fatal(err)
+	}
+	wantGate(t, dir, r, readPerm, net)
+	if err := r.SetEnabled(id, false); err != nil {
+		t.Fatal(err)
+	}
+	wantGate(t, dir, r, readPerm, net)
+	if err := r.SetEnabled(id, true); err != nil {
+		t.Fatal(err)
+	}
+
+	if info := install(t, r, pkgVersion(t, id, "1.1.0", readPerm)); !info.Enabled {
+		t.Error("an update that asks for less was disabled")
+	}
+	wantGate(t, dir, r, readPerm)
+	if info := install(t, r, pkgVersion(t, id, "1.2.0", readPerm, string(net))); info.Enabled {
+		t.Error("the permission came back without an approval")
+	}
+	wantGate(t, dir, r, readPerm)
+
+	if err := r.Uninstall(id); err != nil {
+		t.Fatal(err)
+	}
+	wantGate(t, dir, r)
+}
+
+// LW-067: approvals that an uninstall cut short left behind are not those of a new install, and a
+// plugin whose approvals are gone is not enabled.
+func TestRegistry_ApprovalsAndStateDiffer(t *testing.T) {
+	dir := t.TempDir()
+	approve(t, newGate(t, dir), declaring("org.example.a", readPerm), readPerm)
+	r := newRegistry(t, dir)
 	install(t, r, pkgVersion(t, "org.example.a", "1.0.0", readPerm))
+	wantGate(t, dir, r)
+
 	if err := r.SetEnabled("org.example.a", true); err != nil {
 		t.Fatal(err)
 	}
-	state := filepath.Join(dir, "plugins", "plugins.json")
-	b, err := os.ReadFile(state)
-	if err != nil {
+	approvals := filepath.Join(dir, "plugins", "approvals.json")
+	more := `{"schemaVersion":"1.0.0","approvals":{"org.example.a":["workspace:read","network:https"]}}`
+	if err := os.WriteFile(approvals, []byte(more), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	b = []byte(strings.Replace(string(b), `"`+readPerm+`"`, `"`+readPerm+`", "network:https"`, 1))
-	if !strings.Contains(string(b), "network:https") {
-		t.Fatalf("could not edit state:\n%s", b)
-	}
-	if err := os.WriteFile(state, b, 0o644); err != nil {
+	wantGate(t, dir, newRegistry(t, dir), readPerm) // only what the manifest declares
+	if err := os.Remove(approvals); err != nil {
 		t.Fatal(err)
 	}
-	got := newRegistry(t, dir).List()[0]
-	if !slices.Equal(got.ApprovedPermissions, []plugins.PluginPermission{readPerm}) {
-		t.Fatalf("approved = %v", got.ApprovedPermissions)
+	if got := newRegistry(t, dir); got.List()[0].Enabled || len(got.ActiveManifests()) != 0 {
+		t.Error("enabled without its approvals")
+	}
+	if err := os.WriteFile(approvals, []byte("{"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := plugins.NewRegistry(dir, trustTestKey()); !errors.Is(err, plugins.ErrApprovalState) {
+		t.Errorf("a broken approvals.json: %v", err)
 	}
 }
 
@@ -563,6 +621,20 @@ func TestRegistry_SaveFailureRollsBack(t *testing.T) {
 	if got := fmt.Sprint(newRegistry(t, dir).List()); got != before {
 		t.Fatalf("after reload:\n%s\n%s", before, got)
 	}
+	wantGate(t, dir, r)
+
+	if err := r.SetEnabled("org.example.a", true); err != nil {
+		t.Fatal(err)
+	}
+	restore = breakState(t, dir)
+	if _, err := r.Install(context.Background(), plugins.NewLocalFSSource(), pkgVersion(t, "org.example.a", "1.2.0")); err == nil {
+		t.Fatal("upgrade succeeded with a broken state file")
+	}
+	if err := r.Uninstall("org.example.a"); err == nil {
+		t.Fatal("Uninstall succeeded with a broken state file")
+	}
+	restore()
+	wantGate(t, dir, r, readPerm)
 }
 
 // LW-244 review: Uninstall must not touch a staging dir an Install of the same id is extracting

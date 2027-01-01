@@ -6,6 +6,8 @@
 - **Deciders:** architect (accepts via PR review)
 - **Supersedes:** none
 - **Amended:** 2026-12-18, LW-243: adds #8 `golang.org/x/text` (approved by the project owner)
+- **Amended:** 2027-01-01, LW-067: adds #9 `dlclark/regexp2/v2`, and the limits of goja to #5 (approved by the
+  project owner by merging the PR of LW-067)
 - **Unblocks:** LW-005, LW-006, LW-051, LW-062, LW-064, LW-065, LW-067, LW-076
 
 ## Context
@@ -52,6 +54,7 @@ the module source (LICENSE files, `go.mod`, `import "C"` search) and `npm view`.
 | 6c | FE editor | `@tiptap/vue-3`, `@tiptap/core`, `@tiptap/pm`, `@tiptap/starter-kit` | `2.27.3` (all) | MIT | n/a | n/a |
 | 7 | Semver | `golang.org/x/mod/semver` (module `golang.org/x/mod`) | `v0.43.0` | BSD-3-Clause | 1.26.0 | none |
 | 8 | Unicode normalisation and case folding | `golang.org/x/text/unicode/norm`, `golang.org/x/text/cases` (module `golang.org/x/text`) | `v0.45.0` | BSD-3-Clause | 1.26.0 | none in the packages used (`cases/icu.go` needs the `icu` build tag, never set) |
+| 9 | Time limit for the regular expressions of goja | `github.com/dlclark/regexp2/v2` | `v2.11.0` | MIT | 1.25 | none |
 
 Already in the stack and **not** new dependencies: Plugin package signatures use
 `crypto/ed25519` and `crypto/sha256` from the standard library (specs/05 §2). Wails `v2.17.6`
@@ -183,6 +186,14 @@ adopted and stays a fallback that needs an ADR amendment.
   `go-sourcemap/sourcemap` (BSD-2-Clause), `goccy/go-yaml` (MIT), `google/pprof`
   (Apache-2.0), `Masterminds/semver/v3` (MIT), `dop251/goja_nodejs` (MIT, compiled only if
   imported), `golang.org/x/text` (BSD-3-Clause).
+- **Source maps are off** (`parser.WithDisableSourceMaps`): by default goja opens the file that a
+  `sourceMappingURL` comment of the script names.
+- **goja runs in the process of the app, and has no memory limit.** The sandbox stops endless loops and
+  recursion, slow regular expressions, and a heap that grows step by step. It cannot stop a single huge
+  request, such as `"a".repeat(2**33)`, or a very deep `JSON.parse`: Go then ends the whole app, and
+  nothing can recover from it. Checked with the pinned version on 2027-01-01. This is accepted for a
+  plugin that fails by mistake. It does not hold against one that means harm; a process of its own for
+  each plugin would.
 
 ### 6. Frontend: Pinia, Reka UI, TipTap v2
 
@@ -240,6 +251,15 @@ adopted and stays a fallback that needs an ADR amendment.
 - `Decompose` (NFKD) serves `workspace.Slugify`, which folds titles to ASCII (LW-122).
 - Wrapper: `internal/platform/textfold` is the only package that imports x/text; other
   packages use it instead.
+
+### 9. Regular expressions of goja: `github.com/dlclark/regexp2/v2` v2.11.0 (amendment, LW-067)
+
+- goja runs the regular expressions of a script with it, so it is in the module graph already, and this
+  adds no module.
+- `internal/plugins/sandbox` imports it only to set `DefaultMatchTimeout`. Without it a backtracking
+  pattern such as `/^(a+)+$/` runs for hours, and an interrupt of goja does not stop it. goja has no
+  option of its own for this.
+- Its version is the one that goja asks for, and moves together with goja.
 
 ## Alternatives considered
 

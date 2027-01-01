@@ -42,7 +42,8 @@ type approvalsDoc struct {
 // in <dataDir>/plugins/approvals.json, and answers permission checks. It
 // denies everything it has no approval for, so a permission that a new
 // version of a plugin adds stays denied until Approve is called again. A
-// PermissionGate is safe for concurrent use; one gate owns the file.
+// PermissionGate is safe for concurrent use; one gate owns the file. In the
+// app that is the one of Registry.Gate, and only the Registry changes it.
 //
 // Approvals belong to the plugin id: a caller that uninstalls a plugin must
 // call Revoke, or a later plugin with the same id gets them.
@@ -130,6 +131,30 @@ func (g *PermissionGate) Require(pluginID string, p PluginPermission) error {
 		return nil
 	}
 	return fmt.Errorf("%w: %s needs %q", ErrPermissionDenied, pluginID, p)
+}
+
+// approved returns the approvals of the plugin of m that m declares, in the
+// order of m; never nil.
+func (g *PermissionGate) approved(m PluginManifest) []PluginPermission {
+	g.mu.RLock()
+	defer g.mu.RUnlock()
+	return keepDeclared(g.approvals[m.ID], m.Permissions)
+}
+
+// replace makes perms the only approvals of the plugin of m. undo brings
+// back the ones before.
+func (g *PermissionGate) replace(m PluginManifest, perms []PluginPermission) (undo func() error, err error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	prev := g.approvals[m.ID]
+	if err := g.set(m.ID, keepDeclared(perms, KnownPermissions())); err != nil {
+		return nil, err
+	}
+	return func() error {
+		g.mu.Lock()
+		defer g.mu.Unlock()
+		return g.set(m.ID, prev)
+	}, nil
 }
 
 // set makes perms the approvals of id and saves them; when the save fails

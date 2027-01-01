@@ -59,11 +59,10 @@ type InstalledPluginInfo struct {
 // stateRecord is one plugin in plugins.json. The manifest itself is read
 // back from <id>/<version>/plugin.json.
 type stateRecord struct {
-	ID                  string             `json:"id"`
-	Version             string             `json:"version"`
-	Enabled             bool               `json:"enabled"`
-	ApprovedPermissions []PluginPermission `json:"approvedPermissions"`
-	Source              string             `json:"source"`
+	ID      string `json:"id"`
+	Version string `json:"version"`
+	Enabled bool   `json:"enabled"`
+	Source  string `json:"source"`
 }
 
 type stateDoc struct {
@@ -80,6 +79,7 @@ type installed struct {
 // <dataDir>/plugins (references/05 §SOURCES):
 //
 //	<dataDir>/plugins/plugins.json        state, written atomically
+//	<dataDir>/plugins/approvals.json      approved permissions, kept by Gate
 //	<dataDir>/plugins/<id>/<version>/     the extracted, verified package
 //
 // Every file-system call goes through an *os.Root opened on dataDir, and the
@@ -90,6 +90,7 @@ type installed struct {
 type Registry struct {
 	dataDir string
 	trust   TrustStore
+	gate    *PermissionGate
 
 	mu      sync.RWMutex
 	plugins map[string]*installed
@@ -98,13 +99,19 @@ type Registry struct {
 // NewRegistry opens the registry in dataDir, creating <dataDir>/plugins when
 // missing, and loads plugins.json. A plugin listed there whose plugin.json
 // is missing or invalid is dropped (and leaves plugins.json at the next
-// change). Directories no record points at are removed (see sweep). A
-// plugins.json that cannot be decoded wraps ErrRegistryState.
+// change), and one that is enabled without all its approvals is disabled.
+// Directories no record points at are removed (see sweep). A plugins.json
+// that cannot be decoded wraps ErrRegistryState, and an approvals.json
+// ErrApprovalState.
 func NewRegistry(dataDir string, trust TrustStore) (*Registry, error) {
 	if trust == nil {
 		return nil, errors.New("plugins: NewRegistry: nil TrustStore")
 	}
-	r := &Registry{dataDir: dataDir, trust: trust, plugins: map[string]*installed{}}
+	gate, err := NewPermissionGate(dataDir)
+	if err != nil {
+		return nil, err
+	}
+	r := &Registry{dataDir: dataDir, trust: trust, gate: gate, plugins: map[string]*installed{}}
 	root, err := r.openRoot()
 	if err != nil {
 		return nil, err
@@ -137,11 +144,32 @@ func NewRegistry(dataDir string, trust TrustStore) (*Registry, error) {
 		if err != nil || m.ID != rec.ID || m.Version != rec.Version {
 			continue
 		}
-		rec.ApprovedPermissions = keepDeclared(rec.ApprovedPermissions, m.Permissions)
+		if _, err := gate.replace(m, gate.approved(m)); err != nil { // without what m does not declare
+			return nil, err
+		}
+		rec.Enabled = rec.Enabled && len(gate.approved(m)) == len(m.Permissions)
 		r.plugins[rec.ID] = &installed{rec: rec, manifest: m}
 	}
 	r.sweep(root)
 	return r, nil
+}
+
+// Gate returns the gate that holds the approvals of the installed plugins.
+// The Registry keeps it up to date: callers only ask it, with Has and
+// Require.
+func (r *Registry) Gate() *PermissionGate { return r.gate }
+
+// saveWith makes perms the approvals of m in the gate, and saves the state.
+// When the save fails the approvals are as they were. The caller holds r.mu.
+func (r *Registry) saveWith(root *os.Root, m PluginManifest, perms []PluginPermission) error {
+	undo, err := r.gate.replace(m, perms)
+	if err != nil {
+		return err
+	}
+	if err := r.save(root); err != nil {
+		return errors.Join(err, undo())
+	}
+	return nil
 }
 
 // Install fetches ref from src, verifies the package with ReadPackage and
@@ -203,7 +231,7 @@ func (r *Registry) Install(ctx context.Context, src PluginSourceProvider, ref st
 	if old != nil {
 		switch c := compareVersions(m.Version, old.rec.Version); {
 		case c == 0:
-			return old.info(), nil
+			return r.info(old), nil
 		case c < 0:
 			return InstalledPluginInfo{}, fmt.Errorf("%w: %s %s is installed, got %s", ErrPluginDowngrade, m.ID, old.rec.Version, m.Version)
 		}
@@ -220,14 +248,15 @@ func (r *Registry) Install(ctx context.Context, src PluginSourceProvider, ref st
 		return InstalledPluginInfo{}, fmt.Errorf("plugins: install %s: %w", m.ID, err)
 	}
 
-	rec := stateRecord{ID: m.ID, Version: m.Version, Source: src.ID(), ApprovedPermissions: []PluginPermission{}}
+	rec := stateRecord{ID: m.ID, Version: m.Version, Source: src.ID()}
+	approved := []PluginPermission{} // also when approvals of an id that is gone are left
 	if old != nil {
-		rec.ApprovedPermissions = keepDeclared(old.rec.ApprovedPermissions, m.Permissions)
-		rec.Enabled = old.rec.Enabled && len(rec.ApprovedPermissions) == len(m.Permissions)
+		approved = r.gate.approved(m)
+		rec.Enabled = old.rec.Enabled && len(approved) == len(m.Permissions)
 	}
 	next := &installed{rec: rec, manifest: m}
 	r.plugins[m.ID] = next
-	if err := r.save(root); err != nil {
+	if err := r.saveWith(root, m, approved); err != nil {
 		if old != nil {
 			r.plugins[m.ID] = old
 		} else {
@@ -239,7 +268,7 @@ func (r *Registry) Install(ctx context.Context, src PluginSourceProvider, ref st
 	if old != nil {
 		_ = root.RemoveAll(path.Join(idDir, old.rec.Version))
 	}
-	return next.info(), nil
+	return r.info(next), nil
 }
 
 // List returns every installed plugin, sorted by ID.
@@ -248,7 +277,7 @@ func (r *Registry) List() []InstalledPluginInfo {
 	defer r.mu.RUnlock()
 	out := make([]InstalledPluginInfo, 0, len(r.plugins))
 	for _, p := range r.plugins {
-		out = append(out, p.info())
+		out = append(out, r.info(p))
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
 	return out
@@ -273,17 +302,18 @@ func (r *Registry) SetEnabled(id string, on bool) error {
 
 	prev := p.rec
 	p.rec.Enabled = on
+	approved := r.gate.approved(p.manifest)
 	if on {
-		p.rec.ApprovedPermissions = slices.Clone(p.manifest.Permissions)
+		approved = p.manifest.Permissions
 	}
-	if err := r.save(root); err != nil {
+	if err := r.saveWith(root, p.manifest, approved); err != nil {
 		p.rec = prev
 		return err
 	}
 	return nil
 }
 
-// Uninstall removes a plugin from plugins.json and deletes its directory.
+// Uninstall removes a plugin and its approvals, and deletes its directory.
 // An unknown id returns ErrPluginNotFound.
 func (r *Registry) Uninstall(id string) error {
 	r.mu.Lock()
@@ -299,7 +329,7 @@ func (r *Registry) Uninstall(id string) error {
 	defer root.Close()
 
 	delete(r.plugins, id)
-	if err := r.save(root); err != nil {
+	if err := r.saveWith(root, p.manifest, nil); err != nil {
 		r.plugins[id] = p
 		return err
 	}
@@ -333,7 +363,7 @@ func (r *Registry) ActiveManifests() []PluginManifest {
 	return out
 }
 
-func (p *installed) info() InstalledPluginInfo {
+func (r *Registry) info(p *installed) InstalledPluginInfo {
 	return InstalledPluginInfo{
 		ID:                  p.rec.ID,
 		Name:                p.manifest.Name,
@@ -341,7 +371,7 @@ func (p *installed) info() InstalledPluginInfo {
 		Publisher:           p.manifest.Publisher.Name,
 		Enabled:             p.rec.Enabled,
 		Permissions:         append([]PluginPermission{}, p.manifest.Permissions...),
-		ApprovedPermissions: append([]PluginPermission{}, p.rec.ApprovedPermissions...),
+		ApprovedPermissions: r.gate.approved(p.manifest),
 		Source:              p.rec.Source,
 	}
 }
@@ -350,11 +380,7 @@ func (p *installed) info() InstalledPluginInfo {
 func (r *Registry) save(root *os.Root) error {
 	doc := stateDoc{SchemaVersion: stateSchema, Plugins: make([]stateRecord, 0, len(r.plugins))}
 	for _, p := range r.plugins {
-		rec := p.rec
-		if rec.ApprovedPermissions == nil {
-			rec.ApprovedPermissions = []PluginPermission{}
-		}
-		doc.Plugins = append(doc.Plugins, rec)
+		doc.Plugins = append(doc.Plugins, p.rec)
 	}
 	sort.Slice(doc.Plugins, func(i, j int) bool { return doc.Plugins[i].ID < doc.Plugins[j].ID })
 	if err := fsutil.WriteJSONAtomicInRoot(root, stateFile, doc); err != nil {
